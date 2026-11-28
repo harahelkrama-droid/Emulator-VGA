@@ -124,6 +124,8 @@ class World {
   maxHealth = 199;
   /** contagem regressiva do evento (a IA tem que treating o tempo como recurso) */
   countdownActive = false;
+  /** o que o HUD mostra: segundos (o jogo guarda MM'SS"FF em BCD em $7E:0947/$7E:0946) */
+  countdownSeconds = 0;
   itemsMask = 0;
   beamsMask = 0;
   selectedHudItem = 0;
@@ -315,7 +317,7 @@ class World {
       ignoredBackgroundEnemies: 0,
       timerStatus: 0,
       countdownActive: this.countdownActive,
-      countdownSeconds: 0,
+      countdownSeconds: this.countdownSeconds,
       roomItems: room.items.map((it) => ({ plmId: it.kind === 'TANK' ? 0xeee2 : 0xeee0, x: it.x, y: it.y })),
       plms: [],
       doors,
@@ -892,6 +894,79 @@ section('M. Fuga com contador: voltar pela rota de entrada, sem abrir mapa e sem
   check('e sai da sala funda em <120 ticks de contador (≈15 s de jogo)', outAt - ESCAPE_AT < 120, `${outAt - ESCAPE_AT} ticks`);
   check('o alvo de fuga vale desde o primeiro tick do contador (não espera a cadência de 40)', tgtFromTick.slice(ESCAPE_AT, ESCAPE_AT + 8).every((l) => /fuga do contador/.test(l)), tgtFromTick.slice(ESCAPE_AT, ESCAPE_AT + 3).join(' | ') || 'sem alvo');
   check('o orçamento de porta não bloqueia a rota de saída', !after.some((a) => (a.sceneLabel ?? '').includes('Porta desistida')));
+
+  // O SEGUNDO print do usuário: `TIME 00'07"59` — sete SEGUNDOS, não os 3 minutos da auto-destruição
+  // de área. É a sala que explode, e aí "voltar para a sala de origem" é a direção errada se a
+  // origem É a sala que explode. Medido com a regra antiga (alvo terminal só depois de recuar ≥1 sala
+  // + estar em casa): em um mundo de duas salas ela cruzava para 0x20, o alvo ainda era "sala de
+  // origem alcançada", `home` continuava false, a porta velha seguia viva no activeDoorKey e ela
+  // pingava 0x10 ⇄ 0x20 os 400 ticks — com o timer morrendo.
+  const w2 = new World();
+  w2.link(0x10, 0x20, 'PINK');
+  w2.room(0x10).floorY = 144;
+  w2.countdownActive = true;
+  w2.countdownSeconds = 8;
+  w2.sx = 120; // no meio da sala que começou a explodir
+  const agent2 = new LocalVisionAgent();
+  (agent2 as unknown as { menuArmAfterTicks: number }).menuArmAfterTicks = 0;
+  const acts2: AIAction[] = [];
+  const rooms2: number[] = [];
+  for (let t = 0; t < 400; t++) {
+    const a = agent2.decide(w2.frame(), 'action', 'Difícil', w2.wram());
+    acts2.push(a);
+    rooms2.push(w2.cur);
+    w2.apply(a);
+  }
+  const movedOut = acts2.slice(0, 120).some((a) => ks(a).includes('LEFT') || ks(a).includes('RIGHT'));
+  check('com timer CURTO ela anda para fora da sala que explode em <120 ticks', movedOut);
+  check('e sai da sala que está explodindo (0x10 → 0x20)', w2.cur === 0x20, `sala=0x${w2.cur.toString(16)}`);
+  // a porta da sala que explode é a LEFT de 0x20: depois de escapar ela não pode mais segurá-la
+  check(
+    'fora da sala que explode ela solta a porta de volta (nada de LEFT no fim)',
+    acts2.slice(120).every((a) => !ks(a).includes('LEFT')),
+    `${acts2.slice(120).filter((a) => ks(a).includes('LEFT')).length} ticks com LEFT em 280`,
+  );
+  check(
+    'e não pinga entre as duas salas',
+    new Set(rooms2.slice(120)).size === 1,
+    [...new Set(rooms2.slice(120))].map((r) => '0x' + r.toString(16)).join(','),
+  );
+  check(
+    'o timer curto não habilita a leitura do mapa nem o alvo de área',
+    (agent2 as unknown as { escapeTimerLong: boolean }).escapeTimerLong === false && w2.startPresses === 0,
+  );
+
+  // O caso que a regra antiga (parar assim que sai da sala que explode) REPROVA no ROM real: com 45 s
+  // injetados em $7E:0943, `countdownSeconds < 120` ⇒ "timer curto" ⇒ ela recuou de 0x8B5A para
+  // 0x8B7D, a fuga foi declarada cumprida no batente e ela apertou LEFT parada em x=37 por 228
+  // ticks. O tempo restante NÃO diz se explode a sala ou a área, e parar nunca é plano enquanto o
+  // relógio corre. Aqui: cadeia de 3 salas, timer de 20 s ligado na sala funda → ela tem de
+  // ATRAVESSAR a sala do meio e chegar na de origem, não estacionar na primeira sala segura.
+  const w3 = new World();
+  w3.link(0x10, 0x20, 'PINK');
+  w3.link(0x20, 0x30, 'PINK');
+  w3.room(0x30).items.push({ x: 210, y: 138, kind: 'MISSILE' });
+  const agent3 = new LocalVisionAgent();
+  (agent3 as unknown as { menuArmAfterTicks: number }).menuArmAfterTicks = 0;
+  let esc3 = -1;
+  const rooms3: number[] = [];
+  for (let t = 0; t < 1400; t++) {
+    if (esc3 < 0 && w3.cur === 0x30) {
+      esc3 = t;
+      w3.countdownActive = true;
+      w3.countdownSeconds = 20;
+    }
+    const a = agent3.decide(w3.frame(), 'action', 'Difícil', w3.wram());
+    rooms3.push(w3.cur);
+    w3.apply(a);
+  }
+  check(
+    'com timer CURTO na sala FUNDA ela continua recuando até a sala de origem',
+    w3.cur === 0x10,
+    `sala=0x${w3.cur.toString(16)} · salas vistas=${[...new Set(rooms3.slice(esc3 + 1))].map((r) => '0x' + r.toString(16)).join(',')}`,
+  );
+  check('e não estaciona na primeira sala segura do caminho', !rooms3.slice(esc3 + 200, esc3 + 260).every((r) => r === 0x20));
+  check('sem START e sem bloquear sala no trecho da fuga curta', w3.startPresses === 0);
 }
 
 console.log(

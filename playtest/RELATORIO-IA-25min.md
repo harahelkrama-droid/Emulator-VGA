@@ -322,3 +322,61 @@ O print mostra o HUD do `TIME` correndo, `01` tanque de energia, e ela num poço
 Duas coisas que ficaram **mais** duras de propósito: durante o contador a escada de escape opera com teto `capStep=2` (só NUDGE/REVERSE_PUSH/SWEEP — `MAP_READ` abre o menu e queima o timer, `BLOCK_ROOM` bloquearia a rota de saída), e o mapa do jogo não é aberto enquanto a área explode.
 
 **Onde isto ainda não foi provado:** a sessão de 25 min do harness **nunca entra em contagem regressiva** (`countdown ticks = 0` — o `TIME` só liga depois da Mother Brain em Tourian, e ela estava presa no Draygon). Então §M é simulação do grafo + navegação real, não ROM. A prova de ROM exige forçar o byte do timer (`0x0943`) durante o playtest, o que eu não fiz aqui; o `check:playtest` continua sem cobertura do modo fuga.
+
+**Fechado no §15** — a lacuna de ROM não existe mais: o harness agora injeta o contador e a regra acima mudou depois de medir essa injeção.
+
+---
+
+## 15. O segundo print (`TIME 00'07"59`), a regra errada que eu tinha posto no lugar e a prova de ROM
+
+O segundo print é do mesmo sintoma com um relógio diferente: **sete segundos**, não vinte e um minutos, e sem o "Fast-Forward." ser nosso — essa string não existe no repositório, é HUD da ROM. Ou seja: não é a auto-destruição de *área* (3 minutos, Tourian); é um contador **curto**, e a diferença importa porque a resposta certa é outra.
+
+### O que estava errado (agora, com números do ROM)
+
+Para cobrir o primeiro print eu tinha instalado a regra *"timer curto ⇒ sair da sala que explode já basta: pare ali"*, decidida pelo tempo restante no relógio. **Foi o erro, não o conserto.** Com o contador injetado na ROM (`FORCE_COUNTDOWN_AFTER=400 FORCE_COUNTDOWN_SECONDS=45`):
+
+| | regra antiga ("tempo restante decide") | regra atual |
+|---|---|---|
+| maior trecho preso sob o contador | **228 ticks** · sala 0x8B7D (35709), x=37 | **25 ticks** · mesma sala, x=93 |
+| salas atravessadas durante a fuga | 0 (ela não saía do batente) | 3 (0x8B5A → 0x8B7D → 0x8BBB), 23 transições de sala |
+| START pressionado sob o timer | 0 | 0 |
+| alvo `fuga do contador` ativo | 100 % dos ticks | 100 % dos ticks |
+
+Ela recuou de 0x8B5A para 0x8B7D, a regra declarou "fuga cumprida" **em cima do batente**, o filtro baniu a única direção que sobrava, e ela passou 228 ticks apertando LEFT contra a parede em x=37 — que é literalmente a foto do usuário. O tempo restante **não** diz se explode a sala ou a área (45 s injetados ≠ "área"; 7 s no print ≠ "sala"), e *parar nunca é plano enquanto o relógio corre*.
+
+### A regra que ficou
+
+`escapeFulfilled(wram)` — uma regra só, sem ramificação por duração do timer:
+
+> fuga cumprida ⇔ ela **não** está na sala onde o contador ligou **e** (está de volta à sala de origem **ou** não existe porta cujo destino não seja a sala da explosão).
+
+Três peças sustentam isso, cada uma com contra-exemplo medido:
+
+1. **`escapeOriginRoom`** (a sala onde o `TIME` ligou) é o que define "explosão"; `escapeTimerLong` sobrevive só para o texto do alvo e para rejeitar rota (`backIntoBlast`), não para decidir quando parar.
+2. **Reavaliação da flag todo tick, replano só na transição.** A cadência de 40 ticks deixava `escapeReachedHome` velha por até 40 ticks: ela cruzava para a sala vizinha, o alvo terminal não era instalado a tempo, a porta continuava viva no `activeDoorKey`, e 15 ticks depois ela voltava para dentro. Replanar todo tick também foi medido e **rejeitado**: o alvo trocava tão rápido que ela não completava nenhum passo (`0x10 ⇄ 0x20` de novo).
+3. **A porta de volta à sala que explode sai do caminho na camada de movimento**, não só no alvo: o `break` em `doorTargets` era anulado pelo fallback "nenhuma porta virou objetivo ⇒ empurra todas", que repunha justamente aquela porta com prioridade de porta de entrada. `blastDoorKeys` filtra a lista, limpa `activeDoorKey` e zera o `pathStep` que apontava para ela.
+
+Mais uma coisa que o print deixou visível: **segurar posição de propósito** é indistinguível de **estar travada** na tela. `progressStallTicks` subia (4→20 em 20 ticks), o desvio de obstáculo assumia o movimento e a escada a empurrava de volta pelo batente banido. Agora a fuga cumprida perdoa o relógio no `StuckSentinel` (é lá que o contador e a escada moram) e expõe `escapeHoldTicks` no painel "Guarda de ação" — verde, com o rótulo "fuga cumprida".
+
+### Prova de ROM, e o portão que passou a existir
+
+`playtest/aiPlaytest.ts` ganhou `FORCE_COUNTDOWN_AFTER` / `FORCE_COUNTDOWN_SECONDS`: o harness escreve `$7E:0943` (timerStatus) e os BCD de minuto/segundo (`$7E:0947`/`$7E:0946`) via `host.writeMemory('system_ram', …)` — as **mesmas três células** que `readMetroidWram()` lê. Não há stub: o agente vê `countdownActive` real e o que se mede é a reação dele. O que isto **não** prova: a explosão em si — explodir a sala é rotina do jogo, não nossa.
+
+`playtest/analyze.mjs` ganhou **R3–R5** (seção "Modo fuga sob contador"), que só valem quando a sessão tem ticks de contador — assim o probe de 5 min continua verde sem timer e a janela forçada fica coberta:
+
+- **R3** maior trecho preso sob o contador ≤ 90 ticks (232 ticks de exploração são aceitáveis; 232 ticks de fuga são um caixão);
+- **R4** zero START sob o contador (abrir o mapa queima o timer);
+- **R5** alvo `fuga do contador` em ≥ 30 % dos ticks de fuga.
+
+Rodadas de referência (4 min de jogo, contador injetado):
+
+```bash
+# timer "curto" (45 s) — o caso do segundo print
+GAME_MINUTES=4 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out4 FORCE_COUNTDOWN_AFTER=400 FORCE_COUNTDOWN_SECONDS=45 npx tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out4
+# timer "longo" (150 s ≥ 2 min) — o caso do primeiro print
+GAME_MINUTES=4 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out5 FORCE_COUNTDOWN_AFTER=300 FORCE_COUNTDOWN_SECONDS=150 npx tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out5
+```
+
+As duas passam **R3/R4/R5 e o portão §12**. Na simulação, `mapAgentSim` §M foi de 8 para 12 verificações e inclui os dois contra-exemplos do ROM: o mundo de duas salas em que a sala de origem **é** a sala que explode (ela tem de sair, não parar) e a cadeia de três salas com timer curto (ela tem de **atravessar** a sala segura do meio até a origem). Com o `localVisionAI.ts` do commit anterior, 4 dessas verificações falham — é a assinatura da regra velha.
+
+`npm run check:all` fechou em **411 verificações / 7 suítes** (96 em `mapAgentSim`, 86 em `guardianCheck`), `tsc --noEmit` limpo, e a sessão de 25 min continua **GATE: PASS** (11 salas · 232 ticks presos · 1,95 ms/decisão — sem custo de FPS: a reavaliação por tick só existe com o contador rodando).
