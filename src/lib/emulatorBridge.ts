@@ -100,6 +100,18 @@ export function ensureWebGLPreserveBuffer(): void {
   } as typeof HTMLCanvasElement.prototype.getContext;
 }
 
+/**
+ * O `<canvas>` do jogo dentro do nosso palco. O EmulatorJS cria mais de um (barra de menu, preview
+ * de slot), então o critério é a maior área visível — é o mesmo canvas de onde a IA lê o quadro, e
+ * é ele que o `MediaRecorder` grava (ver `src/lib/screenRecorder.ts`).
+ */
+export function findGameCanvas(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const canvases = Array.from(document.querySelectorAll<HTMLCanvasElement>('#emulator-mount canvas'));
+  const biggest = canvases.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+  return biggest && biggest.width && biggest.height ? biggest : null;
+}
+
 export function getEmulatorGameManager(): EJSGameManager | null {
   return window.EJS_emulator?.gameManager ?? null;
 }
@@ -364,9 +376,8 @@ export async function captureGameFrame(options: CaptureFrameOptions = {}): Promi
   // como reserva (núcleos que não expõem o canvas, e.g. hardware renderer sem leitura).
   let directOk = false;
   {
-    const canvases = Array.from(document.querySelectorAll<HTMLCanvasElement>('#emulator-mount canvas'));
-    const source = canvases.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-    if (source && source.width && source.height) {
+    const source = findGameCanvas();
+    if (source) {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, CAPTURE_W, CAPTURE_H);
       const scale = Math.min(CAPTURE_W / source.width, CAPTURE_H / source.height);
@@ -440,9 +451,8 @@ export async function captureGameFrame(options: CaptureFrameOptions = {}): Promi
     }
   }
 
-  const canvases = Array.from(document.querySelectorAll<HTMLCanvasElement>('#emulator-mount canvas'));
-  const source = canvases.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
-  if (!source || !source.width || !source.height) {
+  const source = findGameCanvas();
+  if (!source) {
     throw new Error('A tela do emulador ainda está carregando.');
   }
 

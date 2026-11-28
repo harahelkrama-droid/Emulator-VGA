@@ -1,0 +1,235 @@
+/**
+ * Checagens da gravação de tela da sessão da IA (`Gravar tela da IA` no player):
+ *
+ *   npm run check:recorder        (também dentro de `npm run check:all`)
+ *
+ * O que está em jogo aqui é a parte que pode quebrar sozinha: qual codec escolher, quanto tempo
+ * ainda dá para gravar, como o arquivo se chama, e o ciclo de vida do `MediaRecorder` (parar,
+ * salvar, descartar). A gravação em si é DOM/navegador — por isso o módulo separou as funções puras
+ * e o `startScreenRecording` recebe o canvas por parâmetro: dá para dirigir um gravador falso aqui,
+ * sem navegador, sem `document`. Os cenários dos testes são as falhas reais que esse código previne:
+ * salvar um arquivo de 0 B, gravar para sempre e estourar a RAM da aba, nome de arquivo com
+ * acento/espaço vindo do catálogo.
+ */
+import {
+  MAX_RECORDING_MS,
+  RECORD_FPS,
+  buildRecordingFileName,
+  describeRecordingLength,
+  extensionForMime,
+  formatRecordingClock,
+  formatRecordingSize,
+  negotiateRecordingMime,
+  shouldAutoStop,
+  startScreenRecording,
+  sumChunkBytes,
+} from '../src/lib/screenRecorder';
+
+let passed = 0;
+const failures: string[] = [];
+function check(name: string, cond: boolean, detail = ''): void {
+  if (cond) {
+    passed++;
+    console.log(`  \x1b[32m✓\x1b[0m ${name}`);
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+    console.log(`  \x1b[31m✗\x1b[0m ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+function section(title: string): void {
+  console.log(`\n\x1b[1m${title}\x1b[0m`);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('A. negociação de formato (o navegador manda, a lista é ordem de preferência)');
+{
+  check('vp9/opus quando suportado', negotiateRecordingMime((m) => m === 'video/webm;codecs=vp9,opus') === 'video/webm;codecs=vp9,opus');
+  check(
+    'cai para vp8/opus quando o codec de cima não existe',
+    negotiateRecordingMime((m) => m === 'video/webm;codecs=vp8,opus') === 'video/webm;codecs=vp8,opus',
+  );
+  check('aceita webm cru se nada com codec for suportado', negotiateRecordingMime((m) => m === 'video/webm') === 'video/webm');
+  check('aceita mp4 (Safari) quando webm não existe', negotiateRecordingMime((m) => m === 'video/mp4') === 'video/mp4');
+  check('devolve null quando o navegador não tem nenhum', negotiateRecordingMime(() => false) === null);
+  // navegadores que LANÇAM em `isTypeSupported` para string desconhecida não podem derrubar a UI
+  check('engole isTypeSupported que lança', negotiateRecordingMime(() => { throw new Error('nope'); }) === null);
+  check('extensão segue o mime', extensionForMime('video/mp4') === 'mp4' && extensionForMime('video/webm;codecs=vp9,opus') === 'webm' && extensionForMime(null) === 'webm');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('B. relógio e tamanho exibidos no botão enquanto grava');
+{
+  check('0 ms → 00:00', formatRecordingClock(0) === '00:00');
+  check('65 s → 01:05', formatRecordingClock(65_000) === '01:05');
+  check('uma hora → 1:00:00 (não 60:00)', formatRecordingClock(3_600_000) === '1:00:00');
+  check('1:02:03', formatRecordingClock(3_723_000) === '1:02:03');
+  check('negativo não quebra', formatRecordingClock(-9_000) === '00:00');
+  check('bytes crus aparecem em B', formatRecordingSize(512) === '512 B');
+  check('KB arredondado', formatRecordingSize(84_000) === '82 KB');
+  check('MB com vírgula (UI pt-BR)', formatRecordingSize(Math.round(4.2 * 1024 * 1024)) === '4,2 MB');
+  check('a frase do banner: 4 min 12 s', describeRecordingLength(252_000) === '4 min 12 s');
+  check('minutos cheios sem segundos solto', describeRecordingLength(120_000) === '2 min');
+  check('menor que um minuto fala em segundos', describeRecordingLength(45_500) === '45 s');
+  check('soma dos chunks', sumChunkBytes([{ size: 12 }, { size: 30 }, { size: 0 }]) === 42);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('C. limite de memória da aba (o blob vive na RAM, não no disco)');
+{
+  check('antes do limite continua gravando', shouldAutoStop(MAX_RECORDING_MS - 1) === false);
+  check('no limite para sozinho', shouldAutoStop(MAX_RECORDING_MS) === true);
+  check('o teto é de 15 min', MAX_RECORDING_MS === 15 * 60 * 1000);
+  check('e o fps pedido ao captureStream é 30', RECORD_FPS === 30);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('D. nome do arquivo (vem do catálogo, com acento e espaço)');
+{
+  const at = new Date(2026, 10, 28, 9, 7, 5);
+  const name = buildRecordingFileName({ gameTitle: 'Super Metroid (Europa)  ', engineLabel: 'local-vision', at, mime: 'video/webm;codecs=vp9,opus' });
+  check('slug sem espaço, sem parêntese, sem ponto', name === 'ia-super-metroid-europa-local-vision-2026-11-28-090705.webm', name);
+  check('acento vira letra simples', buildRecordingFileName({ gameTitle: 'Castlevania: SotN — Exército da Treva', at, mime: 'video/webm' }).startsWith('ia-castlevania-sotn-exercito-da-treva-'));
+  check('mp4 quando o mime é mp4', buildRecordingFileName({ gameTitle: 'X', at, mime: 'video/mp4' }).endsWith('.mp4'));
+  check('sem título utilizável ainda tem nome', buildRecordingFileName({ gameTitle: '???', at, mime: null }).startsWith('ia-jogo-'));
+  check('nada de caminho em nome de arquivo', !/[/\\]|\.\./.test(name), name);
+  check('carimbo com hora de dois dígitos', /-2026-11-28-090705\./.test(name));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('E. ciclo de vida do gravador, com um MediaRecorder falso');
+{
+  type Listener = ((ev: { data?: { size: number } }) => void) | null;
+  class FakeRecorder {
+    static supported = new Set<string>(['video/webm;codecs=vp9,opus', 'video/webm']);
+    static isTypeSupported(m: string) {
+      return FakeRecorder.supported.has(m);
+    }
+    state: 'inactive' | 'recording' | 'stopped' = 'inactive';
+    onStart = 0;
+    ondataavailable: Listener = null;
+    onstop: Listener = null;
+    stoppedWith: number[] = [];
+    constructor(public stream: { tracks: Array<{ stopped: boolean }> }, public opts: { mimeType: string }) {
+      this.stoppedWith = [];
+    }
+    start(timeslice: number) {
+      this.onStart = timeslice;
+      this.state = 'recording';
+      FakeRecorder.last = this;
+    }
+    emitChunk(size: number) {
+      this.ondataavailable?.({ data: { size } });
+      this.stoppedWith.push(size);
+    }
+    stop() {
+      this.state = 'stopped';
+      this.onstop?.({});
+    }
+    static last: FakeRecorder | null = null;
+  }
+  const g = globalThis as unknown as { MediaRecorder?: unknown };
+  g.MediaRecorder = FakeRecorder;
+
+  type FakeTrack = { stopped: boolean; stop(): void };
+  let capturedFps = 0;
+  const makeTracks = (): FakeTrack[] => [{ stopped: false, stop() { this.stopped = true; } }];
+  const makeCanvas = (tracks: FakeTrack[], withStream = true) =>
+    withStream
+      ? ({
+          width: 512,
+          height: 448,
+          captureStream: (fps: number) => {
+            capturedFps = fps;
+            return { getTracks: () => tracks };
+          },
+        } as unknown as HTMLCanvasElement)
+      : ({ width: 512, height: 448 } as unknown as HTMLCanvasElement);
+  const tracks = makeTracks();
+
+  // 1) canvas sem captureStream → erro amigável, não TypeError cru
+  let err = '';
+  try {
+    startScreenRecording(makeCanvas(tracks, false));
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  check('canvas sem captureStream: erro legível', /captura|canvas/i.test(err) && !/undefined is not/.test(err), err);
+
+  // 2) sem MediaRecorder nenhum
+  g.MediaRecorder = undefined;
+  err = '';
+  try {
+    startScreenRecording(makeCanvas(tracks));
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  check('sem MediaRecorder: erro legível', /MediaRecorder/.test(err), err);
+  g.MediaRecorder = FakeRecorder;
+
+  // 3) nenhum mime aceito
+  FakeRecorder.supported = new Set<string>();
+  err = '';
+  try {
+    startScreenRecording(makeCanvas(tracks));
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  check('nenhum formato suportado: erro legível', /formato/i.test(err), err);
+  FakeRecorder.supported = new Set<string>(['video/webm;codecs=vp9,opus', 'video/webm']);
+
+  // 4) fluxo normal: timeslice, fps, contagem de bytes, stop entrega o blob e fecha as trilhas
+  const session = startScreenRecording(makeCanvas(tracks), {
+    fps: RECORD_FPS,
+    timesliceMs: 250,
+    // relógio injetado: uma chamada no start, outra no stop → duração de 1 s
+    now: (() => {
+      let t = 0;
+      return () => (t += 1000);
+    })(),
+  });
+  check('o timeslice vai para o recorder (senão o tamanho nunca aparece)', FakeRecorder.last?.onStart === 250, String(FakeRecorder.last?.onStart));
+  check('captureStream recebeu o fps pedido', capturedFps === RECORD_FPS, String(capturedFps));
+  check('mime escolhido é o de topo da lista', session.mime === 'video/webm;codecs=vp9,opus', String(session.mime));
+  FakeRecorder.last?.emitChunk(1000);
+  FakeRecorder.last?.emitChunk(250);
+  check('bytesSoFar acompanha os chunks', session.bytesSoFar() === 1250, String(session.bytesSoFar()));
+  check('a sessão não terminou ainda', session.finished() === false);
+
+  const rec = await session.stop();
+  check('stop devolve os bytes acumulados', rec.bytes === 1250, String(rec.bytes));
+  check('stop marca a duração pelo relógio injetado', rec.ms === 1000, String(rec.ms));
+  check('trilhas do stream são paradas no stop (senão o canvas fica preso)', tracks[0]!.stopped);
+  check('stop automático reportado como tal', (await session.stop(true)).autoStopped === true);
+  check('stop duas vezes não duplica nem explode', session.finished() === true);
+
+  // 5) cancel: nada de blob, mas as trilhas param igual
+  const tracks2 = makeTracks();
+  const s2 = startScreenRecording(makeCanvas(tracks2));
+  FakeRecorder.last?.emitChunk(40);
+  s2.cancel();
+  check('cancel não produz arquivo', s2.finished() === true && tracks2[0]!.stopped);
+  const rec2 = await s2.stop();
+  check('parar depois de cancelar devolve vazio (a UI não pergunta nada)', rec2.blob.size === 0);
+
+  // 6) stop num recorder que já parou sozinho (o navegador fez `onstop` sem nosso pedido)
+  const s3 = startScreenRecording(makeCanvas(makeTracks()));
+  FakeRecorder.last!.stop();
+  const rec3 = await s3.stop();
+  check('parar um recorder já inativo ainda resolve (não fica esperando onstop)', rec3.ms >= 0 && s3.finished());
+
+  delete g.MediaRecorder;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('F. o módulo é importável fora do navegador (a UI e o teste compartilham o mesmo código)');
+{
+  check('sem window/document no import', typeof (globalThis as unknown as { window?: unknown }).window === 'undefined');
+  check('as puras não dependem de MediaRecorder', negotiateRecordingMime(() => true) === 'video/webm;codecs=vp9,opus');
+}
+
+console.log(
+  failures.length === 0
+    ? `\n\x1b[1m\x1b[32mGRAVAÇÃO OK\x1b[0m  · ${passed} verificações\n`
+    : `\n\x1b[1m\x1b[31m${failures.length} FALHA(S)\x1b[0m  · ${passed + failures.length} verificações\n\nFalhas:\n${failures.map((f) => `  - ${f}`).join('\n')}\n`,
+);
+process.exit(failures.length === 0 ? 0 : 1);
