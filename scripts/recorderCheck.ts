@@ -13,6 +13,7 @@
  */
 import {
   MAX_RECORDING_MS,
+  decideCaptureToggle,
   RECORD_FPS,
   buildRecordingFileName,
   describeRecordingLength,
@@ -221,7 +222,29 @@ section('E. ciclo de vida do gravador, com um MediaRecorder falso');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-section('F. o módulo é importável fora do navegador (a UI e o teste compartilham o mesmo código)');
+section('F. botão único "Gravar IA jogando" (um clique grava+liga a IA, o próximo para o vídeo)');
+{
+  const idle = decideCaptureToggle({ ready: true, recording: false, aiActive: false });
+  check('parado + jogo pronto → começa os dois', idle.action === 'start' && idle.startAi === true, JSON.stringify(idle));
+  check('com a IA já jogando → só entra a tomada, sem ligar de novo', (() => {
+    const d = decideCaptureToggle({ ready: true, recording: false, aiActive: true });
+    return d.action === 'start' && d.startAi === false && /já estava/.test(d.reason);
+  })());
+  check('gravando → o clique PARA o vídeo', decideCaptureToggle({ ready: true, recording: true, aiActive: true }).action === 'stop');
+  check('parar a gravação NÃO pausa a IA (quem pausa é o botão da IA)', (() => {
+    const d = decideCaptureToggle({ ready: true, recording: true, aiActive: true });
+    return d.startAi === false && /continua/.test(d.reason);
+  })());
+  check('sem jogo pronto → bloqueia e avisa, sem gravar nada', (() => {
+    const d = decideCaptureToggle({ ready: false, recording: false, aiActive: false });
+    return d.action === 'blocked' && d.startAi === false && /Aguarde/.test(d.reason);
+  })());
+  check('bloqueado não liga a IA por fora (senão ela joga sem gravação)', decideCaptureToggle({ ready: false, recording: false, aiActive: false }).startAi === false);
+  check('durante a gravação o ready não importa (parar sempre funciona)', decideCaptureToggle({ ready: false, recording: true, aiActive: false }).action === 'stop');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('G. o módulo é importável fora do navegador (a UI e o teste compartilham o mesmo código)');
 {
   check('sem window/document no import', typeof (globalThis as unknown as { window?: unknown }).window === 'undefined');
   check('as puras não dependem de MediaRecorder', negotiateRecordingMime(() => true) === 'video/webm;codecs=vp9,opus');

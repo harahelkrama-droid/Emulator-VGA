@@ -127,6 +127,49 @@ export function buildRecordingFileName(opts: {
   return `ia-${slug(opts.gameTitle)}${engine}-${stamp}.${extensionForMime(opts.mime)}`;
 }
 
+/**
+ * Regra do botão único **`Gravar IA jogando`**: um clique liga a tomada e a IA, o clique seguinte
+ * para a gravação. Mora aqui (e não dentro do JSX) porque é decisão com estados que dão dor de
+ * cabeça no navegador — gravar sem núcleo pronto, ligar a IA quando a gravação nem começou, pausar
+ * a IA "por engano" ao parar o vídeo — e é isto que `scripts/recorderCheck.ts` §G verifica.
+ */
+export interface CaptureToggleState {
+  /** jogo montado e rodando (`ready`) — sem isto não há quadro a gravar */
+  ready: boolean;
+  recording: boolean;
+  aiActive: boolean;
+}
+
+export interface CaptureToggleDecision {
+  action: 'start' | 'stop' | 'blocked';
+  /** ligar/pausar a IA junto? NUNCA pausar: parar o vídeo não é "parar a sessão" */
+  startAi: boolean;
+  /** uma frase para o usuário, porque os três casos têm o mesmo clique */
+  reason: string;
+}
+
+export function decideCaptureToggle(s: CaptureToggleState): CaptureToggleDecision {
+  if (s.recording) {
+    return {
+      action: 'stop',
+      startAi: false,
+      // parar a gravação é "chega de gravar", não "chega de jogar": quem quiser pausar a IA tem o
+      // botão dela (e o vídeo salvo mostra exatamente o trecho gravado)
+      reason: 'Gravação parada; a IA continua jogando.',
+    };
+  }
+  if (!s.ready) {
+    return { action: 'blocked', startAi: false, reason: 'Aguarde o jogo iniciar antes de gravar.' };
+  }
+  return {
+    action: 'start',
+    startAi: !s.aiActive,
+    reason: s.aiActive
+      ? 'A IA já estava jogando — começou só a tomada.'
+      : 'Gravando e jogando, na janela (sem tela cheia).',
+  };
+}
+
 export interface RecordedVideo {
   blob: Blob;
   /** quantos bytes o `MediaRecorder` entregou no total */
