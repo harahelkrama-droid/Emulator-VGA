@@ -243,9 +243,64 @@ console.log(lines.join('\n'));
   );
   say(`- contexto · correções de si mesma registradas: ${Math.max(...rows.map((r) => r.corr ?? 0), 0)}`);
   say(`- contexto · ticks com aperto curto (≤3 frames): ${rows.filter((r) => (r.holdFrames ?? 9) <= 3).length} de ${rows.length} (${pct(rows.filter((r) => (r.holdFrames ?? 9) <= 3).length, rows.length)})`);
+  // R3/R4/R5 · MODO FUGA COM PROVA DE HARDWARE. Só valem quando a sessão tem ticks de contador —
+  // que é zero em qualquer janela normal (a ROM não arma o timer sozinha em 25 min). Para cobrir o
+  // modo fuga no ROM real: `FORCE_COUNTDOWN_AFTER=300 FORCE_COUNTDOWN_SECONDS=45 npx tsx
+  // playtest/aiPlaytest.ts` injeta $7E:0943/$0947/$0946, as mesmas células que readMetroidWram lê.
+  // Sem isso o portão é cego exatamente ao cenário do print do usuário.
+  const cdRows = rows.filter((r) => r.phase === 'RUN' && (r.cd ?? 0) > 0);
+  let cdWorstFrozen = 0;
+  let cdFrozenAt = null;
+  {
+    let prevCd = null;
+    let frozenRun = 0;
+    let cdAnchorX = 0;
+    let cdAnchorRoom = null;
+    for (const r of cdRows) {
+      const cont =
+        prevCd && r.room === cdAnchorRoom && r.room === prevCd.room && Math.abs((r.x ?? 0) - cdAnchorX) < 20;
+      if (!cont) {
+        frozenRun = 1;
+        cdAnchorX = r.x ?? 0;
+        cdAnchorRoom = r.room;
+      } else {
+        frozenRun++;
+        if (frozenRun > cdWorstFrozen) {
+          cdWorstFrozen = frozenRun;
+          cdFrozenAt = { tick: r.tick, room: r.room, x: r.x };
+        }
+      }
+      prevCd = r;
+    }
+  }
+  const cdStart = cdRows.filter((r) => (r.keys || '').split('+').includes('START')).length;
+  const cdFuga = cdRows.filter((r) => /fuga do contador/.test(r.target || '')).length;
+  const cdHold = cdRows.filter((r) => !/LEFT|RIGHT|UP|DOWN/.test(r.keys || '')).length;
+  const cdCoverPct = cdRows.length ? Math.round((1000 * cdFuga) / cdRows.length) / 10 : 0;
+  const maxCdFrozen = 90;
+  const r3 = cdRows.length === 0 || cdWorstFrozen <= maxCdFrozen;
+  const r4 = cdStart === 0;
+  const r5 = cdRows.length === 0 || cdCoverPct >= 30;
   say('');
-  say(r1 && r2 ? '**GATE: PASS**' : '**GATE: FAIL**');
+  say('## Modo fuga sob contador (R3–R5)');
+  say('');
+  if (cdRows.length === 0) {
+    say('- n/d · nenhum tick de contador nesta sessão — rode com `FORCE_COUNTDOWN_AFTER` para cobrir');
+  } else {
+    say(
+      `- ${r3 ? 'PASS' : 'FAIL'} · R3 maior trecho preso sob o contador: ${cdWorstFrozen} ticks · limite ${maxCdFrozen}${cdFrozenAt ? ` @tick ${cdFrozenAt.tick} sala ${cdFrozenAt.room} x=${cdFrozenAt.x}` : ''} (${cdRows.length} ticks de fuga)`,
+    );
+    say(
+      `- ${r4 ? 'PASS' : 'FAIL'} · R4 START pressionado sob o contador: ${cdStart} ticks (mapa não se abre com a área explodindo)`,
+    );
+    say(
+      `- ${r5 ? 'PASS' : 'FAIL'} · R5 alvo de fuga em ${cdCoverPct}% dos ticks (${cdFuga}/${cdRows.length}) · sem tecla direcional em ${Math.round((1000 * cdHold) / cdRows.length) / 10}%`,
+    );
+  }
+  say('');
+  const gateOk = r1 && r2 && r3 && r4 && r5;
+  say(gateOk ? '**GATE: PASS**' : '**GATE: FAIL**');
   fs.writeFileSync(path.join(dir, 'gate.md'), g.join('\n') + '\n');
   console.log('\n' + g.join('\n'));
-  process.exitCode = r1 && r2 ? 0 : 1;
+  process.exitCode = gateOk ? 0 : 1;
 }

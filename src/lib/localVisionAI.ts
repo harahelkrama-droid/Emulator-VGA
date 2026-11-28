@@ -285,6 +285,14 @@ export class LocalVisionAgent {
    * por 600+ ticks com o contador estourando).
    */
   private escapeReachedHome = false;
+  /** timer longo (≥ 2 min) = auto-destruição de ÁREA; curto = a sala explode */
+  private escapeTimerLong = false;
+  /** sala onde o contador COMEÇOU — para timer de sala, sair dela já é a fuga cumprida */
+  private escapeOriginRoom = -1;
+  /** última sala vista com o contador rodando — trocar de sala durante a fuga exige plano novo */
+  private lastEscapeRoomId = -1;
+  /** ticks em que ela segurou posição com a fuga cumprida (painel + métricas do playtest) */
+  private escapeHoldTicks = 0;
   private roomChain: number[] = [];
   private bounceTally = new Map<string, { n: number; tick: number }>();
   /** aresta proibida como destino de alvo: `${from}->${to}` → até quando */
@@ -2094,15 +2102,44 @@ export class LocalVisionAgent {
     // (j0) a borda de subida do contador replaneja NO MESMO tick. A cadência de 40 ticks é boa
     // para exploração e é inaceitável para fuga: com a área explodindo, 40 ticks são ~5 s de
     // jogo gastos com o alvo velho (que apontava para DENTRO), e foi assim que ela morreu no print.
-    if (!wram.countdownActive) this.escapeReachedHome = false;
+    if (!wram.countdownActive) {
+      this.escapeReachedHome = false;
+      this.escapeTimerLong = false;
+      this.escapeOriginRoom = -1;
+      this.escapeHoldTicks = 0;
+    }
     if (wram.countdownActive && !this.wasTimedEscape) {
       this.wasTimedEscape = true;
+      // os dois prints do usuário são de timer CURTO (00'21"30 e 00'07"59 — segundos), não da
+      // auto-destruição de 3 minutos de uma área. `escapeTimerLong` serve para o texto do alvo e
+      // para a rota rejeitada (`backIntoBlast`); a fuga cumprida em si não depende dele.
+      this.escapeTimerLong = wram.countdownSeconds >= 120;
+      this.escapeOriginRoom = wram.roomId;
       this.navPlanTick = -9999;
       this.activeDoorKey = null;
       this.pendingTargets = [];
       this.jumpHoldRemaining = 0;
     } else if (!wram.countdownActive) {
       this.wasTimedEscape = false;
+    }
+
+    // (j0b) com o contador rodando a cadência de 40 ticks é veneno: `escapeReachedHome` fica velha
+    // por até 40 ticks, e foi assim que ela morreu no segundo print — atravessou para a sala vizinha
+    // (fuga cumprida), o alvo terminal não foi instalado a tempo, a porta do batente seguiu viva no
+    // `activeDoorKey`, e 15 ticks depois ela voltou para dentro da sala que explodiu.
+    if (wram.countdownActive) {
+      // a flag é reavaliada TODO tick (custa duas comparações e um scan de 4 portas), mas o plano
+      // inteiro só é refeito na transição de sala/flag — replanejar todo tick sob o timer trocava o
+      // alvo com tanta frequência que ela nunca completava um passo (medido: 0x10 ⇄ 0x20, e na fuga
+      // longa ela parava dentro da sala funda).
+      const reached = this.escapeFulfilled(wram);
+      if (reached !== this.escapeReachedHome || wram.roomId !== this.lastEscapeRoomId) {
+        this.escapeReachedHome = reached;
+        this.navPlanTick = -9999;
+      }
+      this.lastEscapeRoomId = wram.roomId;
+    } else {
+      this.lastEscapeRoomId = -1;
     }
 
     // (j) replaneja quando muda de sala, quando algo muda no estado ou a cada ~40 ticks
@@ -2185,6 +2222,32 @@ export class LocalVisionAgent {
     }
   }
 
+  /**
+   * Fuga cumprida = ela NÃO está mais na sala onde o contador ligou E (chegou de volta à sala de
+   * origem OU não existe porta legal que não seja a da explosão). É uma regra só para os dois tipos
+   * de timer, e o `escapeTimerLong` ficou de fora de propósito.
+   *
+   * A versão anterior decidia pelo TEMPO RESTANTE: "timer curto ⇒ sair da sala já basta, para aqui".
+   * No ROM real isso matou ela: com 45 s injetados em $7E:0943 (`FORCE_COUNTDOWN_AFTER=400`), ela
+   * recuou de 0x8B5A para 0x8B7D, a regra declarou a fuga cumprida no batente, o filtro da porta
+   * baniu a única direção que ela tinha, e ela apertou LEFT parada em x=37 por 228 ticks — o print
+   * do usuário, reproduzido. Parar só é correto quando não há para onde recuar (ou quando ela está
+   * na sala de origem, onde a nave/Save está).
+   */
+  private escapeFulfilled(wram: MetroidWramSnapshot): boolean {
+    if (this.escapeOriginRoom < 0 || wram.roomId === this.escapeOriginRoom) return false;
+    if (this.navStartRoomId < 0 || this.navStartRoomId === wram.roomId) return true;
+    const node = this.getOrCreateRoom(wram.roomId);
+    for (const d of wram.doors) {
+      const linked = node.doorLinks.get(d.key);
+      // porta sem destino mapeado AINDA é para onde tentar: fechar os olhos e parar na soleira foi
+      // justamente o que o print mostrou
+      if (linked === undefined) return false;
+      if (linked !== wram.roomId && linked !== this.escapeOriginRoom) return false;
+    }
+    return true;
+  }
+
   private replan(wram: MetroidWramSnapshot): void {
     this.navPlanTick = this.stepIndex;
     this.timedEscapeThisTick = wram.countdownActive;
@@ -2202,6 +2265,35 @@ export class LocalVisionAgent {
       // direção, não histórico — o que se quer é a rota BFS de volta à sala de origem (a nave),
       // que é exatamente o cálculo do modo retorno. Reusar o planificador com `everythingDone`
       // evita inventar um segundo buscador para errar do mesmo jeito.
+      if (this.escapeOriginRoom < 0) this.escapeOriginRoom = wram.roomId;
+      this.escapeReachedHome = this.escapeFulfilled(wram);
+      if (this.escapeReachedHome) {
+        // alvo terminal SEM `firstDoor`: com porta no alvo, o `planPathInRoom` escolhia justamente a
+        // porta por onde ela entrou como "objetivo" da sala e ela dava meia-volta para a explosão.
+        this.navTarget = {
+          kind: 'SHIP',
+          roomId: wram.roomId,
+          route: [],
+          firstDoor: null,
+          label: this.escapeTimerLong
+            ? 'fuga do contador · sala de origem alcançada'
+            : 'fuga do contador · sem saída além da explosão',
+          reason: 'auto-destruição · fuga cumprida; segurar a posição em vez de reentrar pela rota',
+          score: 1000,
+        };
+        // a porta-objetivo antiga é exatamente o que a empurrava de volta: ela é da sala ANTERIOR e
+        // continua viva no `activeDoorKey` se não for limpa aqui
+        this.activeDoorKey = null;
+        return;
+      }
+      // "voltar por onde eu vim" ingênuo é uma armadilha: se ela estava oscillando, a ÚLTIMA sala da
+      // cadeia é a mais FUNDA (o print: o contador ligou em 0x20 e o instinto de "voltar" mandou ela
+      // para 0x30, mais para dentro da área que explodia). Fuga é DIREÇÃO, não histórico — o que se
+      // quer é a rota BFS de volta à sala de origem, que já é o cálculo do modo retorno. Reusar o
+      // planificador com `everythingDone` evita inventar um segundo buscador para errar igual.
+      // `ignoreLockedDoors`: a sala de origem pode estar marcada `locked` por um erro antigo, e um
+      // grafo que apaga a aresta da porta fecha a rota de saída — o alvo caía para o heurístico
+      // "voltar por onde veio" e a rota ficava Vazia.
       const escape = planNextTarget({
         graph: this.buildNavGraph(wram, { ignoreLockedDoors: true }),
         loadout: this.navLoadoutView(wram),
@@ -2212,37 +2304,29 @@ export class LocalVisionAgent {
         startRoomId: this.navStartRoomId,
       });
       const t = escape.target;
-      if (t && (t.firstDoor || t.route.length > 0)) {
-        this.navTarget = { ...t, label: `fuga do contador · ${t.label}`, reason: 'auto-destruição em andamento · rota BFS de volta à sala de origem' };
-        return;
-      }
-      // Ela JÁ está na sala de origem: a fuga acabou. Caía aqui no heurístico de "voltar por onde
-      // veio" e ela atravessava a porta DE NOVO para dentro da área explodindo — pingue-pongue no
-      // batente de saída, que é a morte do print (medido na simulação: 0x10 → RIGHT → 0x20).
-      const atHome = this.navStartRoomId < 0 || this.navStartRoomId === wram.roomId;
-      this.escapeReachedHome = atHome;
-      if (atHome) {
-        // alvo terminal: sem `firstDoor`, para o `planPathInRoom` não escolher a porta por onde
-        // ela acabou de entrar como "objetivo" da sala
+      // com a SALA explodindo, rota que termina na sala da explosão não é fuga: é o enterro
+      const backIntoBlast = !this.escapeTimerLong && t !== null && t.roomId === this.escapeOriginRoom;
+      if (t && !backIntoBlast && (t.firstDoor || t.route.length > 0)) {
         this.navTarget = {
-          kind: 'SHIP',
-          roomId: wram.roomId,
-          route: [],
-          firstDoor: null,
-          label: 'fuga do contador · sala de origem alcançada',
-          reason: 'auto-destruição · ela chegou de volta; segurar a posição e não reentrar pela rota',
-          score: 1000,
+          ...t,
+          label: `fuga do contador · ${t.label}`,
+          reason: this.escapeTimerLong
+            ? 'auto-destruição em andamento · rota BFS de volta à sala de origem'
+            : 'auto-destruição da sala em andamento · rota BFS para fora dela',
         };
         return;
       }
-      // sem rota no grafo (chegada sem portas mapeadas): última opção é a porta por onde ela
-      // ENTROU nesta sala, medida pela geometria do spawn
+      // sem rota no grafo (sala recém-chegada, portas ainda não mapeadas): a última opção é a porta
+      // por onde ela ENTROU nesta sala, medida pela geometria do spawn
       const fallback = this.escapeReturnTarget(wram);
       if (fallback) {
         this.navTarget = fallback;
         return;
       }
+      // sem nenhuma saída conhecida: NÃO instala o alvo terminal (ela estaria dentro da explosão) —
+      // deixa o resto do replan tratar disso, com a escada ainda liberada para MPB
     }
+
     const plan = planNextTarget({
       graph,
       loadout: this.navLoadoutView(wram),
@@ -2949,6 +3033,7 @@ export class LocalVisionAgent {
       coreXStage: wram ? this.activeCoreXStage : null,
       countdownActive: wram?.countdownActive,
       countdownSeconds: wram?.countdownSeconds,
+      escapeHoldTicks: this.escapeHoldTicks,
       energyResetDetected: this.lastEnergyResetTick === this.stepIndex,
       // Estado da luta contra chefe conforme o Codex de Chefes
       bossFight:
@@ -3473,6 +3558,17 @@ export class LocalVisionAgent {
     this.anchorX = wram.samusX;
     this.anchorY = wram.samusY;
     this.progressStallTicks = this.uSearch.active ? this.progressStallTicks : gv.stallTicks;
+    // FUGA CUMPRIDA = ESTADO ESCOLHIDO, não travamento. Ela está do lado de fora da sala que explode,
+    // encostada na parede mais distante, de propósito. Sem perdoar o relógio aqui o sentinela
+    // acumulava (medido: stall 4→20 em 20 ticks), o desvio de obstáculo assumia o movimento e a
+    // escada de fuga a empurrava de volta pelo batente — exatamente a porta que o filtro abaixo acabou
+    // de banir. O perdão mora no `StuckSentinel` porque é lá que o contador e a escada vivem; zerar
+    // só o espelho local já provou ser inútil.
+    if (wram.countdownActive && this.escapeReachedHome) {
+      this.guardian.sentinel.forgive();
+      this.progressStallTicks = 0;
+      this.escapeHoldTicks += 1;
+    }
     if (gv.stallTicks === 0 && Math.abs(gv.lastNetDx) >= 40) {
       this.missileProbeCount = 0;
     }
@@ -6796,7 +6892,24 @@ export class LocalVisionAgent {
     // porta que não abre agora (cor/munição) sai do caminho
     this.applyNavBiasToDoorTargets(wram, doorTargets);
 
+    // FUGA CUMPRIDA: a porta que leva de volta à sala que explodiu sai do caminho. E não bastava o
+    // `break` no laço acima — o fallback de "nenhuma porta virou objetivo, então empurra todas"
+    // repunha justamente essa porta com prioridade de porta de entrada. Medido na ROM: ela cruzava
+    // para a sala vizinha, o alvo terminal era instalado no mesmo tick, e ela voltava pelo batente
+    // com a tecla ainda pressionada (o `activeDoorKey` herdado do tick anterior) — um tick de atraso
+    // estrutural entre o plano e o passo.
+    const blastDoorKeys = new Set<string>();
+    if (isTimedEscape && this.escapeReachedHome && this.escapeOriginRoom >= 0) {
+      for (const [key, linked] of currNode.doorLinks) {
+        if (linked === this.escapeOriginRoom) blastDoorKeys.add(key);
+      }
+      for (let i = doorTargets.length - 1; i >= 0; i--) {
+        if (blastDoorKeys.has(doorTargets[i]!.key)) doorTargets.splice(i, 1);
+      }
+      if (this.activeDoorKey && blastDoorKeys.has(this.activeDoorKey)) this.activeDoorKey = null;
+    }
     let pathStep = this.planPathInRoom(wram, doorTargets);
+    if (pathStep && blastDoorKeys.has(pathStep.goalKey)) pathStep = null;
     // veto de chegada: o plano não pode ser "voltar pela porta por onde ela acabou de entrar"
     // O veto de chegada vale TAMBÉM na fuga. Eu o tinha isentado durante o contador "porque
     // recuar é atravessar porta de novo" — e o resultado medido foi o pingue-pongue 0x10 ⇄ 0x20

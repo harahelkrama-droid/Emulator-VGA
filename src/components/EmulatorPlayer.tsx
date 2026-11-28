@@ -1345,6 +1345,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                       porta: {snapshot.guardian.doorAttempt.ticks}/{snapshot.guardian.doorAttempt.budget} ticks na soleira
                     </span>
                   )}
+                  {snapshot.escapeHoldTicks ? (
+                    <span className="font-mono-data rounded-md bg-[#6ee7b7]/15 px-1.5 py-0.5 text-[#6ee7b7]">
+                      fuga cumprida: {snapshot.escapeHoldTicks} ticks em segurança
+                    </span>
+                  ) : null}
                   <span className="font-mono-data">
                     apostas mortas: <strong className="text-[#eef3fb]">{snapshot.guardian.deadHypotheses}</strong>
                   </span>

@@ -162,6 +162,12 @@ export interface AIStatusSnapshot {
   coreXStage?: CoreXStage | null;
   countdownActive?: boolean;
   countdownSeconds?: number;
+  /**
+   * ticks em que ela segura posição DE PROPÓSITO porque a fuga sob contador já foi cumprida (fora da
+   * sala que explode, ou de volta à sala de origem). Sem isto na tela, "parada" e "travada" são o
+   * mesmo pixel — foi essa ambiguidade que o print do usuário deixou sem resposta.
+   */
+  escapeHoldTicks?: number;
   energyResetDetected?: boolean;
   // Sistema de loadout: habilidades, armadura e ferramentas do agente
   agentLoadout?: {

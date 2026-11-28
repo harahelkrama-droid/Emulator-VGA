@@ -55,6 +55,25 @@ const CAPTURE_W = 256;
 const CAPTURE_H = 224;
 let rgbaBuf = new Uint8ClampedArray(CAPTURE_W * CAPTURE_H * 4);
 
+// INJEÇÃO DO CONTADOR DE AUTO-DESTRUIÇÃO ($7E:0943 timerStatus, $7E:0947/$7E:0946 min/s em BCD).
+// Por que isto existe: em 25 min de ROM o jogo nunca armou o timer (`cd > 0` em 0 ticks), então o
+// modo fuga do agente — a resposta ao print do usuário, sala explodindo enquanto ela para no poço —
+// só tinha prova na simulação (mapAgentSim §M), nunca no hardware real. Escrever as mesmas três
+// células que `readMetroidWram()` lê dá essa prova sem stub: o agente vê `countdownActive` de verdade,
+// com BCD de verdade, e o que se mede é a REAÇÃO dele (alvo `fuga do contador`, sem START, sem parar
+// no batente). O que NÃO se prova aqui: a explosão em si — essa é rotina do jogo, não nossa.
+const FORCE_CD_AFTER = Number(process.env.FORCE_COUNTDOWN_AFTER || 0);
+const FORCE_CD_SECONDS = Number(process.env.FORCE_COUNTDOWN_SECONDS || 45);
+const bcd = (v: number) => (Math.floor(v / 10) << 4) | (v % 10);
+function pokeRam(addr: number, bytes: number[]): void {
+  try {
+    // @ts-ignore - o host não tem tipos
+    host.writeMemory('system_ram', addr, Uint8Array.from(bytes));
+  } catch {
+    /* core ainda não expõe a região */
+  }
+}
+
 function captureFrame(fresh: boolean): CapturedFrame {
   const shot = host.screenshotRgba();
   const src: Uint8ClampedArray | Uint8Array = shot.rgba;
@@ -239,8 +258,17 @@ async function scriptedStart(budgetTicks: number): Promise<boolean> {
 }
 
 let tickWall = Date.now();
+let cdTicksSeen = 0;
 while (frameIdx < TARGET_FRAMES) {
   tick++;
+  if (FORCE_CD_AFTER > 0 && tick >= FORCE_CD_AFTER && tick < FORCE_CD_AFTER + FORCE_CD_SECONDS * 6) {
+    // ~6 ticks de decisão por segundo de jogo na cadência do laço; o ROM reescreve as células, então
+    // o poke é reafirmado todo tick enquanto o timer sintético dura
+    const rem = Math.max(0, FORCE_CD_SECONDS - Math.floor((tick - FORCE_CD_AFTER) / 6));
+    pokeRam(0x0943, [1, 0]);
+    pokeRam(0x0946, [bcd(rem)]);
+    pokeRam(0x0947, [bcd(0)]);
+  }
   readRamIntoState();
   const wram = await readMetroidWram();
   const frameFresh = tick % 2 === 1; // emulate the app's frame cache (maxCacheAgeMs)
@@ -296,6 +324,19 @@ while (frameIdx < TARGET_FRAMES) {
       emitEvent({ kind: 'DEATH', tick, room: wram.roomId, mode: action.snapshot?.mode });
     }
     lastHealth = wram.health;
+    if (wram.countdownActive) {
+      cdTicksSeen++;
+      if (cdTicksSeen === 1) {
+        emitEvent({
+          kind: 'COUNTDOWN',
+          tick,
+          room: wram.roomId,
+          seconds: wram.countdownSeconds,
+          target: action.snapshot?.mapExploration?.target?.label ?? null,
+          scene: action.snapshot?.sceneLabel ?? null,
+        });
+      }
+    }
     if (wram.roomId !== lastRoom) {
       emitEvent({ kind: 'ROOM', tick, from: lastRoom, to: wram.roomId, area: wram.areaIndex, mode: action.snapshot?.mode });
       lastRoom = wram.roomId;
@@ -399,6 +440,9 @@ const summary = {
   phase,
   finalPeek,
   selfCorrections: agent.exportSelfCorrections(),
+  // só existe quando FORCE_COUNTDOWN_AFTER foi usado — é a prova de que o agente viu o contador do
+  // hardware real, não um World de teste
+  forcedCountdown: FORCE_CD_AFTER > 0 ? { afterTick: FORCE_CD_AFTER, seconds: FORCE_CD_SECONDS } : null,
 };
 fs.writeFileSync(path.join(OUT_DIR, 'summary.json'), JSON.stringify(summary, null, 2));
 process.stdout.write('\n' + JSON.stringify(summary, null, 2) + '\n');

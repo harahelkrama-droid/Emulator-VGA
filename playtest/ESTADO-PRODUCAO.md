@@ -6,24 +6,26 @@ Logs de 25 min e frames não entram aqui nem no índice — só as tabelas (`*/m
 
 ## Onde está (2026-11-28)
 
-- Branch `arena/240a0717-emulator-vga` → **PR #14** (base `main`, 22 arquivos).
-- `npm run check:all` = **403 verificações / 7 suítes**, todas verdes. `tsc --noEmit` e `vite build` limpos.
-- Portão §12 na sessão de 25 min: **PASS** (11 salas · 232 ticks presos). Sessão-base (código antigo): **FAIL** (3 salas · 9.221 ticks).
+- Branch `arena/240a0717-emulator-vga` (PR #14 mergeado em `42cdd1b`; fuga com contador = `1cf4d07` + `ee0ab3e` → **PR #16**).
+- `npm run check:all` = **411 verificações / 7 suítes**, todas verdes. `tsc --noEmit` limpo, `vite build` limpo.
+- Portão §12 na sessão de 25 min: **PASS** (11 salas · 232 ticks presos · 1,95 ms/decisão). Sessão-base (código antigo): **FAIL** (3 salas · 9.221 ticks).
+- Portão **R3–R5 (modo fuga) com prova de ROM**: **PASS** nas duas janelas forçadas — timer de 45 s: 25 ticks presos máx.; timer de 150 s: 72. Antes da regra atual: **228 ticks apertando LEFT em x=37**, o print do usuário reproduzido na ROM.
 
-## Como re-verificar (3 comandos, ~40 s)
+## Como re-verificar (4 comandos, ~1 min)
 
 ```bash
 npm run check:all                                    # suítes puras + simulações
 npm run check:playtest                               # 5 min de jogo real + portão (exit != 0 se regredir)
 node playtest/analyze.mjs playtest/out2              # re-genera métricas/portão de uma sessão salva
+GAME_MINUTES=4 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out4 FORCE_COUNTDOWN_AFTER=400 FORCE_COUNTDOWN_SECONDS=45 \
+  npx tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out4   # modo fuga no ROM real
 ```
 
-Playtest completo (25 min, ~140 s de relógio, 19 MB de log local):
-`OUT_DIR=playtest/out2 GAME_MINUTES=25 SNAPSHOT_EVERY=1800 npx tsx playtest/aiPlaytest.ts`.
+Playtest completo (25 min, ~170 s de relógio): `OUT_DIR=playtest/out2 GAME_MINUTES=25 SNAPSHOT_EVERY=1800 npx tsx playtest/aiPlaytest.ts`.
 Precisa de `npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2` (não são dependência do app).
-**Não rode os 25 min para checar um reparo pontual** — o probe de 5 min (`check:playtest`) usa o mesmo portão com limiar escalado.
+**Não rode os 25 min para checar um reparo pontual** — o probe de 5 min usa o mesmo portão com limiar escalado.
 
-## As 11 causas, uma linha cada (mecanismo → onde vive)
+## As 12 causas, uma linha cada (mecanismo → onde vive)
 
 | # | causa do travamento / do mau comportamento | mecanismo | casa |
 |---|---|---|---|
@@ -38,17 +40,17 @@ Precisa de `npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2`
 | 9 | spawn na sala nova empurrando o batente de entrada → re-disparava a porta (240 flips) | `entryCalm` (veto de chegada) + ban do **par** de salas no alvo **e** nas portas da sala | `localVisionAI.ts` |
 | 10 | ida-e-volta pela sala contava como progresso (amplitude ≠ saldo) | `oscillating`: 8+ inversões vs amostra atrasada, latch do corredor (`roomXMin/roomXMax`) | `actionGuardian.ts` |
 | 11 | prazo da porta nunca vencia (`=== 120` + reset ao piscar o sensor) | `DoorAttemptBudget` (`>=` com trava por porta, janela de tolerância de 8 ticks) | idem, usado em `localVisionAI` |
-| 12 | **fuga com a área explodindo**: sem objetivo de fuga o planificador mandava para dentro; o carimbo `locked` sumia com a rota de saída; e as minhas próprias defesas anti-vaivém viravam o vaivém no batente | replan forçado na subida do contador + rota BFS até a sala de origem em grafo permissivo (`ignoreLockedDoors`) + `escapeReachedHome` (nenhuma porta é alvo; `entryCalm`/ban voltam a valer) + `capStep=2` na escada e mapa fechado durante o `TIME` | `localVisionAI.ts` + `EscapeLadder` |
+| 12 | **fuga com contador**: sem objetivo ela ia para dentro; `locked` apagava a rota de saída; as defesas anti-vaivém viravam o vaivém; e \"sair da sala que explode já basta, pare\" (regra errada) parou ela 228 ticks no batente | `escapeOriginRoom` + rota BFS em grafo permissivo (`ignoreLockedDoors`) + `escapeFulfilled` (parar só em casa **ou** sem porta legal) + flag reavaliada todo tick com replano na transição + `blastDoorKeys` filtrando a porta na camada de movimento + `capStep=2` e mapa fechado sob `TIME` | `localVisionAI.ts` + `EscapeLadder` |
 
 ## Ainda não provado (não vender como pronto)
 
-- **`SlotDriver` numa porta verde/amarela real**: SELECT em 0,1 % dos ticks da sessão — nenhuma porta dessas apareceu na janela. Coberto por teste unitário, **não** por prova de ROM.
+- **A explosão em si.** O harness injeta o contador (`FORCE_COUNTDOWN_AFTER` → `$7E:0943`/`$0947`/`$0946`) e prova a **reação** do agente; explode a sala é rotina do jogo, que a janela do playtest nunca dispara sozinha.
+- **`SlotDriver` numa porta verde/amarela real**: SELECT em 0,1 % dos ticks — nenhuma porta dessas apareceu na janela. Coberto por teste unitário, **não** por prova de ROM.
 - **`githubExport.ts`**: embute uma cópia minificada do laço de IA que **não** recebeu o `actionGuardian.ts` e não tem suíte. Documentado no cabeçalho do arquivo.
-- **"X-Fusion"** é suposição do repositório; o cabeçalho do ROM é `SNESFOREVER.COM.BR`. Constantes de sala/POV vieram da leitura de WRAM desta ROM.
-- CI: `checks.yml` roda as suítes (bloqueante) e o canário de playtest (`continue-on-error`) — o job de canário ainda não foi executado em runner real.
-- **Modo fuga (`TIME`/auto-destruição) não tem prova de ROM**: a sessão de 25 min nunca entra em contagem (`countdown ticks = 0`; o timer só liga depois da Mother Brain). Coberto por `mapAgentSim` §M (8 verificações de grafo/navegação), não pelo hardware. Para fechar isto, forçar o byte `0x0943` no harness.
-- 588 ticks "congelados" na sessão final são a luta do Draygon: isentados no portão e no `EscapeLadder` **só** por chefe (isentaria "inimigo vivo" qualquer, escondia o bug original).
+- **\"X-Fusion\"** é suposição do repositório; o cabeçalho do ROM é `SNESFOREVER.COM.BR`. Constantes de sala/POV vieram da leitura de WRAM desta ROM.
+- CI no runner real: nos dois jobs do PR #16 passaram — `suites` (33 s: `tsc`, `check:all`, `build`) e o **canário de playtest** (45 s: `npm i --no-save romdev-*` + `check:playtest`), que até aqui nunca tinha rodado em runner. Continua `continue-on-error` por decisão (dependência não declarada), não por medo.
+- 735 ticks na mesma sala na sessão final são a luta do Draygon: isentados no portão e no `EscapeLadder` **só** por chefe (isentaria \"inimigo vivo\" qualquer, escondia o bug original).
 
 ## Arquivos que importam
 
-`src/lib/actionGuardian.ts` (puro, ~1.150 linhas, sem import de DOM) · `src/lib/localVisionAI.ts` (~7,9k linhas, o laço) · `src/lib/snesWram.ts` (leitura validada) · `src/lib/emulatorBridge.ts` (pump/caches) · `src/components/EmulatorPlayer.tsx` (painel "Guarda de ação") · `scripts/guardianCheck.ts` (especificação executável dos itens 1–5, 10–12 — 86 verificações, seções A–K) · `playtest/{aiPlaytest.ts,analyze.mjs,control.ts,probe.ts}` · `playtest/RELATORIO-IA-25min.md` (diagnóstico completo, §1–§14).
+`src/lib/actionGuardian.ts` (puro, ~1.150 linhas, sem import de DOM) · `src/lib/localVisionAI.ts` (~8,1k linhas, o laço; fuga = `escapeFulfilled`/`escapeOriginRoom`/`blastDoorKeys`) · `src/lib/snesWram.ts` (leitura validada) · `src/lib/emulatorBridge.ts` (pump/caches) · `src/components/EmulatorPlayer.tsx` (painel \"Guarda de ação\", agora com \"fuga cumprida: N ticks\") · `scripts/guardianCheck.ts` (86 verificações, seções A–K) · `scripts/mapAgentSim.ts` (96 verificações, §M = fuga com contador) · `playtest/{aiPlaytest.ts,analyze.mjs,control.ts,probe.ts}` · `playtest/RELATORIO-IA-25min.md` (diagnóstico completo, §1–§15).
