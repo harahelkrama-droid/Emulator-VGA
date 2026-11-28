@@ -118,8 +118,13 @@ section('B. EscapeLadder: cada degrau pressupõe o fracasso do anterior');
   // sala nova → escada nova (o `stuckInRoomTicks` antigo sobrevivia à sala e disparava escape
   // na sala seguinte, que é o oposto do que se quer)
   const l3 = new EscapeLadder();
-  l3.next(0, { ...v, stallTicks: 500 }, false, { inCombat: false, canReadMap: false });
+  const blockPlan = l3.next(0, { ...v, stallTicks: 500 }, false, { inCombat: false, canReadMap: false });
   check('sem permissão de menu, o degrau MAP_READ é pulado', l3.currentRung === 'BLOCK_ROOM', `rung=${l3.currentRung}`);
+  check(
+    'BLOCK_ROOM cede o movimento ao navegador em vez de repetir um empurrão cego',
+    blockPlan.engaged && blockPlan.rung === 'BLOCK_ROOM' && blockPlan.dir === null && !blockPlan.jump,
+    `dir=${blockPlan.dir}, jump=${blockPlan.jump}`,
+  );
   check('e a troca de sala reseta a escada', l3.next(1, v, true, { inCombat: false, canReadMap: true }).engaged === false);
 }
 
