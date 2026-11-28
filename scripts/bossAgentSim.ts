@@ -55,6 +55,8 @@ interface SimEnemy {
   /** move-se (chefe móvel) ou fica enraizado */
   mobile: boolean;
   wallHugging?: boolean;
+  /** prop que revida enquanto atiram nele e nunca é quebrado pelo feixe do sim */
+  retaliates?: boolean;
 }
 
 interface SimConfig {
@@ -72,6 +74,8 @@ interface SimConfig {
   extraStatics?: number;
   samusStart?: [number, number];
   bossX?: number;
+  /** cria um prop estático que revida e nunca cai (cobre o "glass_tank" do playtest real) */
+  tankRetaliates?: boolean;
 }
 
 interface SimLoadout {
@@ -166,6 +170,22 @@ class Sim {
         coreColor: 'silverCyan',
         mobile: false,
         wallHugging: true,
+      });
+    }
+    if (cfg.tankRetaliates) {
+      this.statics.push({
+        slot: 30,
+        id: 0x91,
+        x: 186,
+        y: 120,
+        xRadius: 10,
+        yRadius: 12,
+        hp: 30,
+        maxHp: 30,
+        bodyColor: 'silverCyan',
+        coreColor: 'silverCyan',
+        mobile: false,
+        retaliates: true,
       });
     }
   }
@@ -339,8 +359,15 @@ class Sim {
     }
     // chefe móvel anda de verdade, senão fica enraizado
     if (this.boss.mobile) this.boss.x = Math.max(40, Math.min(W - 30, this.boss.x + (this.tick % 2 === 0 ? 2 : -2)));
-    // estáticos encostados na parede: um tick simula Samus atirando e derrubando após 60 ticks
+    // estáticos encostados na parede: um tick simula Samus atirando e derrubando após 60 ticks.
+    // O prop que revida (glass_tank) nunca cai e machuca Samus enquanto ela atira de perto.
     for (const s of this.statics) {
+      if (s.retaliates) {
+        if (keys.has('X') && Math.abs(s.x - this.samusX) < 110) {
+          this.loadout.health = Math.max(0, this.loadout.health - 2);
+        }
+        continue;
+      }
       if (s.wallHugging && this.tick === 60) s.hp = 0;
     }
   }
@@ -534,6 +561,32 @@ console.log('\n\x1b[1mF. Mob comum não é tratado como chefe\x1b[0m');
   sim.run(agent, 30);
   check('inimigo fraco não ganha estado de luta do codex', sim.actions.every((a) => !a.snapshot?.bossFight), `${sim.actions.filter((a) => a.snapshot?.bossFight).length} ticks com bossFight`);
   check('munição pesada preservada contra mob', sim.loadout.supers === 10 && sim.loadout.missiles >= 36, `mísseis ${sim.loadout.missiles}`);
+}
+
+console.log('\n\x1b[1mG. Prop estático que revida: para de gastar vida/munição e recua\x1b[0m');
+{
+  const sim = new Sim({
+    name: 'glass-tank',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    tankRetaliates: true,
+    samusStart: [120, 120],
+    loadout: { health: 300, maxHealth: 399 },
+  });
+  agent.reset();
+  sim.run(agent, 150);
+  const late = sim.actions.slice(90);
+  const lateCombat = late.filter((a) => a.snapshot?.mode === 'COMBAT');
+  const lateCombatShots = lateCombat.filter((a) => (a.keys ?? [a.key]).includes('X')).length;
+  check('o prop deixa de ser alvo de combate nos ticks finais', lateCombat.length <= 8, `${lateCombat.length}/${late.length} ticks em COMBAT`);
+  check('sem tiros de combate no prop após a desistência', lateCombatShots <= 4, `${lateCombatShots} tiros de combate`);
+  check('HP não foi zerado pela retaliação contínua', sim.loadout.health > 60, `hp ${sim.loadout.health}`);
+  check('move para longe do prop à direita (LEFT nos ticks finais)', late.some((a) => (a.keys ?? [a.key]).includes('LEFT')));
+  check('não queima super míssil em alvo fraco', sim.loadout.supers >= 9, `supers ${sim.loadout.supers}`);
 }
 
 if (process.env.SIM_DEBUG && failures.length > 0) {

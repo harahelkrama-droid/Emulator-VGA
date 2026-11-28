@@ -5497,6 +5497,9 @@ export class LocalVisionAgent {
       .map((e) => ({ ...e, dist: Math.hypot(e.x - wram.samusX, e.y - wram.samusY) }))
       .filter((e) => {
         if (e.hp <= 0) return false;
+        // Ignorado pela própria experiência (prop que não caiu / cenário que não reage): não
+        // volta a ser alvo no próximo tick, senão a decisão "sair sem atirar" é desfeita ali.
+        if (this.enemyTracks.get(e.slot)?.ignoredAsStatic) return false;
         // Um chefe em luta acompanhada pelo codex nunca é rebaixado a "cenário estático":
         // o filtro de hostilidade existia para ignorar decoração, não para largar um chefe.
         const isRegularBoss = e.hp >= 450 || this.isTrackedBoss(e);
@@ -6605,9 +6608,22 @@ export class LocalVisionAgent {
 
     const target = nearbyEnemy!;
     const track = this.enemyTracks.get(target.slot);
-    if (track && !coreXStage && !isMetroidLarva) {
+    const specialTarget =
+      coreXStage !== null ||
+      isMetroidLarva ||
+      Boolean(track?.isCoreX) ||
+      Boolean(track?.specialType && track.specialType !== 'NONE') ||
+      target.hp >= 450 ||
+      this.isTrackedBoss(target);
+    if (track && !specialTarget) {
       track.combatTicks++;
-      if (!track.hostileConfirmed && track.combatTicks >= 5 && target.hp >= track.initHp && track.totalMoved <= 3) {
+      const staticWithoutProgress =
+        (!track.hostileConfirmed && track.combatTicks >= 5 && target.hp >= track.initHp && track.totalMoved <= 3) ||
+        // Ofensiva sem resultado: após muitos tiros o HP não caiu e o alvo não anda — é
+        // recipiente/prop que o feixe atual não quebra. Trocar vida e munição por isso foi o
+        // "600+ ticks atirando no glass_tank com caindo HP" medido no playtest de 25 min.
+        (track.combatTicks >= 90 && target.hp >= track.initHp - 1 && track.totalMoved <= 6);
+      if (staticWithoutProgress) {
         track.ignoredAsStatic = true;
         return this.executeExploreState(motionPct, wram, false);
       }
@@ -6728,6 +6744,25 @@ export class LocalVisionAgent {
 
     const isBossEnemy = target.hp >= 450;
     const lowHealth = wram.maxHealth > 0 && wram.health < wram.maxHealth * 0.30;
+
+    // HP crítico (<25%) contra inimigo comum: não troca tiro, recua. Chefes e entidades
+    // especiais seguem o roteiro do codex, que gerencia munição e janela de dano por conta.
+    const criticalHp = wram.maxHealth > 0 && wram.health > 0 && wram.health < wram.maxHealth * 0.25;
+    if (criticalHp && !isBossEnemy) {
+      const retreatDir: AIKey = faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
+      const keys: AIKey[] = [retreatDir];
+      if (this.nextJump(target.y < wram.samusY - 24, 2)) keys.push(jumpKey);
+      return this.makeMetroidAction(
+        'COMBAT',
+        keys,
+        125,
+        'run',
+        motionPct,
+        'Combate · Recuo crítico',
+        `HP ${wram.health}/${wram.maxHealth} abaixo de 25% · recuando em vez de trocar dano`,
+        wram,
+      );
+    }
 
     // Com vida baixa, prioriza afastar-se do inimigo em vez de se aproximar
     let approachDir: AIKey;
