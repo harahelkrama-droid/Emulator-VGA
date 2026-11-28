@@ -335,6 +335,7 @@ export function readMapScreen(rgba: Uint8ClampedArray | Uint8Array, width: numbe
   let blue = 0;
   let pink = 0;
   let ink = 0;
+  let warmRed = 0;
   let blueCx = 0;
   let blueCy = 0;
   // grade grossa de tinta: texto de cabeçalho concentra tudo em poucas células
@@ -355,6 +356,8 @@ export function readMapScreen(rgba: Uint8ClampedArray | Uint8Array, width: numbe
       const gy = Math.min(gridRows - 1, Math.floor(((y - y0) / Math.max(1, y1 - y0)) * gridRows));
       inkGrid[gy * gridCols + gx] += 1;
       ink += 1;
+      // vermelho quente de cenário (arena de chefe, torre de fuga): não é paleta de mapa
+      if (r > 120 && g < 80 && b < 80) warmRed += 1;
       if (isMapBlue(r, g, b, lum)) {
         blue += 1;
         blueCx += x;
@@ -368,6 +371,17 @@ export function readMapScreen(rgba: Uint8ClampedArray | Uint8Array, width: numbe
   const seen = blue + pink;
   if (seen < 60) {
     return { ...empty, note: 'tela atual não parece o mapa (pouca tinta)' };
+  }
+  // Um mapa do jogo SEMPRE tem pelo menos a sala atual já em rosa (descoberta). Um
+  // laboratório/corredor azulado com tinta quase só azul e sem essa massa clara é cenário,
+  // não consulta — calibragem em quadros reais da gravação da sessão (BSL/lab azul).
+  if (blue >= 24 && pink < 40) {
+    return { ...empty, note: 'fundo azulado sem salas em rosa · não é o mapa' };
+  }
+  // Arena de chefe / torre vermelha: o vermelho quente não existe na paleta do mapa; quando
+  // domina a amostragem e não há quase rosa, é cenário de combate, não a tela do START.
+  if (warmRed > ink * 0.25 && pink < 240) {
+    return { ...empty, note: 'cenário vermelho quente · não é o mapa' };
   }
   const coveragePct = Math.round((pink / seen) * 100);
 
