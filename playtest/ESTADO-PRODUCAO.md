@@ -48,7 +48,7 @@ Precisa de `npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2`
 - **`SlotDriver` numa porta verde/amarela real**: SELECT em 0,1 % dos ticks — nenhuma porta dessas apareceu na janela. Coberto por teste unitário, **não** por prova de ROM.
 - **`githubExport.ts`**: embute uma cópia minificada do laço de IA que **não** recebeu o `actionGuardian.ts` e não tem suíte. Documentado no cabeçalho do arquivo.
 - **\"X-Fusion\"** é suposição do repositório; o cabeçalho do ROM é `SNESFOREVER.COM.BR`. Constantes de sala/POV vieram da leitura de WRAM desta ROM.
-- CI: `checks.yml` roda as suítes (bloqueante) e o canário de playtest (`continue-on-error`) — o job de canário ainda não foi executado em runner real.
+- CI no runner real: nos dois jobs do PR #16 passaram — `suites` (33 s: `tsc`, `check:all`, `build`) e o **canário de playtest** (45 s: `npm i --no-save romdev-*` + `check:playtest`), que até aqui nunca tinha rodado em runner. Continua `continue-on-error` por decisão (dependência não declarada), não por medo.
 - 735 ticks na mesma sala na sessão final são a luta do Draygon: isentados no portão e no `EscapeLadder` **só** por chefe (isentaria \"inimigo vivo\" qualquer, escondia o bug original).
 
 ## Arquivos que importam
