@@ -11,7 +11,9 @@
  * salvar um arquivo de 0 B, gravar para sempre e estourar a RAM da aba, nome de arquivo com
  * acento/espaço vindo do catálogo.
  */
+import { readFileSync } from 'node:fs';
 import {
+  RECORD_MIME_CANDIDATES,
   MAX_RECORDING_MS,
   decideCaptureToggle,
   RECORD_FPS,
@@ -248,6 +250,153 @@ section('G. o módulo é importável fora do navegador (a UI e o teste compartil
 {
   check('sem window/document no import', typeof (globalThis as unknown as { window?: unknown }).window === 'undefined');
   check('as puras não dependem de MediaRecorder', negotiateRecordingMime(() => true) === 'video/webm;codecs=vp9,opus');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+section('H. a cópia leve (public/standalone.html) tem de obedecer às mesmas regras');
+{
+  // `public/standalone.html` é a página que o fallback servia no GitHub Pages — e hoje ela carrega o
+  // próprio botão de gravação, injetado por `scripts/syncStandaloneRecorder.mjs` a partir de
+  // `scripts/standaloneRecorder.snippet.js`. Duas cópias de uma regra divergem, então aqui as duas
+  // implementações rodam lado a lado: se o snippet discordar do módulo do app em qualquer linha da
+  // tabela, ou se o HTML estiver mais velho que o snippet, o `npm run check:all` quebra.
+  const snippetSrc = readFileSync(new URL('../scripts/standaloneRecorder.snippet.js', import.meta.url), 'utf8');
+  const standaloneHtml = readFileSync(new URL('../public/standalone.html', import.meta.url), 'utf8');
+  const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+
+  type LiteRules = {
+    RECORD_MIME_CANDIDATES: string[];
+    RECORD_FPS: number;
+    MAX_RECORDING_MS: number;
+    TIMESLICE_MS: number;
+    pickMime: (ok: (m: string) => boolean) => string | null;
+    extensionForMime: (m: string | null) => string;
+    formatRecordingClock: (ms: number) => string;
+    formatRecordingSize: (b: number) => string;
+    buildRecordingFileName: (title: string, engine: string, at: Date, mime: string | null) => string;
+    decideCaptureToggle: (s: { ready: boolean; recording: boolean; aiActive: boolean }) => {
+      action: string;
+      startAi: boolean;
+      reason: string;
+    };
+  };
+  // o snippet é código de navegador: sem `document` ele exporta só as puras e para antes do DOM
+  const g = globalThis as unknown as { document?: unknown; __rpRecRules?: LiteRules };
+  const hadDocument = g.document;
+  delete g.document;
+  const runInGlobal = eval as unknown as (src: string) => unknown;
+  runInGlobal(snippetSrc);
+  if (hadDocument !== undefined) g.document = hadDocument;
+  const lite = g.__rpRecRules as LiteRules;
+  check('o snippet expõe as regras por dentro (dá para testar sem DOM)', !!lite && typeof lite.decideCaptureToggle === 'function');
+
+  const at = new Date(2026, 0, 2, 3, 4, 5);
+  const states = [
+    { ready: true, recording: false, aiActive: false },
+    { ready: true, recording: false, aiActive: true },
+    { ready: true, recording: true, aiActive: true },
+    { ready: true, recording: true, aiActive: false },
+    { ready: false, recording: false, aiActive: false },
+    { ready: false, recording: false, aiActive: true },
+    { ready: false, recording: true, aiActive: true },
+    { ready: false, recording: true, aiActive: false },
+  ];
+  check(
+    'a ordem dos codecs é a mesma das duas páginas',
+    JSON.stringify(lite.RECORD_MIME_CANDIDATES) === JSON.stringify(RECORD_MIME_CANDIDATES),
+    JSON.stringify(lite.RECORD_MIME_CANDIDATES),
+  );
+  check(
+    'mesmo fps, mesmo teto de 15 min e mesmo timeslice',
+    lite.RECORD_FPS === RECORD_FPS && lite.MAX_RECORDING_MS === MAX_RECORDING_MS && lite.TIMESLICE_MS === 1000,
+    `fps=${lite.RECORD_FPS} max=${lite.MAX_RECORDING_MS} slice=${lite.TIMESLICE_MS}`,
+  );
+  check(
+    'mesmo cronômetro para todas as durações',
+    [0, 999, 1000, 21_500, 59_000, 60_000, 3_723_000, 900_000].every(
+      (ms) => lite.formatRecordingClock(ms) === formatRecordingClock(ms),
+    ),
+  );
+  check(
+    'mesmo tamanho humano (KB e MB com vírgula)',
+    [0, 1, 1023, 1024, 2048, 3_600_000, 256 * 1024 * 1024].every(
+      (b) => lite.formatRecordingSize(b) === formatRecordingSize(b),
+    ),
+  );
+  check(
+    'mesma extensão por codec',
+    ['video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4', 'video/x-matroska', null].every(
+      (m) => lite.extensionForMime(m as string | null) === extensionForMime(m as string | null),
+    ),
+  );
+  check(
+    'mesmo nome de arquivo até para título com acento ou barra',
+    ['Metroid: Zero Mission', 'Pokémon Emerald (USA)', '../../etc/passwd', 'F-Zero'].every((title) => {
+      const a = lite.buildRecordingFileName(title, 'SNES', at, 'video/webm;codecs=vp9,opus');
+      const b = buildRecordingFileName({ gameTitle: title, engineLabel: 'SNES', at, mime: 'video/webm;codecs=vp9,opus' });
+      return a === b;
+    }),
+  );
+  check(
+    'a tabela do botão único é idêntica nas duas cópias',
+    states.every((s) => {
+      const x = lite.decideCaptureToggle(s);
+      const y = decideCaptureToggle(s);
+      return x.action === y.action && x.startAi === y.startAi && x.reason === y.reason;
+    }),
+    JSON.stringify(states.map((s) => lite.decideCaptureToggle(s))),
+  );
+  check(
+    'negociação de codec ignora navegador que lança em vez de responder false',
+    lite.pickMime((m) => {
+      if (/vp9/.test(m)) throw new Error('bug de navegador');
+      return /vp8/.test(m);
+    }) ===
+      negotiateRecordingMime((m) => {
+        if (/vp9/.test(m)) throw new Error('bug de navegador');
+        return /vp8/.test(m);
+      }),
+  );
+  const liteCode = standaloneHtml.replace(/\/\*[\s\S]*?\*\//g, '');
+  check('nada de seletor de tela: a cópia leve não chama getDisplayMedia', !/getDisplayMedia\s*\(/.test(liteCode));
+  check('nada de showSaveFilePicker (nem todo navegador tem)', !/showSaveFilePicker/.test(standaloneHtml));
+  check('o botão está na barra de ações da cópia leve', /id="recAiBtn"[^>]*>Gravar IA jogando</.test(standaloneHtml));
+  check(
+    'e ele PERGUNTA antes de salvar, em vez de baixar sozinho',
+    /Deseja salvar o v/i.test(standaloneHtml) && /Salvar v/.test(standaloneHtml) && /Descartar/.test(standaloneHtml),
+  );
+  check('o cronômetro ● REC existe na cópia leve', /id="recChip"/.test(standaloneHtml));
+  check('gravar pela cópia leve não empurra ninguém para a tela cheia', standaloneHtml.includes('if(!window.__rpNoFs)await enterLandscapeFs();'));
+  // o bloco injetado no HTML é o snippet atual? (sem essa, alguém edita um lado só e o CI deixa passar)
+  const mark = 'RETROPLAY · gravador da cópia leve';
+  const markAt = standaloneHtml.indexOf(mark);
+  let embeddedBody = '';
+  if (markAt >= 0) {
+    const open = standaloneHtml.lastIndexOf('<script>', markAt);
+    const close = standaloneHtml.indexOf('</script>', markAt);
+    if (open >= 0 && close > open) {
+      const embedded = standaloneHtml.slice(open + '<script>'.length, close).trim();
+      embeddedBody = embedded.slice(embedded.indexOf('\n') + 1).trim();
+    }
+  }
+  check(
+    'o HTML está em dia com o snippet (senão: rode scripts/syncStandaloneRecorder.mjs)',
+    !!embeddedBody && embeddedBody === snippetSrc.trim(),
+    `bloco no html=${embeddedBody.length} chars · snippet=${snippetSrc.trim().length} chars`,
+  );
+
+  check(
+    'o index.html espera o app montar antes de pensar em trocar de página',
+    /__RETROPLAY_VITE_MOUNTED/.test(indexHtml) && /getElementById\('root'\)/.test(indexHtml),
+  );
+  check(
+    'não há mais troca automática só porque o host é *.github.io',
+    !/hostname\.endsWith\('\.github\.io'\)/.test(indexHtml),
+  );
+  check(
+    'o fallback aponta para o standalone.html que o Vite copia para a raiz',
+    /'\.\/standalone\.html'/.test(indexHtml) && !/location\.replace\('\.\/public\/standalone\.html'\)/.test(indexHtml),
+  );
 }
 
 console.log(

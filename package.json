@@ -18,7 +18,9 @@
     "check:escort": "tsx scripts/metroidEscortCheck.ts",
     "check:guardian": "tsx scripts/guardianCheck.ts",
     "check:recorder": "tsx scripts/recorderCheck.ts",
-    "check:playtest": "GAME_MINUTES=5 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out3 tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out3"
+    "check:playtest": "GAME_MINUTES=5 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out3 tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out3",
+    "sync:standalone": "node scripts/syncStandaloneRecorder.mjs",
+    "check:standalone": "node scripts/syncStandaloneRecorder.mjs --check"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
