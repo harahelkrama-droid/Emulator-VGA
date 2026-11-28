@@ -6,7 +6,7 @@ Logs de 25 min e frames não entram aqui nem no índice — só as tabelas (`*/m
 
 ## Onde está (2026-11-28)
 
-- Branch `arena/240a0717-emulator-vga` (PR #14 mergeado em `42cdd1b`; fuga com contador = `1cf4d07` + `5683dc9` → PR #15).
+- Branch `arena/240a0717-emulator-vga` (PR #14 mergeado em `42cdd1b`; fuga com contador = `1cf4d07` + `ee0ab3e` → **PR #16**).
 - `npm run check:all` = **411 verificações / 7 suítes**, todas verdes. `tsc --noEmit` limpo, `vite build` limpo.
 - Portão §12 na sessão de 25 min: **PASS** (11 salas · 232 ticks presos · 1,95 ms/decisão). Sessão-base (código antigo): **FAIL** (3 salas · 9.221 ticks).
 - Portão **R3–R5 (modo fuga) com prova de ROM**: **PASS** nas duas janelas forçadas — timer de 45 s: 25 ticks presos máx.; timer de 150 s: 72. Antes da regra atual: **228 ticks apertando LEFT em x=37**, o print do usuário reproduzido na ROM.
