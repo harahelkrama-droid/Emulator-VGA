@@ -790,6 +790,38 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* O botão de gravação mora AQUI, no cabeçalho, e não na fileira dos slots: é o único
+              controle que precisa estar ao alcance de um clique no meio de uma partida — rolar até
+              embaixo para parar a gravação custaria o resto da tomada. */}
+          <button
+            type="button"
+            disabled={!ready && !recording}
+            title={
+              recording
+                ? 'Para a gravação e pergunta se deseja salvar o vídeo (a IA continua jogando)'
+                : 'Começa a gravar o canvas do jogo e liga a IA no mesmo clique — na janela, sem seletor de tela. Trocar de aba no meio deixa o vídeo picotado.'
+            }
+            onClick={toggleRecordingAndAi}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              recording
+                ? 'border-[#fca5a5]/60 bg-[#ef4444]/20 text-[#fecaca] hover:border-[#fca5a5]'
+                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+            }`}
+          >
+            {recording ? <Square className="h-4 w-4" /> : <Video className="h-4 w-4" />}
+            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar IA jogando'}
+          </button>
+
+          {recording ? (
+            <span
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#fca5a5]/40 bg-[#1c1424] px-2.5 font-mono-data text-[11px] whitespace-nowrap text-[#fecaca]"
+              title="Enquanto isto estiver aceso, o canvas do jogo está sendo gravado"
+            >
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[#ef4444]" />
+              REC {formatRecordingClock(recClockMs)}
+            </span>
+          ) : null}
+
           <button
             type="button"
             onClick={() => setShowTouchPad((v) => !v)}
@@ -907,25 +939,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           >
             <Cpu className="h-4 w-4" />
             {aiActive ? 'Pausar IA' : recording ? 'Jogar com IA (na janela)' : 'Jogar com IA (Tela cheia)'}
-          </button>
-
-          <button
-            type="button"
-            disabled={!ready && !recording}
-            title={
-              recording
-                ? 'Para a gravação e pergunta se deseja salvar o vídeo (a IA continua jogando)'
-                : 'Começa a gravar o canvas do jogo e liga a IA no mesmo clique — na janela, sem seletor de tela. Trocar de aba no meio deixa o vídeo picotado.'
-            }
-            onClick={toggleRecordingAndAi}
-            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-              recording
-                ? 'border-[#fca5a5]/60 bg-[#ef4444]/20 text-[#fecaca] hover:border-[#fca5a5]'
-                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
-            }`}
-          >
-            {recording ? <Square className="h-4 w-4" /> : <Video className="h-4 w-4" />}
-            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar IA jogando'}
           </button>
         </div>
       </div>
