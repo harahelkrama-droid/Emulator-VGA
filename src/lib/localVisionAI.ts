@@ -357,6 +357,14 @@ export class LocalVisionAgent {
   private menuCycleIdx = 0;
   private darkTickCount = 0;
   private rpgDirIdx = 0;
+  /**
+   * Ticks na MESMA sala com hostiles vivos (já não ignorados como prop/cenário) que a
+   * decisão NÃO está engajando. Quando estoura o limiar, o filtro de combate estende o
+   * alcance: na gravação do usuário a Samus ficou ~50 s numa sala de contenção com dois
+   * drones aéreos vivos, sem atirar e sem atravessar a porta — os alvos caiam fora dos
+   * filtros de proximidade/hostilidade e o plano de exploração só dava saltos no lugar.
+   */
+  private roomUnengagedHostileTicks = 0;
 
   // Estado explícito de comportamento
   private currentMode: AgentBehaviorMode = 'EXPLORE';
@@ -5428,6 +5436,22 @@ export class LocalVisionAgent {
     // Identifica alvos REAIS no ambiente (ignorando elementos estáticos/visuais do cenário)
     const activeEnemies = wram.enemies.filter((e) => !this.enemyTracks.get(e.slot)?.ignoredAsStatic);
 
+    // Sala estagnada com hostiles vivos que a decisão não engajou (filtro estendido abaixo).
+    // Zera ao trocar de sala, ao virar chefe/escolta/fuga, ou quando não há mais hostiles;
+    // por isso não conta a briga normal — só o "quarto vivo de bicho sem alvo".
+    const aliveUnengagedHostiles = activeEnemies.filter((e) => e.hp > 0);
+    if (
+      !this.roomChangedThisTick &&
+      aliveUnengagedHostiles.length > 0 &&
+      !this.bossEngagedThisTick &&
+      !this.escortActive &&
+      !wram.countdownActive
+    ) {
+      this.roomUnengagedHostileTicks++;
+    } else {
+      this.roomUnengagedHostileTicks = 0;
+    }
+
     const { omegaIntro, bigMetroid, coreXTarget, saxPursuer, metroidLarva } =
       this.classifySpecialEntities(wram, activeEnemies);
 
@@ -5493,27 +5517,46 @@ export class LocalVisionAgent {
       this.roomsWithPowerIssue.add(wram.roomId);
     }
 
-    let nearbyEnemy = activeEnemies
-      .map((e) => ({ ...e, dist: Math.hypot(e.x - wram.samusX, e.y - wram.samusY) }))
-      .filter((e) => {
-        if (e.hp <= 0) return false;
-        // Ignorado pela própria experiência (prop que não caiu / cenário que não reage): não
-        // volta a ser alvo no próximo tick, senão a decisão "sair sem atirar" é desfeita ali.
-        if (this.enemyTracks.get(e.slot)?.ignoredAsStatic) return false;
-        // Um chefe em luta acompanhada pelo codex nunca é rebaixado a "cenário estático":
-        // o filtro de hostilidade existia para ignorar decoração, não para largar um chefe.
-        const isRegularBoss = e.hp >= 450 || this.isTrackedBoss(e);
-        if (isRegularBoss) {
-          return e.dist < 300;
-        }
-        if (e.dist >= 136) return false;
-        const track = this.enemyTracks.get(e.slot);
-        if (track && !track.hostileConfirmed && track.totalMoved <= 1 && track.seenTicks >= 4) {
-          return e.dist < 64 && Math.abs(e.y - wram.samusY) < 36;
-        }
+    type CombatCandidate = EnemyInfo & { dist: number; extendedByStall?: boolean };
+    // Sala estagnada com hostiles vivos: varre também o aéreo distante. Só entidades com
+    // aiHandler ≠ 0 (animadas); prop/cenário continua fora, e a regra de desistência por HP
+    // sem queda ainda larga o alvo após 90 ticks (novo glass_tank não fica preso).
+    const stalledWithHostiles =
+      this.roomUnengagedHostileTicks >= 48 &&
+      !this.escortActive &&
+      !wram.countdownActive &&
+      !this.bossEngagedThisTick;
+    let nearbyEnemy: CombatCandidate | undefined = activeEnemies
+    .map((e): CombatCandidate => ({
+      ...e,
+      dist: Math.hypot(e.x - wram.samusX, e.y - wram.samusY),
+    }))
+    .filter((e) => {
+      if (e.hp <= 0) return false;
+      // Ignorado pela própria experiência (prop que não caiu / cenário que não reage): não
+      // volta a ser alvo no próximo tick, senão a decisão "sair sem atirar" é desfeita ali.
+      if (this.enemyTracks.get(e.slot)?.ignoredAsStatic) return false;
+      // Um chefe em luta acompanhada pelo codex nunca é rebaixado a "cenário estático":
+      // o filtro de hostilidade existia para ignorar decoração, não para largar um chefe.
+      const isRegularBoss = e.hp >= 450 || this.isTrackedBoss(e);
+      if (isRegularBoss) {
+        return e.dist < 300;
+      }
+      if (e.dist >= 136) {
+        if (!stalledWithHostiles || e.aiHandler === 0 || e.dist >= 260) return false;
+        e.extendedByStall = true;
         return true;
-      })
-      .sort((a, b) => a.dist - b.dist)[0];
+      }
+      const track = this.enemyTracks.get(e.slot);
+      if (track && !track.hostileConfirmed && track.totalMoved <= 1 && track.seenTicks >= 4) {
+        if (e.dist < 64 && Math.abs(e.y - wram.samusY) < 36) return true;
+        if (!stalledWithHostiles || e.aiHandler === 0) return false;
+        e.extendedByStall = true;
+        return true;
+      }
+      return true;
+    })
+    .sort((a, b) => a.dist - b.dist)[0];
 
     // ─── alvo travado + parasita X (objetivo 2 do pedido) ────────────────────────────────
     // Dois erros que o playtest mostrou: (1) o alvo era re-escolhido a cada tick por distância,
@@ -5531,8 +5574,13 @@ export class LocalVisionAgent {
         hp: e.hp,
         xRadius: e.xRadius,
         yRadius: e.yRadius,
-        // hitbox pequena e perto do corpo = X solto (ele não tem "vida" de inimigo)
-        fromKill: e.xRadius <= 12 && e.yRadius <= 12 && Math.hypot(e.x - wram.samusX, e.y - wram.samusY) < 120,
+        // hitbox pequena E sem vida de inimigo = X solto (ele não tem "vida" de inimigo);
+        // um drone vivo com HP cheio e hitbox pequena não é cura para absorver.
+        fromKill:
+          e.hp <= 1 &&
+          e.xRadius <= 12 &&
+          e.yRadius <= 12 &&
+          Math.hypot(e.x - wram.samusX, e.y - wram.samusY) < 120,
       })),
       { x: wram.samusX, y: wram.samusY },
       {
@@ -5553,7 +5601,37 @@ export class LocalVisionAgent {
     } else if (preyIntent.kind === 'ENGAGE') {
       const locked = activeEnemies.find((e) => e.slot === preyIntent.slot);
       if (locked) {
-        nearbyEnemy = { ...locked, dist: Math.hypot(locked.x - wram.samusX, locked.y - wram.samusY) };
+        // O lock-on do predador não contorna o filtro de alvo: com a sala estagnada ele só
+        // aceita a entidade animada dentro do alcance estendido; fora disso o alvo volta a
+        // ficar indefinido e o contador de estalo pode crescer até o gate de combate.
+        const lockedDist = Math.hypot(locked.x - wram.samusX, locked.y - wram.samusY);
+        const lockedTrack = this.enemyTracks.get(locked.slot);
+        const lockedStalled =
+          this.roomUnengagedHostileTicks >= 48 &&
+          !this.escortActive &&
+          !wram.countdownActive &&
+          !this.bossEngagedThisTick;
+        const lockedIsBoss = locked.hp >= 450 || this.isTrackedBoss(locked);
+        const lockedTightOk =
+          lockedDist < 136 &&
+          (!lockedTrack ||
+            lockedTrack.hostileConfirmed ||
+            lockedTrack.totalMoved > 1 ||
+            lockedTrack.seenTicks < 4 ||
+            (lockedDist < 64 && Math.abs(locked.y - wram.samusY) < 36));
+        const lockedExtendedOk =
+          lockedStalled && locked.aiHandler !== 0 && lockedDist < 260;
+        const lockedAccepted =
+          locked.hp > 0 &&
+          !lockedTrack?.ignoredAsStatic &&
+          (lockedIsBoss ? lockedDist < 300 : lockedTightOk || lockedExtendedOk);
+        if (lockedAccepted) {
+          nearbyEnemy = {
+            ...locked,
+            dist: lockedDist,
+            extendedByStall: !lockedIsBoss && lockedExtendedOk ? true : undefined,
+          };
+        }
       }
     }
 
@@ -5892,7 +5970,12 @@ export class LocalVisionAgent {
       // na escolta de Metroid, mob no caminho é atraso — os ~20 s atirando num bicho que não
       // morre sem Ice Beam foram exatamente o que o usuário chamou de "perder tempo por bobagem"
       !this.escortActive &&
-      (bossEngaged || (!this.uSearch.active && this.progressStallTicks < 12)) &&
+      // Alvo estendido pelo estalo da sala (drone aéreo acima, fora do raio curto): o veto de
+      // stall de 12 ticks não pode jogar a decisão de volta para EXPLORE depois que o filtro
+      // estendeu o alcance, senão a sala estagnada nunca atira no que a bloqueia.
+      (bossEngaged ||
+        (!this.uSearch.active &&
+          (this.progressStallTicks < 12 || Boolean(nearbyEnemy?.extendedByStall)))) &&
       !this.omegaVanishedDuringTimer &&
       (!isEscapeCountdown || Boolean(nearbyEnemy && nearbyEnemy.hp >= 450))
     ) {
