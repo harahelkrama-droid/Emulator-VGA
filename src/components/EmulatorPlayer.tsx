@@ -14,6 +14,7 @@ import {
 import { askGemini, askOllama } from '../lib/externalAI';
 import {
   RECORD_FPS,
+  decideCaptureToggle,
   buildRecordingFileName,
   describeRecordingLength,
   downloadRecordedVideo,
@@ -693,6 +694,27 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     clearPendingVideo();
   };
 
+  /** o botão único: grava a tomada e liga a IA no mesmo clique; o próximo clique para o vídeo */
+  const toggleRecordingAndAi = () => {
+    const decision = decideCaptureToggle({ ready, recording, aiActive });
+    if (decision.action === 'blocked') {
+      onNotify(decision.reason);
+      return;
+    }
+    if (decision.action === 'stop') {
+      void stopRecording();
+      return;
+    }
+    startRecording();
+    // a IA só entra se a gravação de fato começou: sem stream não há tomada, e deixar a IA jogar
+    // "para nada" é pior do que não começar
+    if (decision.startAi && recSessionRef.current) {
+      void startAILoop(aiCautionApproved, false);
+    } else {
+      onNotify(decision.reason);
+    }
+  };
+
   const startAILoop = async (cautionAlreadyApproved = aiCautionApproved, openFullscreen = true) => {
     if (!ready) {
       onNotify('Aguarde o jogo iniciar antes de ativar a IA.');
@@ -890,8 +912,12 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             disabled={!ready && !recording}
-            title="Grava o canvas do jogo com MediaRecorder — funciona em janela, sem seletor de tela"
-            onClick={() => (recording ? void stopRecording() : startRecording())}
+            title={
+              recording
+                ? 'Para a gravação e pergunta se deseja salvar o vídeo (a IA continua jogando)'
+                : 'Começa a gravar o canvas do jogo e liga a IA no mesmo clique — na janela, sem seletor de tela. Trocar de aba no meio deixa o vídeo picotado.'
+            }
+            onClick={toggleRecordingAndAi}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
               recording
                 ? 'border-[#fca5a5]/60 bg-[#ef4444]/20 text-[#fecaca] hover:border-[#fca5a5]'
@@ -899,7 +925,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             }`}
           >
             {recording ? <Square className="h-4 w-4" /> : <Video className="h-4 w-4" />}
-            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar tela da IA'}
+            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar IA jogando'}
           </button>
         </div>
       </div>
