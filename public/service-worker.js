@@ -1,8 +1,12 @@
-const CACHE_NAME = 'retroplay-offline-v4';
+// v5: o shell mudou (fallback do index.html e o botão Gravar IA jogando na cópia leve), então
+// cache antigo tem de ser descartado — senão quem está offline continua com a cópia sem gravador.
+const CACHE_NAME = 'retroplay-offline-v5';
 const APP_SHELL = [
   './',
   './index.html',
   './standalone.html',
+  // em deploy sem build (Pages «deploy from branch») o arquivo mora em public/
+  './public/standalone.html',
   './atualizacoes.html',
   './games.json',
   './manifest.webmanifest',

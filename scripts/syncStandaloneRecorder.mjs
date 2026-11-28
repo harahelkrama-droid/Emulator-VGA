@@ -26,7 +26,7 @@ let html = fs.readFileSync(HTML, 'utf8');
 // 1) o botão e o chip do cronômetro entram na barra de ações, antes do botão da IA
 const AI_BUTTON = '<button class="button primary" id="aiToggle">';
 const CONTROLS =
-  '<button class="button primary" id="recAiBtn" title="Sem tela cheia. 1º clique: grava a tela do jogo e a IA comeca a jogar. 2º clique: para a gravacao e pergunta se deseja salvar o video.">Gravar IA jogando</button>\n' +
+  '<button class="button primary" id="recAiBtn" title="Sem tela cheia. 1º clique: grava a tela do jogo e a IA começa a jogar. 2º clique: para a gravação e pergunta se deseja salvar o vídeo.">Gravar IA jogando</button>\n' +
   '        <span id="recChip" style="display:none;align-self:center;color:#ff6b6b;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;white-space:nowrap"></span>\n        ';
 if (!html.includes('id="recAiBtn"')) {
   const at = html.indexOf(AI_BUTTON);
