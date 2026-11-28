@@ -372,6 +372,11 @@ while (frameIdx < TARGET_FRAMES) {
     hpMax: wram?.valid ? wram.maxHealth : null,
     room: wram?.valid ? wram.roomId : null,
     area: wram?.valid ? wram.areaIndex : null,
+    roomW: wram?.valid ? wram.roomWidthPx : null,
+    roomH: wram?.valid ? wram.roomHeightPx : null,
+    doorDetails: wram?.valid
+      ? wram.doors.map((door) => ({ key: door.key, side: door.side, x: door.x, y: door.y, blocked: door.blockedByWall }))
+      : null,
     x: wram?.valid ? wram.samusX : null,
     y: wram?.valid ? wram.samusY : null,
     gs: wram?.valid ? wram.gameState : null,

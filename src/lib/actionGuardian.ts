@@ -639,8 +639,10 @@ export class EscapeLadder {
 
     const opposite = v.pushDir === 'LEFT' ? 'RIGHT' : v.pushDir === 'RIGHT' ? 'LEFT' : null;
     let dir: Dir | null = null;
-    if (this.rung === 'REVERSE_PUSH' || this.rung === 'BLOCK_ROOM') dir = opposite ?? 'RIGHT';
-    if (this.rung === 'SWEEP') dir = opposite ?? 'RIGHT';
+    // BLOCK_ROOM é um handoff para o navegador: empurrar na direção oposta ao último impulso
+    // não escolhe uma saída e pode ser exatamente outra tentativa contra a mesma parede.
+    // A sala já foi selada pelo chamador, então ele deve seguir o alvo/porta do grafo.
+    if (this.rung === 'REVERSE_PUSH' || this.rung === 'SWEEP') dir = opposite ?? 'RIGHT';
 
     if (opts.inCombat) {
       // a briga manda: medimos, não interrompemos (empurrão/inversão no meio de um Core-X é
