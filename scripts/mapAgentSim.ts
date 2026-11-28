@@ -52,6 +52,12 @@ interface SimRoom {
   lava?: { topRow: number; fromBx: number; rgb?: RGB; bubble?: RGB };
   /** linha do "chão" em px (o bloco abaixo é sólido no mapa) */
   floorY?: number;
+  /** metadados de sala alta; a captura continua sendo o viewport SNES de 256×224 */
+  roomHeightPx?: number;
+  roomHeightBlocks?: number;
+  /** filtro uniforme vermelho do alarme de fuga; faíscas são desenhadas por cima do pulso */
+  redAlarm?: boolean;
+  sparks?: Array<{ x: number; y: number }>;
 }
 
 let passed = 0;
@@ -243,6 +249,17 @@ class World {
     }
     // Samus
     rect(this.sx - 6, this.sy - 14, this.sx + 6, this.sy + 2, [230, 90, 60]);
+    const currentRoom = this.room(this.cur);
+    if (currentRoom.redAlarm) {
+      // Iluminação uniforme do prólogo: o piso e a porta cinza ficam vermelhos, mas isso não
+      // transforma o chão em lava nem a saída em uma comporta de mísseis.
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = Math.min(255, Math.round((rgba[i] ?? 0) * 0.55 + 140));
+        rgba[i + 1] = Math.round((rgba[i + 1] ?? 0) * 0.28);
+        rgba[i + 2] = Math.round((rgba[i + 2] ?? 0) * 0.28);
+      }
+      for (const spark of currentRoom.sparks ?? []) put(spark.x, spark.y, [250, 168, 90]);
+    }
     return { base64Jpeg: '', width: W, height: H, rgba: rgba as unknown as Uint8ClampedArray, signature: `w-${this.tick}`, source: 'canvas.drawImage', fresh: true };
   }
 
@@ -274,18 +291,21 @@ class World {
     }
     // o mapa de blocos acha que o lago é chão sólido: é exatamente assim que a lava se
     // comporta no Super Metroid, e é por isso que o detector precisa olhar o frame
-    const blockTypes = new Uint8Array(16 * 14);
-    const floorRow = Math.floor((room.floorY ?? FLOOR_Y) / 16) + 1;
-    for (let by = floorRow; by < 14; by += 1) for (let bx = 0; bx < 16; bx += 1) blockTypes[by * 16 + bx] = 0x8;
+    const roomHeightBlocks = Math.max(14, room.roomHeightBlocks ?? 14);
+    const blockTypes = new Uint8Array(16 * roomHeightBlocks);
+    const floorRow = Math.min(roomHeightBlocks - 1, Math.floor((room.floorY ?? FLOOR_Y) / 16) + 1);
+    for (let by = floorRow; by < roomHeightBlocks; by += 1) {
+      for (let bx = 0; bx < 16; bx += 1) blockTypes[by * 16 + bx] = 0x8;
+    }
     return {
       valid: true,
       gameState: this.mapShown ? 9 : 8,
       roomId: this.cur,
       areaIndex: 1,
       roomWidthBlocks: 16,
-      roomHeightBlocks: 14,
+      roomHeightBlocks,
       roomWidthPx: W,
-      roomHeightPx: H,
+      roomHeightPx: room.roomHeightPx ?? H,
       cameraX: 0,
       cameraY: 0,
       health: this.health,
@@ -347,7 +367,10 @@ class World {
     if (keys.has('RIGHT')) this.sx = Math.min(W - 8, this.sx + 5);
     if (keys.has('LEFT')) this.sx = Math.max(8, this.sx - 5);
     const fy = this.room(this.cur).floorY ?? FLOOR_Y;
-    if (keys.has('A') && this.sy >= fy - 1) this.vy = this.room(this.cur).doors.some((d) => d.side === 'UP') ? -13 : -9;
+    const hasSpaceJump = (this.itemsMask & 0x0200) !== 0;
+    if (keys.has('A') && (this.sy >= fy - 1 || (hasSpaceJump && this.vy >= 0))) {
+      this.vy = this.room(this.cur).doors.some((d) => d.side === 'UP') ? -13 : -9;
+    }
     const underOpenUp = this.room_.doors.some(
       (d) => d.side === 'UP' && !d.closed && Math.abs(this.doorX(d) - this.sx) < 22,
     );
@@ -376,7 +399,7 @@ class World {
     if (keys.has('X')) {
       for (const d of this.room_.doors) {
         if (!d.closed) continue;
-        if (Math.abs(this.sx - this.doorX(d)) > 26) continue;
+        if (Math.abs(this.sx - this.doorX(d)) > 26 || Math.abs(this.sy - this.doorY(d)) > 36) continue;
         this.hatchShots++;
         // míssil de verdade custa munição: conta e descontar (o feixe é grátis)
         if (this.selectedHudItem >= 1) {
@@ -412,11 +435,14 @@ class World {
         }
         continue;
       }
-      if ((d.side === 'RIGHT' && this.sx >= x - 6) || (d.side === 'LEFT' && this.sx <= x + 6)) {
+      if (
+        ((d.side === 'RIGHT' && this.sx >= x - 6) || (d.side === 'LEFT' && this.sx <= x + 6)) &&
+        Math.abs(this.sy - this.doorY(d)) <= 36
+      ) {
         const from = this.cur;
         this.cur = d.to;
         this.sx = d.side === 'RIGHT' ? 24 : W - 24;
-        this.sy = FLOOR_Y;
+        this.sy = this.room(this.cur).floorY ?? FLOOR_Y;
         this.vy = 0;
         void from;
         break;
@@ -771,6 +797,7 @@ section('K0. Evento do Metroid Grande: deixar drenar e NÃO ficar esperando depo
   check(
     'sem bala gasta no Metroid (ele não morre sem gelo)',
     !r1.actions.some((a) => (a.keys ?? []).some((k) => k === 'X') || a.key === 'X'),
+    r1.actions.filter((a) => ks(a).includes('X')).map((a) => `${a.sceneLabel}:${a.reason}`).slice(0, 4).join(' | '),
   );
 
   const after = mk();
@@ -967,6 +994,68 @@ section('M. Fuga com contador: voltar pela rota de entrada, sem abrir mapa e sem
   );
   check('e não estaciona na primeira sala segura do caminho', !rooms3.slice(esc3 + 200, esc3 + 260).every((r) => r === 0x20));
   check('sem START e sem bloquear sala no trecho da fuga curta', w3.startPresses === 0);
+}
+
+/* ===== N. Alarme vermelho + sala alta + Space Jump: sair pela fronteira, não seguir o Omega ===== */
+section('N. Fuga do Omega: sala vertical sob alarme, saída alta à esquerda ainda desconhecida');
+{
+  const w = new World();
+  w.itemsMask = 0x0200; // Space Jump é necessário para alcançar a saída elevada
+  w.sx = 240; // entra pela porta da sala inicial para registrar a sala de origem no grafo
+  w.sy = FLOOR_Y;
+  w.room(0x10).doors.push({ side: 'RIGHT', to: 0x20, color: 'PINK', closed: false });
+
+  const verticalRoom = w.room(0x20);
+  verticalRoom.floorY = 176;
+  verticalRoom.roomHeightPx = 512;
+  verticalRoom.roomHeightBlocks = 32;
+  verticalRoom.redAlarm = true;
+  verticalRoom.sparks = [{ x: 90, y: 188 }, { x: 164, y: 204 }];
+  verticalRoom.metroid = { x: 220, y: 150, vx: 0 };
+  const entryDoorKey = `LEFT@0:${Math.floor(verticalRoom.floorY / 16)}`;
+  const highExitKey = 'LEFT@0:3';
+  verticalRoom.doors.push(
+    { side: 'LEFT', to: 0x10, color: 'PINK', closed: false, y: verticalRoom.floorY },
+    { side: 'LEFT', to: 0x40, color: 'UNKNOWN', closed: false, y: 48 },
+  );
+
+  const agent = new LocalVisionAgent();
+  agent.menuArmAfterTicks = 0;
+  agent.decide(w.frame(), 'action', 'Difícil', w.wram());
+  w.apply({ key: 'RIGHT', keys: ['RIGHT'], time: 125, phase: 'run' });
+  check('a simulação entrou pela porta inferior e registrou a origem', w.cur === 0x20, `sala=0x${w.cur.toString(16)}`);
+
+  w.countdownActive = true;
+  w.countdownSeconds = 20;
+  const actions: AIAction[] = [];
+  const alignedActions: AIAction[] = [];
+  let firstEscapeAction: AIAction | undefined;
+  for (let t = 0; t < 240 && w.cur === 0x20; t++) {
+    const action = agent.decide(w.frame(), 'action', 'Difícil', w.wram());
+    firstEscapeAction ??= action;
+    actions.push(action);
+    if (Math.abs(w.sy - 48) <= 36 && Math.abs(w.sx - 10) <= 80) alignedActions.push(action);
+    w.apply(action);
+  }
+
+  const firstNav = firstEscapeAction?.snapshot?.mapExploration;
+  const target = firstNav?.target;
+  const highExitColor = firstNav?.currentRoomDoors.find((d) => d.key === highExitKey)?.color;
+  check('a sala do teste é vertical e o Space Jump está ativo', verticalRoom.roomHeightPx! > W && (w.itemsMask & 0x0200) !== 0);
+  check('o planejador escolhe a saída alta não explorada, não a porta de entrada', target?.firstDoor === highExitKey && target.firstDoor !== entryDoorKey, `alvo=${target?.firstDoor ?? 'null'} · entrada=${entryDoorKey}`);
+  check('o primeiro tick já é fuga, não pacing/combate do Omega', Boolean(firstEscapeAction && /Fuga/.test(firstEscapeAction.sceneLabel ?? '') && !/Omega Metroid · Temporizador/.test(firstEscapeAction.sceneLabel ?? '')), firstEscapeAction?.sceneLabel ?? 'sem ação');
+  check('a luz de alarme não reclassifica a saída como porta vermelha', highExitColor !== 'RED', `cor=${highExitColor ?? 'UNKNOWN'}`);
+  check('o piso vermelho do alarme não ativa veto de lava', actions.every((a) => nav(a)?.floorHazard !== 'LAVA'), `lava=${actions.filter((a) => nav(a)?.floorHazard === 'LAVA').length} ticks`);
+  check('a Samus atravessa a saída alta à esquerda durante o contador', w.cur === 0x40, `sala final=0x${w.cur.toString(16)}`);
+  check('não inverte para a direita nem desiste da porta na aproximação',
+    !alignedActions.some((a) => ks(a).includes('RIGHT')) && !actions.some((a) => (a.sceneLabel ?? '').includes('Porta desistida')),
+    `ações alinhadas=${alignedActions.length}`);
+  check('alinhada em Y, mantém LEFT, atira e não salta até atravessar',
+    alignedActions.length > 0 &&
+      alignedActions.every((a) => ks(a).includes('LEFT') && !ks(a).includes('RIGHT') && !ks(a).includes('A')) &&
+      alignedActions.some((a) => ks(a).includes('X')),
+    alignedActions.map((a) => ks(a).join('+')).join(' | ') || 'sem tick alinhado');
+  check('não dispara mísseis em portas por causa da iluminação do alarme', w.missileShotsAtHatch === 0, `${w.missileShotsAtHatch} tiros de míssil`);
 }
 
 console.log(

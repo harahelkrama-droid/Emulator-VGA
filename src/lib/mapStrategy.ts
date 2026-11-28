@@ -147,6 +147,11 @@ export function checkGate(gate: DoorGate, lo: GateLoadout): GateCheck {
  * Retorna null quando a região é escura demais para afirmar — o agente trata null como
  * "não sei", nunca como "azul".
  */
+export interface DoorColorOptions {
+  /** Durante o alarme vermelho, vermelho ambiente não prova que a comporta é de mísseis. */
+  suppressRedDuringAlarm?: boolean;
+}
+
 export function classifyDoorColor(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -154,6 +159,7 @@ export function classifyDoorColor(
   cx: number,
   cy: number,
   radius = 7,
+  options: DoorColorOptions = {},
 ): DoorColor | null {
   let n = 0;
   let red = 0;
@@ -185,7 +191,11 @@ export function classifyDoorColor(
 
   // rosa do manual ("área descoberta") e enferrujado marrom são tons quentes com azul alto/baixo
   if (red > 120 && blue > 90 && green < red * 0.8 && green < blue * 0.95) return 'PINK';
-  if (red > 110 && green < 70 && blue < 80) return 'RED';
+  if (red > 110 && green < 70 && blue < 80) {
+    // O alarme do prólogo tinge também os batentes. Não transforme essa iluminação em um
+    // requisito de cinco mísseis: a porta será reclassificada quando houver um frame neutro.
+    return options.suppressRedDuringAlarm ? null : 'RED';
+  }
   if (green > 110 && red < 110 && blue < 110) return 'GREEN';
   if (red > 140 && green > 120 && blue < 90) return 'YELLOW';
   if (blue > 110 && red < 100) return 'BLUE';
@@ -1119,6 +1129,54 @@ export function isRedHotLavaPixel(
   return r > calib.minRed && g < calib.maxGreen && b < 95 && r - g > 105 && r - b > 95;
 }
 
+/**
+ * Reconhece a dominante vermelha de iluminação do alarme comparando duas bandas da cena:
+ * fundo (acima do piso) e chão. Lava vermelha ocupa o chão, mas normalmente não pinta também
+ * o fundo inteiro com o mesmo desvio cromático; o pulso do alarme, sim.
+ */
+export function hasGlobalRedAlarmTint(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+): boolean {
+  if (!rgba || width < 64 || height < 64 || rgba.length < width * height * 4) return false;
+
+  const sampleBand = (y0: number, y1: number): { redRatio: number; meanRedExcess: number } => {
+    let samples = 0;
+    let redPixels = 0;
+    let redExcess = 0;
+    const stepX = Math.max(4, Math.ceil(width / 64));
+    const stepY = Math.max(4, Math.ceil(height / 56));
+    for (let y = y0; y < y1; y += stepY) {
+      for (let x = 0; x < width; x += stepX) {
+        const i = (y * width + x) * 4;
+        const r = rgba[i] ?? 0;
+        const g = rgba[i + 1] ?? 0;
+        const b = rgba[i + 2] ?? 0;
+        samples++;
+        redExcess += r - (g + b) / 2;
+        if (r > 55 && r - g >= 24 && r - b >= 22 && r > g * 1.35 && r > b * 1.25) {
+          redPixels++;
+        }
+      }
+    }
+    return {
+      redRatio: redPixels / Math.max(1, samples),
+      meanRedExcess: redExcess / Math.max(1, samples),
+    };
+  };
+
+  const background = sampleBand(Math.floor(height * 0.24), Math.floor(height * 0.56));
+  const floor = sampleBand(Math.floor(height * 0.68), Math.floor(height * 0.97));
+  return (
+    background.redRatio >= 0.5 &&
+    floor.redRatio >= 0.5 &&
+    background.meanRedExcess > 24 &&
+    floor.meanRedExcess > 24 &&
+    Math.abs(background.meanRedExcess - floor.meanRedExcess) <= 90
+  );
+}
+
 export interface MoltenCalibSample {
   /** células de 8px (coords de TELA) onde doeu — a classe positiva */
   hurt: Array<{ r: number; c: number }>;
@@ -1266,11 +1324,17 @@ export function deriveMoltenCalib(
  * paleta medida manualmente; com ela vale a calibração que o agente derivou do frame depois
  * de pisar onde o detector dele dizia que era seguro.
  */
+export interface MoltenSenseOptions {
+  /** Suspende apenas o tier red-hot quando o contador está ativo sob alarme vermelho global. */
+  suppressRedHot?: boolean;
+}
+
 export function senseMoltenLake(
   rgba: Uint8ClampedArray | Uint8Array,
   frameW: number,
   frameH: number,
   calib: MoltenCalib = LAVA_CALIB_BASE,
+  options: MoltenSenseOptions = {},
 ): MoltenLake | null {
   if (!rgba || rgba.length === 0 || frameW < 64 || frameH < 64) return null;
   const sx = frameW / 256;
@@ -1317,6 +1381,10 @@ export function senseMoltenLake(
     for (let i = 0; i < mask.length; i++) cells += mask[i]!;
     return { mask, surfaceRow: cr, col0: run.from, col1: run.to, cells, tier: 'orange' };
   }
+  // Faíscas do alarme podem satisfazer o limiar de incandescentes, enquanto a iluminação
+  // vermelha uniforme faz o piso inteiro parecer lava. Nesse contexto, só descartamos o tier
+  // red-hot; o detector laranja clássico continua ativo.
+  if (options.suppressRedHot) return null;
   return senseRedHotLake(rgba, frameW, frameH, sx, sy, calib);
 }
 
