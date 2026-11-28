@@ -14,6 +14,7 @@ import {
   detectLost,
   directionForDoor,
   gateForDoor,
+  hasGlobalRedAlarmTint,
   missionComplete,
   openObjectives,
   lakeTopBlock,
@@ -83,6 +84,14 @@ function rect(put: (x: number, y: number, c: RGB) => void, x0: number, y0: numbe
   for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) put(x, y, c);
 }
 
+function applyRedAlarmTint(rgba: Uint8ClampedArray): void {
+  for (let i = 0; i < rgba.length; i += 4) {
+    rgba[i] = Math.min(255, Math.round((rgba[i] ?? 0) * 0.55 + 140));
+    rgba[i + 1] = Math.round((rgba[i + 1] ?? 0) * 0.28);
+    rgba[i + 2] = Math.round((rgba[i + 2] ?? 0) * 0.28);
+  }
+}
+
 const ROSE: RGB = [210, 120, 190];
 const MAP_BLUE: RGB = [40, 60, 170];
 const DOOR_RED: RGB = [200, 30, 30];
@@ -113,6 +122,15 @@ check('desconhecida com parede = bloqueada (e a cor prevalece sobre blockedByWal
   return wall.need === 'BLOCKED' && hatch.need === 'MISSILES';
 })());
 check('classifica vermelho do recorte da porta', classifyDoorColor(...paint(DOOR_RED)) === 'RED');
+check('alarme global não reclassifica um batente rosa como porta de mísseis', (() => {
+  const [rgba, width, height, x, y] = paint(ROSE);
+  applyRedAlarmTint(rgba);
+  return (
+    hasGlobalRedAlarmTint(rgba, width, height) &&
+    classifyDoorColor(rgba, width, height, x, y) === 'RED' &&
+    classifyDoorColor(rgba, width, height, x, y, 7, { suppressRedDuringAlarm: true }) === null
+  );
+})());
 check('classifica verde', classifyDoorColor(...paint(DOOR_GREEN)) === 'GREEN');
 check('classifica amarelo', classifyDoorColor(...paint(DOOR_YELLOW)) === 'YELLOW');
 check('fundo escuro → null (não inventa cor)', classifyDoorColor(...paint([16, 18, 24], 3)) === null);
@@ -448,6 +466,7 @@ function moltenRoom(withBubbles = true, lava: RGB = LAVA_XF): Uint8ClampedArray 
 
 const redHot = senseMoltenLake(moltenRoom(), W, H);
 check('lago carmim do X-Fusion é detectado (tier red-hot)', redHot?.tier === 'red-hot');
+check('lava carmim localizada não é confundida com alarme global', !hasGlobalRedAlarmTint(moltenRoom(), W, H));
 check('superfície na linha medida do print (22)', redHot?.surfaceRow === 22, `=${redHot?.surfaceRow}`);
 check('dentro do poço (25,14) é lava', redHot ? redHot.mask[25 * MOLTEN_COLS + 14] === 1 : false);
 check('plataforma (23,4) CONTINUA firme — não virou lava', redHot ? redHot.mask[23 * MOLTEN_COLS + 4] === 0 : false);
@@ -459,6 +478,16 @@ check(
   'sem bolhas incandescentes NÃO liga (sala vermelha sem lava)',
   senseMoltenLake(moltenRoom(false), W, H) === null,
 );
+check('alarme global com faíscas não cria veto falso de lava red-hot', (() => {
+  const { rgba, put } = blank([96, 96, 104]);
+  applyRedAlarmTint(rgba);
+  rect(put, 112, 192, 114, 194, BUBBLE);
+  rect(put, 140, 204, 142, 206, BUBBLE);
+  const globalAlarm = hasGlobalRedAlarmTint(rgba, W, H);
+  const falseLake = senseMoltenLake(rgba, W, H);
+  const suppressed = senseMoltenLake(rgba, W, H, undefined, { suppressRedHot: globalAlarm });
+  return globalAlarm && falseLake?.tier === 'red-hot' && suppressed === null;
+})());
 check(
   'painel vermelho liso de 2 linhas não vira lago (exige continuidade)',
   (() => {

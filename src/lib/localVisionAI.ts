@@ -18,6 +18,7 @@ import {
   detectLost,
   directionForDoor,
   gateForDoor,
+  hasGlobalRedAlarmTint,
   missionComplete,
   planNextTarget,
   readMapScreen,
@@ -500,6 +501,8 @@ export class LocalVisionAgent {
   private selfFix = new SelfCorrectionLedger();
   /** tiros dados em cada porta sem a porta mudar de estado (3 = minha premissa estava errada) */
   private doorShotTally = new Map<string, number>();
+  /** prova confirmada: houve um tiro e, no tick seguinte, a comporta continuou fechada */
+  private failedDoorShotKeys = new Set<string>();
   /**
    * Testemunha de chão: célula a célula, quantos ticks ela ficou marcada como lava enquanto a
    * Samus estava em cima SEM tomar dano. Chega a 10 → aquilo não é lava (a paleta vermelha do
@@ -662,6 +665,7 @@ export class LocalVisionAgent {
     this.prevHealth = 0;
     this.selfFix = new SelfCorrectionLedger();
     this.doorShotTally.clear();
+    this.failedDoorShotKeys.clear();
     this.lastFaultTick.clear();
     this.prevItemsMask = 0;
     this.prevBeamsMask = 0;
@@ -1301,12 +1305,24 @@ export class LocalVisionAgent {
       }
     }
     if (safe) return;
+    const frame = this.lastCapturedFrame;
+    const rgba = frame?.rgba as unknown as Uint8ClampedArray | undefined;
+    const redAlarmTint = Boolean(
+      wram.countdownActive && rgba && frame && hasGlobalRedAlarmTint(rgba, frame.width, frame.height),
+    );
+    if (redAlarmTint && this.lavaLake?.tier === 'red-hot') {
+      // Se o timer começou depois da amostragem, remove imediatamente o veto carmim antigo.
+      // Não persiste como "sala segura": a paleta volta a ser observável quando o alarme acabar.
+      this.lavaLake = null;
+      this.lavaTopRow = -1;
+      this.lavaEdgeCommitRoom = -1;
+      this.lavaLakeRoomId = -1;
+      this.lavaLakeTick = -99;
+    }
     const roomChanged = this.lavaLakeRoomId !== wram.roomId;
     const camMoved =
       Math.abs(wram.cameraX - this.lavaCamX) >= MOLTEN_CELL || Math.abs(wram.cameraY - this.lavaCamY) >= MOLTEN_CELL;
     if (!roomChanged && !camMoved && this.stepIndex - this.lavaLakeTick <= 8) return;
-    const frame = this.lastCapturedFrame;
-    const rgba = frame?.rgba as unknown as Uint8ClampedArray | undefined;
     if (!rgba || !frame || frame.width < 64) {
       if (roomChanged) {
         // sala nova sem frame amostrado ainda: não marca o tick, tenta de novo no próximo
@@ -1324,7 +1340,9 @@ export class LocalVisionAgent {
       this.lavaEdgeCommitRoom = -1;
       this.lavaProbeUntil = -1; // sala nova: a sonda da anterior não contamina
     }
-    let lake = senseMoltenLake(rgba, frame.width, frame.height, this.selfFix.lavaCalib);
+    let lake = senseMoltenLake(rgba, frame.width, frame.height, this.selfFix.lavaCalib, {
+      suppressRedHot: redAlarmTint,
+    });
     if (lake && this.lavaVetoOff.has(wram.roomId)) {
       // falso-positivo já provado nesta sala: segue sem veto (o ledger decidiu com prova, não por gosto)
       lake = null;
@@ -1875,6 +1893,24 @@ export class LocalVisionAgent {
     };
   }
 
+  /**
+   * Resolve o destino sem espalhar `exits[LEFT|RIGHT]` para todos os batentes do mesmo lado.
+   * Uma chave física só pode herdar o link direcional quando há um único batente daquele lado;
+   * com portas empilhadas, cada uma precisa do próprio vínculo.
+   */
+  private linkedRoomForDoor(node: RoomNode | undefined, doorKey: string): number | undefined {
+    if (!node) return undefined;
+    const rec = node.doors.get(doorKey);
+    const linked = rec?.targetRoomId ?? node.doorLinks.get(doorKey);
+    if (linked !== undefined) return linked;
+    if (doorKey === 'LEFT' || doorKey === 'RIGHT') return node.exits[doorKey];
+    if (rec?.side === 'LEFT' || rec?.side === 'RIGHT') {
+      const physicalDoorsOnSide = [...node.doors.values()].filter((door) => door.side === rec.side);
+      if (physicalDoorsOnSide.length === 1) return node.exits[rec.side];
+    }
+    return undefined;
+  }
+
   /** Monta o grafo nav a partir das estruturas que o agente já mantém (sem duplicar estado). */
   private buildNavGraph(
     wram: MetroidWramSnapshot,
@@ -1890,7 +1926,7 @@ export class LocalVisionAgent {
         if (node) {
           for (const [key, rec] of node.doors) {
             const color = this.navDoorColors.get(`${id}:${key}`) ?? 'UNKNOWN';
-            const linked = rec.targetRoomId ?? node.doorLinks.get(key) ?? node.exits[key as 'LEFT' | 'RIGHT'];
+            const linked = this.linkedRoomForDoor(node, key);
             doors.push({
               key,
               color,
@@ -1909,7 +1945,10 @@ export class LocalVisionAgent {
           for (const dir of ['LEFT', 'RIGHT'] as const) {
             const via = node.exits[dir];
             if (via === undefined) continue;
-            if (!doors.some((d) => d.key === dir)) doors.push({ key: dir, color: 'PINK', blockedByWall: false, targetRoomId: via });
+            const hasPhysicalDoorOnSide = [...node.doors.values()].some((door) => door.side === dir);
+            if (!hasPhysicalDoorOnSide && !doors.some((d) => d.key === dir)) {
+              doors.push({ key: dir, color: 'PINK', blockedByWall: false, targetRoomId: via });
+            }
           }
         }
         r = {
@@ -1964,12 +2003,23 @@ export class LocalVisionAgent {
           this.navDoorColors.set(key, override); // a correção manda mais que a amostra
           continue;
         }
-        if (!d.blockedByWall) this.doorShotTally.delete(key); // abriu: contagem zera
+        if (!d.blockedByWall) {
+          this.doorShotTally.delete(key); // abriu: contagem zera
+          this.failedDoorShotKeys.delete(key);
+        } else if ((this.doorShotTally.get(key) ?? 0) > 0) {
+          // Só vale como falha depois de observar o estado fechado no tick seguinte ao disparo.
+          this.failedDoorShotKeys.add(key);
+        }
         if (this.navDoorColors.get(key) === 'PINK' || this.navDoorColors.get(key) === 'CORRODED') continue; // já resolvidas
         const sx = d.x - wram.cameraX;
         const sy = d.y - wram.cameraY;
         if (sx < 6 || sy < 6 || sx > frame.width - 6 || sy > frame.height - 6) continue;
-        const c = classifyDoorColor(rgba, frame.width, frame.height, sx, sy, sampleRadius);
+        const c = classifyDoorColor(rgba, frame.width, frame.height, sx, sy, sampleRadius, {
+          suppressRedDuringAlarm: wram.countdownActive,
+        });
+        // A cor do frame durante o alarme não é evidência confiável para uma comporta fechada.
+        // Mantém a última observação neutra (ou UNKNOWN) até um tiro real ser confirmado.
+        if (!c || (wram.countdownActive && d.blockedByWall)) continue;
         if (c) {
           this.navDoorColors.set(key, c);
           // VERDADE DE CAMPO: o WRAM sabe se a porta está aberta. Amostra dizendo "fechada"
@@ -2304,9 +2354,22 @@ export class LocalVisionAgent {
         startRoomId: this.navStartRoomId,
       });
       const t = escape.target;
-      // com a SALA explodindo, rota que termina na sala da explosão não é fuga: é o enterro
+      const firstDoorKey = t?.firstDoor ?? t?.route[0] ?? null;
+      const currentNode = this.roomGraph.get(wram.roomId);
+      const firstDoorRoom = firstDoorKey ? this.linkedRoomForDoor(currentNode, firstDoorKey) : undefined;
+      // Um plano BFS sem caminho útil não pode mandar a Samus de volta para o quarto de origem
+      // do contador nem para o batente de entrada. Em poços unidirecionais, a saída real pode ser
+      // outra porta ainda sem destino no grafo.
       const backIntoBlast = !this.escapeTimerLong && t !== null && t.roomId === this.escapeOriginRoom;
-      if (t && !backIntoBlast && (t.firstDoor || t.route.length > 0)) {
+      const pointsBackToEntry = firstDoorKey !== null && firstDoorKey === this.entryDoorKey;
+      const pointsIntoEscapeOrigin = firstDoorRoom === this.escapeOriginRoom;
+      if (
+        t &&
+        !backIntoBlast &&
+        !pointsBackToEntry &&
+        !pointsIntoEscapeOrigin &&
+        (firstDoorKey !== null || t.route.length > 0)
+      ) {
         this.navTarget = {
           ...t,
           label: `fuga do contador · ${t.label}`,
@@ -2316,8 +2379,15 @@ export class LocalVisionAgent {
         };
         return;
       }
-      // sem rota no grafo (sala recém-chegada, portas ainda não mapeadas): a última opção é a porta
-      // por onde ela ENTROU nesta sala, medida pela geometria do spawn
+      // Sem caminho BFS (ou quando ele só volta pela entrada), experimente primeiro uma porta
+      // realmente inexplorada da sala. Só depois use o retorno geométrico como último recurso.
+      const unexploredExit = this.escapeUnexploredDoorTarget(wram);
+      if (unexploredExit) {
+        this.navTarget = unexploredExit;
+        return;
+      }
+      // sem rota nem fronteira não visitada: a última opção é a porta por onde ela ENTROU,
+      // medida pela geometria do spawn
       const fallback = this.escapeReturnTarget(wram);
       if (fallback) {
         this.navTarget = fallback;
@@ -2346,6 +2416,30 @@ export class LocalVisionAgent {
         && !this.roomGraph.get(old.roomId)?.doors.get(old.doorKey)?.targetRoomId,
     );
     this.navBacklog = [...fresh, ...keep].slice(0, 12);
+  }
+
+  /** Porta sem destino conhecido: primeiro fallback quando o BFS só conhece a entrada. */
+  private escapeUnexploredDoorTarget(wram: MetroidWramSnapshot): NavTarget | null {
+    const candidates = wram.doors
+      .filter((door) => door.key !== this.entryDoorKey && this.isUnvisitedDoor(wram.roomId, door.key))
+      .sort((a, b) => {
+        const closedFirst = Number(a.blockedByWall) - Number(b.blockedByWall);
+        if (closedFirst !== 0) return closedFirst;
+        const aDist = Math.hypot(a.x - wram.samusX, a.y - wram.samusY);
+        const bDist = Math.hypot(b.x - wram.samusX, b.y - wram.samusY);
+        return aDist - bDist;
+      });
+    const door = candidates[0];
+    if (!door) return null;
+    return {
+      kind: 'FRONTIER',
+      roomId: wram.roomId,
+      route: [door.key],
+      firstDoor: door.key,
+      label: `fuga do contador · saída não explorada (${door.side})`,
+      reason: 'sem rota BFS válida · priorizando porta sem destino conhecido em vez da porta de entrada',
+      score: 1000,
+    };
   }
 
   /**
@@ -2700,10 +2794,24 @@ export class LocalVisionAgent {
     return better;
   }
 
-  /** A comporta desta sala abre com o que temos agora? (cor lida do frame + munição real) */
+  /** A comporta desta sala abriu após um tiro de verdade, ou continua fechada? */
+  private hasFailedDoorShot(wram: MetroidWramSnapshot, doorKey: string): boolean {
+    const door = wram.doors.find((d) => d.key === doorKey);
+    return Boolean(door?.blockedByWall && this.failedDoorShotKeys.has(`${wram.roomId}:${doorKey}`));
+  }
+
+  private isUnvisitedDoor(roomId: number, doorKey: string): boolean {
+    return this.linkedRoomForDoor(this.roomGraph.get(roomId), doorKey) === undefined;
+  }
+
+  /** A comporta desta sala abre com o que temos agora (sem confiar no vermelho do alarme). */
   private navDoorAffordable(wram: MetroidWramSnapshot, doorKey: string): boolean {
     const color = this.navDoorColors.get(`${wram.roomId}:${doorKey}`) ?? 'UNKNOWN';
-    if (color === 'UNKNOWN') return true; // sem cor lida: deixa a heurística de sonda agir
+    const alarmColorUntrusted =
+      wram.countdownActive &&
+      !this.hasFailedDoorShot(wram, doorKey) &&
+      (color === 'RED' || this.isUnvisitedDoor(wram.roomId, doorKey));
+    if (color === 'UNKNOWN' || alarmColorUntrusted) return true; // cor não confirmada: não descarta a saída
     const gate = gateForDoor(color, false);
     return checkGate(gate, this.navLoadoutView(wram)).openableNow;
   }
@@ -2719,7 +2827,12 @@ export class LocalVisionAgent {
       const color = this.navDoorColors.get(`${wram.roomId}:${t.key}`) ?? 'UNKNOWN';
       const gate = gateForDoor(color, false);
       const chk = checkGate(gate, loadout);
-      if (!chk.openableNow) t.priority = Math.max(t.priority, 6); // não abre agora: deixa de lado
+      const failedShot = this.hasFailedDoorShot(wram, t.key);
+      const alarmColorUntrusted =
+        wram.countdownActive &&
+        !failedShot &&
+        (color === 'RED' || this.isUnvisitedDoor(wram.roomId, t.key));
+      if (!chk.openableNow && !alarmColorUntrusted) t.priority = Math.max(t.priority, 6); // não abre agora: deixa de lado
       if (target && target.firstDoor === t.key) {
         t.priority = Math.min(t.priority, -2); // rota escolhida pelo plano: seguir
       } else if (this.mapHint) {
@@ -3445,6 +3558,11 @@ export class LocalVisionAgent {
       } else {
         this.moveDir = 'RIGHT';
       }
+
+      // `navPerceive` roda antes deste rastreamento de transição. Se o contador começou no mesmo
+      // tick da chegada, refaz o BFS agora que a porta de entrada foi identificada; senão o alvo
+      // provisório podia ser justamente o batente por onde acabou de entrar.
+      if (wram.countdownActive && prevRoomId > 0) this.replan(wram);
     } else if (wram.roomId > 0 && wram.doors.length > 0) {
       const currNode = this.getOrCreateRoom(wram.roomId);
       for (const door of wram.doors) {
@@ -4315,11 +4433,14 @@ export class LocalVisionAgent {
 
       // 1) Omega Metroid inicial + temporizador (Imagem 1)
       const isEarlyGame = wram.maxHealth <= 199 && (wram.itemsMask & 0x0021) === 0;
+      const looksBigMetroid =
+        isLarge && Boolean(colors && colors.neonGreenRatio > 0.13 && colors.redRatio > 0.06);
       const looksOmega =
-        (wram.countdownActive && isEarlyGame && (isLarge || e.hp >= 200)) ||
-        (isEarlyGame &&
-          isLarge &&
-          Boolean(colors && colors.purpleRatio > 0.05 && (colors.goldRatio > 0.025 || colors.orangeRatio > 0.03)));
+        !looksBigMetroid &&
+        ((wram.countdownActive && isEarlyGame && (isLarge || e.hp >= 200)) ||
+          (isEarlyGame &&
+            isLarge &&
+            Boolean(colors && colors.purpleRatio > 0.05 && (colors.goldRatio > 0.025 || colors.orangeRatio > 0.03))));
 
       if (looksOmega) {
         if (!omegaIntro || dist < omegaIntro.dist) {
@@ -4330,8 +4451,6 @@ export class LocalVisionAgent {
       }
 
       // 2) Metroid Grande (Imagem 9 / 10: drena e depois cura Samus)
-      const looksBigMetroid =
-        isLarge && Boolean(colors && colors.neonGreenRatio > 0.13 && colors.redRatio > 0.06);
       if (looksBigMetroid) {
         if (!bigMetroid || dist < bigMetroid.dist) {
           bigMetroid = { ...e, dist };
@@ -5453,6 +5572,24 @@ export class LocalVisionAgent {
       // Fallback: só chega aqui quando a ESCOLTA decidiu BRIGAR (Ice Beam + míssil na mão) ou
       // quando não há escolta ativa — sem isso, atirar no bicho é o modo padrão de perder a run.
       this.resetUSearch();
+      if (wram.countdownActive) {
+        // O contador encerra o prólogo: o ritmo do Omega e o Space Jump deixam de ser objetivos.
+        // Entrega ao planejador de fuga no mesmo tick, mantendo o alvo da saída recém-aberta.
+        const plannedExitKey = this.navTarget?.firstDoor;
+        const escapeDoor =
+          (plannedExitKey && plannedExitKey !== this.entryDoorKey
+            ? wram.doors.find((d) => d.key === plannedExitKey)
+            : undefined) ??
+          wram.doors.find((d) => d.key !== this.entryDoorKey && !d.blockedByWall) ??
+          wram.doors.find((d) => d.key !== this.entryDoorKey) ??
+          wram.doors.find((d) => !d.blockedByWall);
+        if (escapeDoor) {
+          this.activeDoorKey = escapeDoor.key;
+          if (escapeDoor.side === 'LEFT' || escapeDoor.side === 'RIGHT') this.moveDir = escapeDoor.side;
+        }
+        this.jumpHoldRemaining = 0;
+        return this.executeExploreState(motionPct, wram, false);
+      }
       const { shoot: shootKey, jump: jumpKey, run: dashKey } = wram.controls;
       const aimDir: 'LEFT' | 'RIGHT' = omegaIntro.x >= wram.samusX ? 'RIGHT' : 'LEFT';
       const paceDir: 'LEFT' | 'RIGHT' =
@@ -5636,7 +5773,13 @@ export class LocalVisionAgent {
           const secretAction = this.executeSecretPathTest(wram, motionPct);
           if (secretAction) return secretAction;
         }
-        return this.executeCollectState(motionPct, wram, activeItem ?? null, unlockedLabel);
+        return this.executeCollectState(
+          motionPct,
+          wram,
+          activeItem ?? null,
+          unlockedLabel,
+          Boolean((omegaIntro || bigMetroid || metroidLarva) && !metroidKillReady(wram.beamsMask, wram.missiles)),
+        );
       case 'BACKTRACK':
         return this.executeBacktrackState(motionPct, wram, backtrackDir!);
       case 'EXPLORE':
@@ -6476,6 +6619,7 @@ export class LocalVisionAgent {
     wram: MetroidWramSnapshot,
     activeItem: (RoomItemTarget & { dist: number }) | null,
     unlockedLabel: string | null,
+    avoidMetroidShots = false,
   ): AIAction {
     const { shoot: shootKey, jump: jumpKey, run: dashKey } = wram.controls;
 
@@ -6524,7 +6668,10 @@ export class LocalVisionAgent {
     if (this.nextJump(wantsJump && isGrounded, 3)) {
       keys.push(jumpKey);
     }
-    if (this.nextShoot(Boolean(itemPath?.shoot || itemPath?.viaBreakable || this.progressStallTicks >= 5))) {
+    if (
+      this.nextShoot(Boolean(itemPath?.shoot || itemPath?.viaBreakable || this.progressStallTicks >= 5)) &&
+      !avoidMetroidShots
+    ) {
       keys.push(shootKey);
     }
     if (activeItem!.y > wram.samusY + 22 && (wram.itemsMask & 0x0004)) {
@@ -6788,7 +6935,7 @@ export class LocalVisionAgent {
     const { shoot: shootKey, jump: jumpKey, run: dashKey, cancel: cancelKey, select: selectKey } = wram.controls;
 
     // Aguarda animação inicial de entrada ou avança texto de sala de Navegação/Recarga sem travar contagem
-    if (!this.roomMovedOnce && this.roomTicks >= 8 && this.roomTicks <= 95 && this.samusVx === 0 && this.samusVy === 0) {
+    if (!wram.countdownActive && !this.roomMovedOnce && this.roomTicks >= 8 && this.roomTicks <= 95 && this.samusVx === 0 && this.samusVy === 0) {
       const k: AIKey = this.roomTicks % 4 === 0 ? 'A' : this.moveDir;
       return this.makeMetroidAction(
         'EXPLORE',
@@ -6818,7 +6965,13 @@ export class LocalVisionAgent {
       !this.guardian.slots.armed(this.stepIndex) &&
       (this.progressStallTicks < 14 || this.progressStallTicks > 20 || this.missileProbeCount >= 2)
     ) {
-      return this.makeMetroidAction('EXPLORE', [this.moveDir, cancelKey], 120, 'run', motionPct, 'Exploração · Feixe principal', 'Retornando ao feixe principal', wram);
+      const escapeDoor = wram.countdownActive && this.navTarget?.firstDoor
+        ? wram.doors.find((d) => d.key === this.navTarget!.firstDoor)
+        : undefined;
+      const cancelDir: 'LEFT' | 'RIGHT' =
+        escapeDoor?.side === 'LEFT' || escapeDoor?.side === 'RIGHT' ? escapeDoor.side : this.moveDir;
+      this.moveDir = cancelDir;
+      return this.makeMetroidAction('EXPLORE', [cancelDir, cancelKey], 120, 'run', motionPct, 'Exploração · Feixe principal', 'Retornando ao feixe principal', wram);
     }
 
     // Se encostou novamente em ponto já verificado pela busca em 'U' nesta visita, marca porta e vira
@@ -6927,8 +7080,88 @@ export class LocalVisionAgent {
       pathStep = null;
     }
     if (this.entryCalm && this.stepIndex >= this.entryCalm.until) this.entryCalm = null;
+    const targetDoor = pathStep ? wram.doors.find((d) => d.key === pathStep.goalKey) ?? null : null;
+    const targetDoorDistance = targetDoor
+      ? Math.hypot(targetDoor.x - wram.samusX, targetDoor.y - wram.samusY)
+      : Infinity;
+    const nearDoor = Boolean(targetDoor && targetDoorDistance <= 56);
+    const doorApproachZone = Boolean(
+      targetDoor &&
+      (targetDoorDistance <= 80 || Math.abs(wram.samusY - targetDoor.y) <= 36),
+    );
+    const sideDoorDir: 'LEFT' | 'RIGHT' | null =
+      targetDoor?.side === 'LEFT' || targetDoor?.side === 'RIGHT' ? targetDoor.side : null;
+    const alignedSideDoor = Boolean(
+      sideDoorDir && targetDoor && Math.abs(wram.samusY - targetDoor.y) <= 36,
+    );
+    // Um salto puramente vertical não tem direção própria no pathfinder e podia devolver RIGHT
+    // por desempate mesmo com a saída alta à esquerda. Perto da coordenada horizontal da soleira,
+    // mantenha a aproximação pelo lado correto enquanto ganha altura.
+    const sideDoorApproach = Boolean(
+      sideDoorDir && targetDoor && Math.abs(wram.samusX - targetDoor.x) <= 80,
+    );
+    const stillNeedsDoorHeight = Boolean(
+      sideDoorDir && targetDoor && targetDoor.y < wram.samusY - 36,
+    );
+    // Salas verticais podem ter dois batentes LEFT/RIGHT empilhados. Não avance horizontalmente
+    // pelo batente de entrada enquanto a Samus ainda está alinhada com ele; suba no lugar primeiro.
+    const mustClearSameSideDoor = Boolean(
+      sideDoorApproach &&
+      stillNeedsDoorHeight &&
+      targetDoor &&
+      wram.doors.some(
+        (door) =>
+          door.key !== targetDoor.key &&
+          door.side === sideDoorDir &&
+          Math.abs(door.x - wram.samusX) <= 24 &&
+          Math.abs(door.y - wram.samusY) <= 36,
+      ),
+    );
+    const atSideDoorBoundary = Boolean(
+      sideDoorDir &&
+      targetDoor &&
+      (sideDoorDir === 'LEFT'
+        ? wram.samusX <= targetDoor.x + 20
+        : wram.samusX >= targetDoor.x - 20),
+    );
+    const holdAtSideDoorUntilAligned = mustClearSameSideDoor || (stillNeedsDoorHeight && atSideDoorBoundary);
     if (pathStep) {
       this.activeDoorKey = pathStep.goalKey;
+      this.moveDir = pathStep.dir;
+    }
+
+    // A soleira tem um orçamento próprio: o sentinela pode acumular stall enquanto ela sobe,
+    // alinha ou atira, mas não pode inverter a direção antes de a tentativa de porta expirar.
+    const giveUpAtDoor = this.guardian.doorBudget.feed(
+      this.stepIndex,
+      wram.roomId,
+      nearDoor && targetDoor ? targetDoor.key : null,
+    );
+    if (giveUpAtDoor && targetDoor) {
+      if (isTimedEscape && !this.hasFailedDoorShot(wram, targetDoor.key)) {
+        // Sem um disparo observado falhar, o orçamento não transforma uma cor de alarme em parede.
+        this.guardian.doorBudget.reset();
+      } else {
+        const rec = this.getOrCreateRoom(wram.roomId).doors.get(targetDoor.key);
+        if (rec) rec.locked = true;
+        this.activeDoorKey = null;
+        this.moveDir = this.moveDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
+        this.anchorX = wram.samusX;
+        this.anchorY = wram.samusY;
+        this.forgiveStall();
+        this.forceMapReadTicks = 12;
+        this.replan(wram);
+        return this.makeMetroidAction(
+          'EXPLORE',
+          [this.moveDir, dashKey],
+          150,
+          'run',
+          motionPct,
+          'Exploração · Porta desistida',
+          '120 ticks na soleira sem a porta abrir · marcada como trancada e rota refeita',
+          wram,
+        );
+      }
     }
 
     const hasSpaceJump = (wram.itemsMask & 0x0200) !== 0;
@@ -6968,36 +7201,43 @@ export class LocalVisionAgent {
         this.progressStallTicks <= 20 &&
         this.missileProbeCount < 2
       ) {
-        // Determina se a porta está bloqueada e precisa de míssil
-        const targetDoor = pathStep ? wram.doors.find((d) => d.key === pathStep.goalKey) : null;
-        const isBlockedDoor = targetDoor ? targetDoor.blockedByWall : false;
-        // Se a cor da comporta diz que o preço é munição que não temos, nem testar:
-        // isso deixa a sala para o backlog e o agente volta quando tiver o item.
-        const cantPay = targetDoor ? !this.navDoorAffordable(wram, targetDoor.key) : false;
-        const useMissile = this.shouldUseMissile(
-          wram,
-          null,
-          false, // não é boss na exploração
-          isBlockedDoor,
-          false, // não é entidade especial na exploração
+        // Munição só é uma sonda válida na soleira, depois de um disparo real ter falhado.
+        // Durante a fuga isso evita gastar mísseis por uma cor falsa ou por um stall no ar.
+        const atDoorThreshold = Boolean(targetDoor && targetDoorDistance <= 80);
+        const failedShot = Boolean(targetDoor && this.hasFailedDoorShot(wram, targetDoor.key));
+        const isBlockedDoor = Boolean(targetDoor?.blockedByWall && atDoorThreshold);
+        const canEvaluateAmmo = !isTimedEscape || failedShot;
+        const cantPay = Boolean(
+          targetDoor &&
+          canEvaluateAmmo &&
+          !this.navDoorAffordable(wram, targetDoor.key),
         );
+        const useMissile =
+          atDoorThreshold &&
+          canEvaluateAmmo &&
+          this.shouldUseMissile(
+            wram,
+            null,
+            false, // não é boss na exploração
+            isBlockedDoor,
+            false, // não é entidade especial na exploração
+          );
 
         if (useMissile && !cantPay) {
           if (wram.selectedHudItem === 0) {
-            return this.makeMetroidAction('EXPLORE', [this.moveDir, selectKey], 130, 'run', motionPct, 'Exploração · Testando Míssil', 'Selecionando míssil para porta bloqueada', wram);
+            return this.makeMetroidAction('EXPLORE', [this.moveDir, selectKey], 130, 'run', motionPct, 'Exploração · Testando Míssil', 'Selecionando míssil para porta bloqueada na soleira', wram);
           }
           const keys: AIKey[] = [this.moveDir];
           if (this.nextShoot(true)) {
             keys.push(shootKey);
             this.registerMissileUse();
+            if (targetDoor) this.noteDoorShot(wram, targetDoor);
           }
-          return this.makeMetroidAction('EXPLORE', keys, 130, 'run', motionPct, 'Exploração · Disparando Míssil', 'Abrindo porta bloqueada com míssil', wram);
-        } else {
-          // Não usa míssil - marca porta como trancada e segue para busca em U ou inverte
-          if (this.activeDoorKey) {
-            const rd = currNode.doors.get(this.activeDoorKey);
-            if (rd) rd.locked = true;
-          }
+          return this.makeMetroidAction('EXPLORE', keys, 130, 'run', motionPct, 'Exploração · Disparando Míssil', 'Abrindo porta bloqueada na soleira', wram);
+        } else if (this.activeDoorKey && (!isTimedEscape || failedShot)) {
+          // Sem munição ou com tiro confirmado sem efeito: só então guarda a comporta como trancada.
+          const rd = currNode.doors.get(this.activeDoorKey);
+          if (rd) rd.locked = true;
         }
       }
 
@@ -7007,7 +7247,9 @@ export class LocalVisionAgent {
         return this.makeMetroidAction('EXPLORE', keys, 145, 'run', motionPct, 'Exploração · Morph Ball', 'Verificando passagem baixa', wram);
       }
 
-      if (this.progressStallTicks >= 24) {
+      // StallSentinel conta posição, não intenção: escalada/alinhamento na soleira não autorizam
+      // uma inversão cega nem uma busca em U enquanto o DoorAttemptBudget ainda está aberto.
+      if (this.progressStallTicks >= 24 && !doorApproachZone && !sideDoorApproach) {
         if (!isTimedEscape && this.activeDoorKey) {
           const activeDoor = wram.doors.find((d) => d.key === this.activeDoorKey);
           if (activeDoor && Math.hypot(activeDoor.x - wram.samusX, activeDoor.y - wram.samusY) <= 112) {
@@ -7029,21 +7271,32 @@ export class LocalVisionAgent {
         return this.makeMetroidAction('EXPLORE', keys, 150, 'run', motionPct, isTimedEscape ? 'Fuga · Contornando obstáculo' : 'Exploração · Invertendo rota', 'Desviando de obstáculo na rota de fuga', wram);
       }
 
-      const targetDoor = pathStep ? wram.doors.find((d) => d.key === pathStep.goalKey) : null;
-      const nearDoor = targetDoor && Math.hypot(targetDoor.x - wram.samusX, targetDoor.y - wram.samusY) <= 44;
-      const keys: AIKey[] = [pathStep ? pathStep.dir : this.moveDir, dashKey];
-      if (!nearDoor && !ceilingLow) {
+      const stallMoveKey: AIKey = holdAtSideDoorUntilAligned
+        ? 'NONE'
+        : sideDoorApproach && sideDoorDir
+          ? sideDoorDir
+          : pathStep?.dir ?? this.moveDir;
+      if (stallMoveKey === 'LEFT' || stallMoveKey === 'RIGHT') this.moveDir = stallMoveKey;
+      const keys: AIKey[] = [stallMoveKey, dashKey];
+      if ((!doorApproachZone || stillNeedsDoorHeight) && !ceilingLow) {
         if (hasSpaceJump) {
           if (isGrounded ? this.nextJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
             keys.push(jumpKey);
           }
-        } else if (this.nextJump(true, 3)) {
+        } else if (!doorApproachZone && this.nextJump(true, 3)) {
           keys.push(jumpKey);
         }
       } else if (ceilingLow && (wram.itemsMask & 0x0004) && isGrounded) {
         keys.push('DOWN');
       }
-      if (this.nextShoot(true)) keys.push(shootKey);
+      const canShootHere =
+        wram.selectedHudItem === 0 ||
+        Boolean(targetDoor && targetDoorDistance <= 80 && (!isTimedEscape || this.hasFailedDoorShot(wram, targetDoor.key)));
+      const shootAlignedDoor = Boolean(alignedSideDoor && targetDoorDistance <= 56 && wram.selectedHudItem === 0);
+      if (shootAlignedDoor || (canShootHere && this.nextShoot(true))) {
+        keys.push(shootKey);
+        if (targetDoor?.blockedByWall && targetDoorDistance <= 80) this.noteDoorShot(wram, targetDoor);
+      }
       return this.makeMetroidAction(
         'EXPLORE',
         keys,
@@ -7058,40 +7311,8 @@ export class LocalVisionAgent {
 
     // Execução fluida guiada pelo caminho real no mapa de blocos da sala
     if (pathStep) {
-      this.moveDir = pathStep.dir;
-      const targetDoor = wram.doors.find((d) => d.key === pathStep.goalKey);
       const wpX = pathStep.wpBx * 16 + 8;
       const wpY = pathStep.wpBy * 16 + 8;
-      const nearDoor = targetDoor && Math.hypot(targetDoor.x - wram.samusX, targetDoor.y - wram.samusY) <= 56;
-      {
-        // 120 ticks (~15 s de jogo a 8 decisões/s) cobrem com folga o scroll de abertura + 3
-        // projéteis + uma volta de slot. Passou disso, a premissa "esta porta abre agora" caiu.
-        // A contagem mora em `DoorAttemptBudget` (pureza + teste em `guardianCheck`): a versão
-        // inline comparava `ticks === 120` e zerava ao sair da soleira, então uma piscada de
-        // "near door" a cada 2 ticks bastava para o orçamento nunca disparar.
-        const giveUp = this.guardian.doorBudget.feed(this.stepIndex, wram.roomId, nearDoor ? (targetDoor?.key ?? null) : null);
-        if (giveUp && targetDoor) {
-          const rec = this.getOrCreateRoom(wram.roomId).doors.get(targetDoor.key);
-          if (rec) rec.locked = true;
-          this.activeDoorKey = null;
-          this.moveDir = this.moveDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
-          this.anchorX = wram.samusX;
-          this.anchorY = wram.samusY;
-          this.forgiveStall();
-          this.forceMapReadTicks = 12;
-          this.replan(wram);
-          return this.makeMetroidAction(
-            'EXPLORE',
-            [this.moveDir, dashKey],
-            150,
-            'run',
-            motionPct,
-            'Exploração · Porta desistida',
-            '120 ticks na soleira sem a porta abrir · marcada como trancada e rota refeita',
-            wram,
-          );
-        }
-      }
       const floorBelowT = this.resolveBlockType(wram, samusBx, samusBy + 1);
       const bombFloorUnderFoot =
         (pathStep.bomb || (pathStep.drop && floorBelowT === 0xf)) &&
@@ -7100,8 +7321,7 @@ export class LocalVisionAgent {
         (wram.itemsMask & 0x1004) === 0x1004;
 
       // CORREÇÃO: Porta acima (UP) — mirar para cima e atirar antes de pular/entrar
-      const isUpDoor = targetDoor ? targetDoor.side === 'UP' : false;
-      if (isUpDoor && nearDoor) {
+      if (targetDoor && targetDoor.side === 'UP' && nearDoor) {
         const loadout = this.getAgentLoadout(wram);
         const doorColor = this.navDoorColors.get(`${wram.roomId}:${targetDoor.key}`) ?? 'UNKNOWN';
         const gate = gateForDoor(doorColor, targetDoor.blockedByWall);
@@ -7180,11 +7400,17 @@ export class LocalVisionAgent {
       }
 
       const nearCenter = Math.abs(wram.samusX - wpX) < 10 && pathStep.drop;
-      const moveKey: AIKey = pathStep.dir;
+      const moveKey: AIKey = holdAtSideDoorUntilAligned
+        ? 'NONE'
+        : sideDoorApproach && sideDoorDir
+          ? sideDoorDir
+          : pathStep.dir;
+      if (moveKey === 'LEFT' || moveKey === 'RIGHT') this.moveDir = moveKey;
       const keys: AIKey[] = nearCenter ? [moveKey] : [moveKey, dashKey];
 
-      // PULO CONTÍNUO: pula a cada poucos ticks durante exploração livre para avançar sem preocupação com obstáculos
-      const continuousJump = !nearDoor && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop;
+      // Na zona de alinhamento da porta, o Space Jump repetido faz a Samus quicar para além da
+      // transição. A subida continua disponível só enquanto ainda falta mais de uma faixa vertical.
+      const continuousJump = !doorApproachZone && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop;
       if (continuousJump) {
         if (hasSpaceJump) {
           // Space Jump: pula continuamente no ar e no chão
@@ -7203,34 +7429,47 @@ export class LocalVisionAgent {
         !(ceilingLow && !pathStep.jump) &&
         (pathStep.jump || (!ceilingLow && wpY < wram.samusY - 12) || hitSmallStep);
 
-      // Só executa lógica de pulo existente se continuousJump não estiver ativo (evita duplicar jumpKey)
+      // Só executa lógica de pulo existente se continuousJump não estiver ativo (evita duplicar jumpKey).
+      // Quando já está alinhada com a porta (±36 px), deixa o Space Jump assentar em vez de quicar.
       if (!continuousJump) {
-        if (hasSpaceJump && needsAscend && (!nearDoor || (targetDoor && targetDoor.y < wram.samusY - 14))) {
+        if (doorApproachZone && !stillNeedsDoorHeight) this.jumpHoldRemaining = 0;
+        if (hasSpaceJump && needsAscend && (!doorApproachZone || stillNeedsDoorHeight)) {
           if (isGrounded) {
             if (this.nextJump(true, 3)) keys.push(jumpKey);
           } else if (this.stepIndex % 2 === 0 || this.samusVy >= 0) {
             this.jumpHoldRemaining = 0;
             keys.push(jumpKey);
           }
-        } else if (this.nextJump(needsAscend && !nearDoor && isGrounded, pathStep.jump ? 4 : 3)) {
+        } else if (this.nextJump(needsAscend && !doorApproachZone && isGrounded, pathStep.jump ? 4 : 3)) {
           keys.push(jumpKey);
         }
       }
 
-      if (this.nextShoot(Boolean(nearDoor || pathStep.shoot || pathStep.viaBreakable || isTimedEscape || this.stepIndex % 5 === 0))) {
+      const mayFireSelectedAmmo =
+        wram.selectedHudItem === 0 ||
+        Boolean(targetDoor && targetDoorDistance <= 80 && (!isTimedEscape || this.hasFailedDoorShot(wram, targetDoor.key)));
+      const shootAlignedDoor = Boolean(alignedSideDoor && targetDoorDistance <= 56 && wram.selectedHudItem === 0);
+      if (
+        mayFireSelectedAmmo &&
+        (shootAlignedDoor ||
+          this.nextShoot(Boolean(nearDoor || pathStep.shoot || pathStep.viaBreakable || isTimedEscape || this.stepIndex % 5 === 0)))
+      ) {
         keys.push(shootKey);
+        if (targetDoor?.blockedByWall && targetDoorDistance <= 80) this.noteDoorShot(wram, targetDoor);
       }
 
       const dirLabel = moveKey === 'RIGHT' ? 'direita' : 'esquerda';
       const actionDesc = pathStep.drop
         ? `Descendo poço para ${dirLabel}`
         : pathStep.jump
-          ? (hasSpaceJump ? `Space Jump rumo à ${dirLabel}` : `Contornando/subindo para ${dirLabel}`)
+          ? hasSpaceJump
+            ? moveKey === 'NONE' ? 'Space Jump no lugar' : `Space Jump rumo à ${dirLabel}`
+            : `Contornando/subindo para ${dirLabel}`
           : nearDoor
             ? `Abrindo porta (${targetDoor!.side})`
             : ceilingLow
               ? `Passando sob teto para ${dirLabel}`
-              : `Indo para ${dirLabel}`;
+              : moveKey === 'NONE' ? 'Subindo no lugar' : `Indo para ${dirLabel}`;
 
       return this.makeMetroidAction(
         'EXPLORE',
