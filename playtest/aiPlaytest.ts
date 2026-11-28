@@ -25,7 +25,7 @@ import path from 'node:path';
 import { LibretroHost } from 'romdev-core-host';
 // @ts-ignore
 import * as snesPlatform from 'romdev-platform-snes';
-import { LocalVisionAgent } from '../src/lib/localVisionAI';
+import { LocalVisionAgent, shouldMorphAtSideDoorThreshold, shouldMorphToEnterSideDoor, shouldPrepareMorphForSideDoor } from '../src/lib/localVisionAI';
 import { readMetroidWram } from '../src/lib/snesWram';
 import type { AIAction, AIKey, CapturedFrame } from '../src/types/emulator';
 
@@ -39,6 +39,12 @@ const GAME_MINUTES = Number(process.env.GAME_MINUTES || 25);
 const FRAME_MS = 1000 / 60;
 const TARGET_FRAMES = Math.round(GAME_MINUTES * 60 * 60);
 const SNAPSHOT_EVERY = Number(process.env.SNAPSHOT_EVERY || 1800); // ~30 s of game time
+const DEBUG_SCREENSHOT_TICKS = new Set(
+  (process.env.DEBUG_SCREENSHOT_TICKS || '')
+    .split(',')
+    .map((tick) => Number(tick.trim()))
+    .filter((tick) => Number.isFinite(tick) && tick > 0),
+);
 const MENU_BUDGET_TICKS = Number(process.env.MENU_BUDGET_TICKS || 320); // ~60 s for the agent to escape the title on its own
 const AI_PROFILE = (process.env.AI_PROFILE || 'action') as 'action' | 'rpg';
 const TARGET_DIFF = process.env.TARGET_DIFF || 'Super / Super Fácil';
@@ -223,6 +229,49 @@ emitEvent({ kind: 'RUN_START', ...runLog });
 let tick = 0;
 let decisionMsTotal = 0;
 let phase: 'MENU_AGENT' | 'MENU_SCRIPTED' | 'RUN' = 'MENU_AGENT';
+
+// Optional route trace for reproducing pathfinder decisions from a live WRAM room snapshot.
+// Enable with DEBUG_PATH_ROOM_ID=<decimal room id> and an optional tick interval.
+const debugPathRoomId = Number(process.env.DEBUG_PATH_ROOM_ID || 0);
+const debugPathFromTick = Number(process.env.DEBUG_PATH_FROM_TICK || 0);
+const debugPathToTick = Number(process.env.DEBUG_PATH_TO_TICK || Number.MAX_SAFE_INTEGER);
+let debugRoomSnapshotSaved = false;
+let debugPathResults: Array<{ targets: any[]; result: any }> = [];
+if (debugPathRoomId > 0) {
+  const internals = agent as unknown as {
+    planPathInRoom: (wram: any, targets: any[]) => any;
+  };
+  const originalPlanPathInRoom = internals.planPathInRoom;
+  internals.planPathInRoom = function (wram: any, targets: any[]) {
+    const result = originalPlanPathInRoom.call(this, wram, targets);
+    if (
+      wram?.valid &&
+      wram.roomId === debugPathRoomId &&
+      tick >= debugPathFromTick &&
+      tick <= debugPathToTick
+    ) {
+      debugPathResults.push({ targets, result });
+      fs.appendFileSync(
+        path.join(OUT_DIR, 'path-debug.jsonl'),
+        JSON.stringify({
+          tick,
+          roomId: wram.roomId,
+          samusX: wram.samusX,
+          samusY: wram.samusY,
+          itemsMask: wram.itemsMask,
+          targets,
+          result,
+          entryDoorKey: (this as any).entryDoorKey,
+          activeDoorKey: (this as any).activeDoorKey,
+          moveDir: (this as any).moveDir,
+          progressStallTicks: (this as any).progressStallTicks,
+          stepIndex: (this as any).stepIndex,
+        }) + '\n',
+      );
+    }
+    return result;
+  };
+}
 let lastHealth = -1;
 let lastRoom = -1;
 let deaths = 0;
@@ -271,6 +320,24 @@ while (frameIdx < TARGET_FRAMES) {
   }
   readRamIntoState();
   const wram = await readMetroidWram();
+  if (
+    !debugRoomSnapshotSaved &&
+    debugPathRoomId > 0 &&
+    wram?.valid &&
+    wram.roomId === debugPathRoomId &&
+    tick >= debugPathFromTick &&
+    tick <= debugPathToTick
+  ) {
+    fs.writeFileSync(path.join(OUT_DIR, `room-${wram.roomId}-${tick}.json`), JSON.stringify({
+      tick, roomId: wram.roomId, samusX: wram.samusX, samusY: wram.samusY,
+      roomWidthBlocks: wram.roomWidthBlocks, roomHeightBlocks: wram.roomHeightBlocks,
+      itemsMask: wram.itemsMask, doors: wram.doors,
+      blockTypes: wram.blockTypes ? Array.from(wram.blockTypes) : null,
+      btsBytes: wram.btsBytes ? Array.from(wram.btsBytes) : null,
+    }, null, 2));
+    debugRoomSnapshotSaved = true;
+  }
+  debugPathResults = [];
   const frameFresh = tick % 2 === 1; // emulate the app's frame cache (maxCacheAgeMs)
   const frame = captureFrame(frameFresh);
   const t0 = Date.now();
@@ -285,6 +352,88 @@ while (frameIdx < TARGET_FRAMES) {
   decisionMsTotal += decisionMs;
 
   const keys = action.keys && action.keys.length > 0 ? action.keys : [action.key];
+  if (
+    debugPathRoomId > 0 &&
+    wram?.valid &&
+    wram.roomId === debugPathRoomId &&
+    tick >= debugPathFromTick &&
+    tick <= debugPathToTick
+  ) {
+    const debugAgent = agent as unknown as Record<string, any>;
+    const horizontalKeys = keys.filter((key) => key === 'LEFT' || key === 'RIGHT');
+    const debugPlan = debugPathResults[0]?.result ?? null;
+    const debugDoor = debugPlan?.goalKey
+      ? wram.doors.find((door) => door.key === debugPlan.goalKey) ?? null
+      : null;
+    const doorTileAbove = debugDoor && wram.blockTypes
+      ? wram.blockTypes[(debugDoor.by - 1) * wram.roomWidthBlocks + debugDoor.bx] ?? null
+      : null;
+    const debugSamusBx = Math.max(0, Math.min(wram.roomWidthBlocks - 1, Math.floor(wram.samusX / 16)));
+    const debugSamusBy = Math.max(1, Math.min(wram.roomHeightBlocks - 2, Math.floor(wram.samusY / 16)));
+    const floorTile = debugAgent.resolveBlockType?.(wram, debugSamusBx, debugSamusBy + 1)
+      ?? (wram.blockTypes ? wram.blockTypes[(debugSamusBy + 1) * wram.roomWidthBlocks + debugSamusBx] ?? null : null);
+    fs.appendFileSync(
+      path.join(OUT_DIR, 'decision-debug.jsonl'),
+      JSON.stringify({
+        tick,
+        roomId: wram.roomId,
+        samusX: wram.samusX,
+        samusY: wram.samusY,
+        plans: debugPathResults,
+        execution: {
+          keys,
+          horizontal: horizontalKeys.length > 0 ? horizontalKeys[horizontalKeys.length - 1] : 'NONE',
+          scene: action.sceneLabel ?? action.snapshot?.sceneLabel ?? null,
+          reason: action.reason ?? action.snapshot?.reason ?? null,
+          holdFrames: Math.max(1, Math.round(Math.min(160, Math.max(17, action.time || 120)) / FRAME_MS)),
+        },
+        controller: {
+          moveDir: debugAgent.moveDir,
+          samusVx: debugAgent.samusVx,
+          samusVy: debugAgent.samusVy,
+          jumpHoldRemaining: debugAgent.jumpHoldRemaining,
+          jumpCooldown: debugAgent.jumpCooldown,
+          progressStallTicks: debugAgent.progressStallTicks,
+          stepIndex: debugAgent.stepIndex,
+        },
+        doorMorph: {
+          target: debugDoor?.key ?? null,
+          tileAboveEntry: doorTileAbove,
+          requiresBall: debugDoor ? shouldMorphToEnterSideDoor(debugDoor, (wram.itemsMask & 0x0004) !== 0, doorTileAbove ?? 0) : false,
+          aligned: debugDoor
+            ? shouldMorphAtSideDoorThreshold(
+                debugDoor,
+                (wram.itemsMask & 0x0004) !== 0,
+                doorTileAbove ?? 0,
+                wram.samusX,
+                wram.samusY,
+                debugAgent.samusVy ?? 0,
+              )
+            : false,
+          grounded: debugAgent.isSamusGrounded?.(wram) ?? null,
+          prepared: debugDoor
+            ? shouldPrepareMorphForSideDoor(
+                debugDoor,
+                (wram.itemsMask & 0x0004) !== 0,
+                doorTileAbove ?? 0,
+                wram.samusX,
+                wram.samusY,
+                debugAgent.isSamusGrounded?.(wram) ?? false,
+                floorTile ?? 0,
+                debugAgent.samusVx ?? 0,
+                debugAgent.samusVy ?? 0,
+              )
+            : false,
+          samusVy: debugAgent.samusVy ?? null,
+          belowTile: floorTile,
+          morphDoorKey: debugAgent.morphDoorKey ?? null,
+          morphDoorTapStage: debugAgent.morphDoorTapStage ?? null,
+          itemMask: wram.itemsMask,
+          pose: wram.pose,
+        },
+      }) + '\n',
+    );
+  }
 
   if (phase === 'MENU_AGENT') {
     if (wram && wram.valid && wram.gameState === 8) {
@@ -351,6 +500,14 @@ while (frameIdx < TARGET_FRAMES) {
   step(holdFrames);
   frameIdx += holdFrames;
   maybeSnapshot();
+  if (DEBUG_SCREENSHOT_TICKS.has(tick)) {
+    try {
+      const { pngBase64 } = host.screenshot();
+      fs.writeFileSync(path.join(OUT_DIR, `tick-${tick}.png`), Buffer.from(pngBase64, 'base64'));
+    } catch {
+      /* ignore headless screenshot failures */
+    }
+  }
 
   const snap = action.snapshot;
   const mapx = snap?.mapExploration;

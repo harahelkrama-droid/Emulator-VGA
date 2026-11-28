@@ -9,7 +9,7 @@
  * tiver a munição". O mundo é pintado de verdade no frame sintético: o agente não recebe
  * nenhuma dica por fora — ele tem que ver o batente vermelho e a tela de mapa.
  */
-import { LocalVisionAgent } from '../src/lib/localVisionAI';
+import { chooseSideDoorMove, LocalVisionAgent, shouldDeferEscapeForDoorAttempt, shouldLockDoorAfterStall, shouldMorphAtSideDoorThreshold, shouldMorphToEnterSideDoor, shouldPrepareMorphForSideDoor } from '../src/lib/localVisionAI';
 import type { MetroidWramSnapshot, DoorInfo, EnemyInfo } from '../src/lib/snesWram';
 import type { AIAction, AIKey, ArmorAnalysis, CapturedFrame } from '../src/types/emulator';
 
@@ -1056,6 +1056,241 @@ section('N. Fuga do Omega: sala vertical sob alarme, saída alta à esquerda ain
       alignedActions.some((a) => ks(a).includes('X')),
     alignedActions.map((a) => ks(a).join('+')).join(' | ') || 'sem tick alinhado');
   check('não dispara mísseis em portas por causa da iluminação do alarme', w.missileShotsAtHatch === 0, `${w.missileShotsAtHatch} tiros de míssil`);
+}
+
+/* ===== O. Desvio interno por plataformas antes de uma porta alta na mesma parede ===== */
+section('O. Porta elevada na mesma parede: respeitar o waypoint interno das plataformas');
+{
+  // Baseado no mapa WRAM real da sala 0x8CB3. A Samus fica perto da parede esquerda, mas o
+  // primeiro passo para sair pela porta LEFT no alto precisa ir para RIGHT, por dentro, antes
+  // de contornar a saliência e subir. Antes da correção, o alinhamento lateral forçava LEFT/NONE.
+  const roomRows = [
+    '8888888888888888', '8888888888888888', '8888888888888888', '9000008888888888',
+    '88bbbb8888888888', '88bbbb8000000888', '88000000000000c9', '88000000000000d9',
+    '88000000000000d9', '88000000000000d9', '8800888888888888', '8800888888888888',
+    '8800011188888888', '8800000000000888', '8800000000000088', '8811000000000088',
+    '8881100000000088', '8888110000000088', '8888888000000088', '8888888000000088',
+    '8800000000001188', '8800000000011888', '8800000000118888', '9000000008888888',
+    '9000000008888888', '9000000000000088', '8880000000000088', '8880000000000088',
+    '888888888888b588', '888888888888b588', '888888888888b588', '8888888888880088',
+    '8888888888880088', '8888888888880088', '8888888888880088', '8888888888880088',
+    '8888888888880088', '8888888888880088', '8888888888880088', '8888888888880088',
+    '8888888888880088', '8888888888880088', '8888888888880088', '8888888888880088',
+    '8888888888880088', '8888888888880088', '8888888888880088', '8888888888889988',
+  ];
+  const roomTiles = Uint8Array.from(roomRows.join(''), (tile) => Number.parseInt(tile, 16));
+  const roomWram = {
+    valid: true,
+    gameState: 8,
+    roomId: 0x8cb3,
+    roomWidthBlocks: 16,
+    roomHeightBlocks: 48,
+    roomWidthPx: 256,
+    roomHeightPx: 768,
+    cameraX: 0,
+    cameraY: 0,
+    samusX: 37,
+    samusY: 332,
+    itemsMask: 0xfbbf, // Gravity, Hi-Jump, Space Jump e Morph Ball, como no playtest
+    powerBombs: 0,
+    enemies: [],
+    blockTypes: roomTiles,
+    btsBytes: new Uint8Array(roomTiles.length),
+  } as unknown as MetroidWramSnapshot;
+  const routeAgent = new LocalVisionAgent();
+  const routeAgentInternals = routeAgent as unknown as {
+    planPathInRoom: (
+      wram: MetroidWramSnapshot,
+      targets: Array<{ key: string; bx: number; by: number; priority: number }>,
+    ) => { dir: 'LEFT' | 'RIGHT'; wpBx: number; wpBy: number; goalKey: string; jump: boolean; drop: boolean } | null;
+  };
+  const highDoorKey = 'LEFT@0:3-3';
+  const pathStep = routeAgentInternals.planPathInRoom(roomWram, [
+    { key: highDoorKey, bx: 1, by: 3, priority: 0 },
+  ]);
+  const currentBx = Math.floor(roomWram.samusX / 16);
+  check(
+    'o mapa de blocos real produz um primeiro waypoint para dentro rumo à porta alta',
+    pathStep?.goalKey === highDoorKey && pathStep.dir === 'RIGHT' && pathStep.wpBx > currentBx,
+    JSON.stringify(pathStep),
+  );
+  const move = chooseSideDoorMove(
+    'LEFT', true, currentBx, pathStep?.wpBx ?? null, pathStep?.dir ?? null, 'LEFT', true,
+  );
+  check('a aproximação da porta respeita RIGHT mesmo junto à parede e sobre a porta de entrada', move === 'RIGHT', `movimento=${move}`);
+  check(
+    'sem desvio para dentro, ainda segura o movimento horizontal até ganhar altura',
+    chooseSideDoorMove('LEFT', true, 2, 2, 'RIGHT', 'LEFT', true) === 'NONE',
+  );
+  check(
+    'alinhada para entrar pela esquerda, retoma a aproximação da soleira',
+    chooseSideDoorMove('LEFT', true, 3, 2, 'RIGHT', 'RIGHT', false) === 'LEFT',
+  );
+  check(
+    'o mesmo desvio é respeitado simetricamente numa porta alta à direita',
+    chooseSideDoorMove('RIGHT', true, 13, 12, 'LEFT', 'RIGHT', true) === 'LEFT',
+  );
+  check(
+    'não tenta cruzar lateralmente uma coluna sólida abaixo do waypoint alto',
+    chooseSideDoorMove('LEFT', false, 7, 6, 'LEFT', 'LEFT', false, true, true, 0) === 'NONE',
+  );
+  check(
+    'se a coluna atual também está bloqueada, recua para a faixa interna livre',
+    chooseSideDoorMove('LEFT', false, 6, 6, 'LEFT', 'LEFT', false, true, false, 0) === 'RIGHT',
+  );
+  check(
+    'a trava da coluna respeita a lateral direita e freia a inércia',
+    chooseSideDoorMove('RIGHT', false, 8, 9, 'RIGHT', 'RIGHT', false, true, true, -8) === 'RIGHT',
+  );
+}
+
+/* ===== P. Space Jump em voo: pressionamentos com janela explícita de liberação ===== */
+section('P. Space Jump: novo toque aéreo só depois de soltar o botão');
+{
+  const pulseAgent = new LocalVisionAgent();
+  const pulseInternals = pulseAgent as unknown as {
+    nextSpaceJumpPulse: (isGrounded: boolean, groundHoldTicks?: number) => boolean;
+    samusVy: number;
+    jumpCooldown: number;
+    jumpHoldRemaining: number;
+  };
+  pulseInternals.samusVy = 1;
+  check('um toque Space Jump é emitido durante a queda', pulseInternals.nextSpaceJumpPulse(false));
+  pulseInternals.samusVy = -1;
+  check('o próximo tick de decisão solta o botão', !pulseInternals.nextSpaceJumpPulse(false));
+  check('não pulsa de novo enquanto Samus ainda sobe', !pulseInternals.nextSpaceJumpPulse(false));
+  pulseInternals.samusVy = 1;
+  check('um novo toque é possível quando volta a cair', pulseInternals.nextSpaceJumpPulse(false));
+}
+
+/* ===== Q. Stall longe da soleira não deve descartar uma saída elevada ===== */
+section('Q. Porta alta: só declarar trancada na soleira com evidência');
+{
+  check(
+    'um stall durante a escalada, longe da porta, não a marca trancada',
+    !shouldLockDoorAfterStall(true, false, false, false, true),
+  );
+  check(
+    'na soleira, falta de munição pode confirmar a porta inacessível agora',
+    shouldLockDoorAfterStall(true, true, false, false, true),
+  );
+  check(
+    'durante a fuga, não bloqueia uma porta sem tiro observado falhar',
+    !shouldLockDoorAfterStall(true, true, true, false, true),
+  );
+  check(
+    'durante a fuga, tiro confirmado sem efeito pode bloquear a soleira',
+    shouldLockDoorAfterStall(true, true, true, true, false),
+  );
+}
+
+/* ===== R. A escada de escape não pode reverter uma travessia já na soleira ===== */
+section('R. Porta ativa na soleira: deixar o passo de navegação concluir a travessia');
+{
+  const highDoor = { side: 'LEFT' as const, x: 24, y: 56 };
+  check(
+    'deferir o escape quando a Samus está na soleira da saída alta',
+    shouldDeferEscapeForDoorAttempt(highDoor, 43, 60),
+  );
+  check(
+    'não deferir o escape no meio da sala, longe da soleira',
+    !shouldDeferEscapeForDoorAttempt(highDoor, 138, 341),
+  );
+  check(
+    'altura ainda desalinhada mantém os impulsos de subida disponíveis',
+    !shouldDeferEscapeForDoorAttempt(highDoor, 43, 95),
+  );
+  check(
+    'a escada não interrompe a tentativa quando a Samus está a 7 px do centro da porta',
+    shouldDeferEscapeForDoorAttempt(highDoor, 43, 63),
+  );
+  check(
+    'sem uma porta ativa, a escada de escape continua funcionando',
+    !shouldDeferEscapeForDoorAttempt(null, 43, 63),
+  );
+  check(
+    'porta vertical não bloqueia a escada de escape lateral',
+    !shouldDeferEscapeForDoorAttempt({ side: 'UP', x: 128, y: 24 }, 128, 24),
+  );
+}
+
+/* ===== S. Porta lateral de uma célula: usar Morph Ball, não empurrar Samus ereta ===== */
+section('S. Passagem lateral baixa: entrar em Morph Ball quando o teto bloqueia a altura da Samus');
+{
+  const narrowLeftDoor = { key: 'LEFT@0:3-3', side: 'LEFT' as const, bx: 1, by: 3 };
+  const narrowDoorAtThreshold = { ...narrowLeftDoor, x: 24, y: 56 };
+  check(
+    'porta lateral com bloco sólido acima exige Morph Ball quando disponível',
+    shouldMorphToEnterSideDoor(narrowLeftDoor, true, 0x8),
+  );
+  check(
+    'Morph Ball só é acionada quando a passagem também está alinhada em Y',
+    shouldMorphAtSideDoorThreshold(narrowDoorAtThreshold, true, 0x8, 43, 60),
+  );
+  check(
+    'não entra em Morph Ball 7 px abaixo enquanto ainda sobe rápido',
+    !shouldMorphAtSideDoorThreshold(narrowDoorAtThreshold, true, 0x8, 43, 63, -34),
+  );
+  check(
+    'aceita o pequeno deslocamento vertical ao estabilizar na soleira',
+    shouldMorphAtSideDoorThreshold(narrowDoorAtThreshold, true, 0x8, 43, 65, 2),
+  );
+  check(
+    'não morfa alinhada em Y enquanto ainda sobe rápido',
+    !shouldMorphAtSideDoorThreshold(narrowDoorAtThreshold, true, 0x8, 43, 60, -17),
+  );
+  check(
+    'prepara Morph Ball no piso estável alinhado com a porta',
+    shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 40, 56, true, 0x8, 0, 0),
+  );
+  check(
+    'aceita o bloco sólido comum observado como piso real (tipo 0x1)',
+    shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 54, 56, true, 0x1, 0, 0),
+  );
+  check(
+    'mantém Samus ereta no piso inferior até ganhar altura',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 54, 231, true, 0x1, 0, 0),
+  );
+  check(
+    'não arma Morph Ball em bloco que vai desmoronar',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 54, 56, true, 0x0b, 0, 0),
+  );
+  check(
+    'não arma Morph Ball no ar perto do corredor',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 40, 56, false, 0x8, 0, 0),
+  );
+  check(
+    'não arma a bola longe da faixa horizontal da porta',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 120, 56, true, 0x8, 0, 0),
+  );
+  check(
+    'não inicia a preparação enquanto ainda está descendo rápido',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 40, 56, true, 0x8, 0, 10),
+  );
+  check(
+    'não arma a bola enquanto ainda desliza pela rampa',
+    !shouldPrepareMorphForSideDoor(narrowDoorAtThreshold, true, 0x8, 40, 56, true, 0x8, -12, 1),
+  );
+  check(
+    'não entra em Morph Ball cedo enquanto ainda falta altura para a soleira',
+    !shouldMorphAtSideDoorThreshold(narrowDoorAtThreshold, true, 0x8, 43, 95),
+  );
+  check(
+    'porta com vão alto não força a Morph Ball',
+    !shouldMorphToEnterSideDoor(narrowLeftDoor, true, 0x0),
+  );
+  check(
+    'sem Morph Ball, não emite comando DOWN como se a passagem fosse transponível',
+    !shouldMorphToEnterSideDoor(narrowLeftDoor, false, 0x8),
+  );
+  check(
+    'porta lateral padrão de quatro blocos não força Morph Ball pelo teto local',
+    !shouldMorphToEnterSideDoor({ key: 'RIGHT@15:6-9', side: 'RIGHT', bx: 14, by: 9 }, true, 0x8),
+  );
+  check(
+    'a regra de passagem baixa só vale para portas laterais',
+    !shouldMorphToEnterSideDoor({ key: 'UP@8:0-0', side: 'UP', bx: 8, by: 3 }, true, 0x8),
+  );
 }
 
 console.log(

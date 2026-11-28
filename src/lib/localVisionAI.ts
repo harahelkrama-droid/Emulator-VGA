@@ -164,6 +164,129 @@ interface TilePathStep {
   viaBreakable: boolean;
 }
 
+/**
+ * Choose movement when a side exit is vertically misaligned. Keep the planner's inward
+ * waypoint when it must route around an overhang/platform before climbing to that exit;
+ * only apply the door-side alignment/hold once the waypoint no longer requires that detour.
+ */
+export function chooseSideDoorMove(
+  sideDoorDir: 'LEFT' | 'RIGHT' | null,
+  sideDoorApproach: boolean,
+  samusBx: number,
+  waypointBx: number | null,
+  plannedDir: 'LEFT' | 'RIGHT' | null,
+  fallbackDir: 'LEFT' | 'RIGHT',
+  holdUntilAligned: boolean,
+  blockedRiseColumn = false,
+  currentColumnClear = false,
+  horizontalVelocity = 0,
+): 'NONE' | 'LEFT' | 'RIGHT' {
+  if (blockedRiseColumn && sideDoorDir) {
+    if (!currentColumnClear) return sideDoorDir === 'LEFT' ? 'RIGHT' : 'LEFT';
+    if (horizontalVelocity > 4) return 'LEFT';
+    if (horizontalVelocity < -4) return 'RIGHT';
+    return 'NONE';
+  }
+  const needsInwardDetour = Boolean(
+    sideDoorDir &&
+      waypointBx !== null &&
+      (sideDoorDir === 'LEFT' ? waypointBx > samusBx : waypointBx < samusBx),
+  );
+  if (needsInwardDetour) return plannedDir ?? fallbackDir;
+  if (holdUntilAligned) return 'NONE';
+  if (sideDoorApproach && sideDoorDir) return sideDoorDir;
+  return plannedDir ?? fallbackDir;
+}
+
+/** A stall only proves a door is locked at its threshold, with ammo/shot evidence. */
+export function shouldLockDoorAfterStall(
+  hasActiveDoor: boolean,
+  atDoorThreshold: boolean,
+  isTimedEscape: boolean,
+  failedShot: boolean,
+  cantPay: boolean,
+): boolean {
+  return hasActiveDoor && atDoorThreshold && (!isTimedEscape || failedShot) && (cantPay || failedShot);
+}
+
+/** Keep the escape ladder from reversing a door crossing while Samus is already at its threshold. */
+export function shouldDeferEscapeForDoorAttempt(
+  targetDoor: Pick<DoorInfo, 'side' | 'x' | 'y'> | null,
+  samusX: number,
+  samusY: number,
+  thresholdPx = 56,
+  verticalTolerancePx = 20,
+): boolean {
+  return Boolean(
+    targetDoor &&
+      (targetDoor.side === 'LEFT' || targetDoor.side === 'RIGHT') &&
+      Math.abs(targetDoor.y - samusY) <= verticalTolerancePx &&
+      Math.hypot(targetDoor.x - samusX, targetDoor.y - samusY) <= thresholdPx,
+  );
+}
+
+/** The pathfinder permits one-cell passages when Morph Ball is owned; enter them in ball form. */
+export function shouldMorphToEnterSideDoor(
+  targetDoor: Pick<DoorInfo, 'key' | 'side' | 'bx' | 'by'> | null,
+  hasMorphBall: boolean,
+  tileAboveEntry: number,
+): boolean {
+  if (!hasMorphBall || !targetDoor || (targetDoor.side !== 'LEFT' && targetDoor.side !== 'RIGHT')) return false;
+  const openingRows = targetDoor.key.match(/@([0-9]+):([0-9]+)-([0-9]+)$/);
+  if (!openingRows || Number(openingRows[3]) - Number(openingRows[2]) + 1 > 1) return false;
+  return tileAboveEntry === 0x8 || tileAboveEntry === 0xa || tileAboveEntry === 0xe;
+}
+
+export function shouldPrepareMorphForSideDoor(
+  targetDoor: Pick<DoorInfo, 'key' | 'side' | 'bx' | 'by' | 'x' | 'y'> | null,
+  hasMorphBall: boolean,
+  tileAboveEntry: number,
+  samusX: number,
+  samusY: number,
+  isGrounded: boolean,
+  floorTile: number,
+  samusVx: number,
+  samusVy: number,
+  horizontalApproachPx = 80,
+  verticalApproachPx = 32,
+): boolean {
+  // resolveBlockType follows BTS slope extensions; 0x1 is the ordinary solid floor in the
+  // live room 36019, while 0x8/0xE are also stable supports. Do not confuse grounded with a
+  // good place to morph: keep Samus upright for the Space Jump climb and arm the ball only
+  // when the one-cell door is at her height. Type 0xB (crumble) is deliberately excluded.
+  const morphPressFloor = floorTile === 0x1 || floorTile === 0x8 || floorTile === 0xe;
+  return Boolean(
+    shouldMorphToEnterSideDoor(targetDoor, hasMorphBall, tileAboveEntry) &&
+      targetDoor &&
+      isGrounded &&
+      morphPressFloor &&
+      Math.abs(samusVx) <= 2 &&
+      Math.abs(samusVy) <= 1 &&
+      Math.abs(targetDoor.x - samusX) <= horizontalApproachPx &&
+      Math.abs(targetDoor.y - samusY) <= verticalApproachPx,
+  );
+}
+
+export function shouldMorphAtSideDoorThreshold(
+  targetDoor: Pick<DoorInfo, 'key' | 'side' | 'bx' | 'by' | 'x' | 'y'> | null,
+  hasMorphBall: boolean,
+  tileAboveEntry: number,
+  samusX: number,
+  samusY: number,
+  samusVy = 0,
+): boolean {
+  return Boolean(
+    shouldMorphToEnterSideDoor(targetDoor, hasMorphBall, tileAboveEntry) &&
+      targetDoor &&
+      Math.hypot(targetDoor.x - samusX, targetDoor.y - samusY) <= 56 &&
+      // Near the aperture is not enough while Samus is still moving quickly: in the live trace
+      // DOWN at y=60 with vy=-17 cancelled the jump and dropped her below the one-cell tunnel.
+      // Allow the small WRAM anchor offset (up to 10 px) only once vertical motion settles.
+      Math.abs(targetDoor.y - samusY) <= 10 &&
+      Math.abs(samusVy) <= 4,
+  );
+}
+
 interface PendingTarget {
   roomId: number;
   x: number;
@@ -301,6 +424,9 @@ export class LocalVisionAgent {
 
   private entryDoorKey: string | null = null;
   private activeDoorKey: string | null = null;
+  /** Saída estreita atual: precisa de duas bordas DOWN (com release entre elas) para morfar. */
+  private morphDoorKey: string | null = null;
+  private morphDoorTapStage: 'IDLE' | 'RELEASE' | 'SECOND_DOWN' | 'READY' = 'IDLE';
   private roomTicks = 0;
   private roomSpawnX = 0;
   private roomSpawnY = 0;
@@ -630,6 +756,8 @@ export class LocalVisionAgent {
     this.lastRoomId = -1;
     this.entryDoorKey = null;
     this.activeDoorKey = null;
+    this.morphDoorKey = null;
+    this.morphDoorTapStage = 'IDLE';
     this.roomTicks = 0;
     this.roomSpawnX = 0;
     this.roomSpawnY = 0;
@@ -900,6 +1028,29 @@ export class LocalVisionAgent {
       return true;
     }
     return false;
+  }
+
+  /** Space Jump needs a fresh, short press while descending; holding A across decisions misses
+   * the edge and can make the agent fall back to the same platform. Keep a release window between
+   * airborne taps, while preserving the ordinary held jump when launching from a floor. */
+  private nextSpaceJumpPulse(isGrounded: boolean, groundHoldTicks = 2): boolean {
+    if (isGrounded || this.jumpHoldRemaining > 0) {
+      const wasHolding = this.jumpHoldRemaining > 0;
+      const pressed = this.nextJump(isGrounded, groundHoldTicks);
+      // A held ground jump has already produced the initial impulse. One released decision is
+      // enough before the next Space Jump tap; the ordinary two-tick cooldown missed the apex
+      // window in the live trace (the press arrived only after Samus started falling fast).
+      if (!isGrounded && wasHolding && this.jumpHoldRemaining === 0 && pressed) this.jumpCooldown = 1;
+      return pressed;
+    }
+    if (this.jumpCooldown > 0) {
+      this.jumpCooldown--;
+      return false;
+    }
+    if (this.samusVy < 0) return false;
+    this.jumpHoldRemaining = 0;
+    this.jumpCooldown = 1;
+    return true;
   }
 
   private nextShoot(wantShoot: boolean): boolean {
@@ -2998,6 +3149,28 @@ export class LocalVisionAgent {
     this.lastRoomPositions.push({ x: wram.samusX, y: wram.samusY, tick: this.stepIndex });
     if (this.lastRoomPositions.length > 30) this.lastRoomPositions.shift();
 
+    const activeDoor = this.activeDoorKey
+      ? wram.doors.find((door) => door.key === this.activeDoorKey) ?? null
+      : null;
+    if (shouldDeferEscapeForDoorAttempt(activeDoor, wram.samusX, wram.samusY)) {
+      // O degrau forçado roda antes de executeExploreState e podia inverter o movimento no mesmo
+      // tick em que o planejador chegou à soleira (trace real: LEFT@0:3-3 no tick 812, RIGHT no
+      // tick 813). A tentativa de porta tem seu próprio orçamento de 120 ticks; deixamos o passo
+      // de navegação/porta terminar antes de liberar outra busca por estagnação.
+      this.guardian.ladder.reset();
+      this.loopDetected = false;
+      this.forcedEscapeDir = null;
+      return {
+        rung: 'NONE',
+        dir: null,
+        jump: false,
+        durationTicks: 0,
+        engaged: false,
+        reason: 'tentativa de atravessar a porta ativa',
+        step: 0,
+      };
+    }
+
     const inCombat = this.bossEngagedThisTick || wram.enemies.some((e) => e.hp > 0);
     const plan = this.guardian.ladder.next(
       this.stepIndex,
@@ -3495,6 +3668,8 @@ export class LocalVisionAgent {
       this.lastRoomEntryTick = this.stepIndex;
       this.activeDoorKey = null;
       this.entryDoorKey = null;
+      this.morphDoorKey = null;
+      this.morphDoorTapStage = 'IDLE';
       this.roomTicks = 0;
       this.roomSpawnX = wram.samusX;
       this.roomSpawnY = wram.samusY;
@@ -7084,6 +7259,15 @@ export class LocalVisionAgent {
     const targetDoorDistance = targetDoor
       ? Math.hypot(targetDoor.x - wram.samusX, targetDoor.y - wram.samusY)
       : Infinity;
+    const hasMorphBall = (wram.itemsMask & 0x0004) !== 0;
+    const tileAboveDoor = targetDoor
+      ? this.resolveBlockType(wram, targetDoor.bx, targetDoor.by - 1)
+      : 0;
+    const sideDoorNeedsMorph = shouldMorphToEnterSideDoor(targetDoor, hasMorphBall, tileAboveDoor);
+    if (this.morphDoorKey && targetDoor?.key !== this.morphDoorKey) {
+      this.morphDoorKey = null;
+      this.morphDoorTapStage = 'IDLE';
+    }
     const nearDoor = Boolean(targetDoor && targetDoorDistance <= 56);
     const doorApproachZone = Boolean(
       targetDoor &&
@@ -7100,8 +7284,9 @@ export class LocalVisionAgent {
     const sideDoorApproach = Boolean(
       sideDoorDir && targetDoor && Math.abs(wram.samusX - targetDoor.x) <= 80,
     );
+    const doorHeightTolerance = sideDoorNeedsMorph ? 16 : 36;
     const stillNeedsDoorHeight = Boolean(
-      sideDoorDir && targetDoor && targetDoor.y < wram.samusY - 36,
+      sideDoorDir && targetDoor && targetDoor.y < wram.samusY - doorHeightTolerance,
     );
     // Salas verticais podem ter dois batentes LEFT/RIGHT empilhados. Não avance horizontalmente
     // pelo batente de entrada enquanto a Samus ainda está alinhada com ele; suba no lugar primeiro.
@@ -7145,6 +7330,8 @@ export class LocalVisionAgent {
         const rec = this.getOrCreateRoom(wram.roomId).doors.get(targetDoor.key);
         if (rec) rec.locked = true;
         this.activeDoorKey = null;
+        this.morphDoorKey = null;
+        this.morphDoorTapStage = 'IDLE';
         this.moveDir = this.moveDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
         this.anchorX = wram.samusX;
         this.anchorY = wram.samusY;
@@ -7166,6 +7353,86 @@ export class LocalVisionAgent {
 
     const hasSpaceJump = (wram.itemsMask & 0x0200) !== 0;
     const isGrounded = this.isSamusGrounded(wram);
+    const morphPrepBx = Math.max(0, Math.min(wram.roomWidthBlocks - 1, Math.floor(wram.samusX / 16)));
+    const morphPrepBy = Math.max(1, Math.min(wram.roomHeightBlocks - 2, Math.floor(wram.samusY / 16)));
+    const morphPrepFloorTile = this.resolveBlockType(wram, morphPrepBx, morphPrepBy + 1);
+    const morphForDoor = shouldPrepareMorphForSideDoor(
+      targetDoor,
+      hasMorphBall,
+      tileAboveDoor,
+      wram.samusX,
+      wram.samusY,
+      isGrounded,
+      morphPrepFloorTile,
+      this.samusVx,
+      this.samusVy,
+    );
+    if (targetDoor && this.morphDoorKey === targetDoor.key && this.morphDoorTapStage === 'RELEASE') {
+      // In this ROM a held DOWN only crouches; Morph Ball needs a second edge after a release.
+      this.morphDoorTapStage = 'SECOND_DOWN';
+      return this.makeMetroidAction(
+        'EXPLORE',
+        ['NONE'],
+        34,
+        'run',
+        motionPct,
+        'Exploração · Preparando Morph Ball para porta estreita',
+        `Saída ${targetDoor.key} · soltando DOWN antes do segundo toque`,
+        wram,
+      );
+    }
+    if (targetDoor && this.morphDoorKey === targetDoor.key && this.morphDoorTapStage === 'SECOND_DOWN') {
+      this.morphDoorTapStage = 'READY';
+      return this.makeMetroidAction(
+        'EXPLORE',
+        ['DOWN'],
+        34,
+        'run',
+        motionPct,
+        'Exploração · Preparando Morph Ball para porta estreita',
+        `Saída ${targetDoor.key} · segundo toque DOWN para transformar`,
+        wram,
+      );
+    }
+    if (morphForDoor && targetDoor && this.morphDoorKey !== targetDoor.key) {
+      // Use o último chão estável antes do salto: a saída fica no topo do poço e a bola precisa
+      // estar armada antes de começar a subir; o alinhamento horizontal final continua sendo
+      // controlado pela navegação, não por este toque de preparação.
+      this.morphDoorKey = targetDoor.key;
+      this.morphDoorTapStage = 'RELEASE';
+      return this.makeMetroidAction(
+        'EXPLORE',
+        ['DOWN'],
+        34,
+        'run',
+        motionPct,
+        'Exploração · Preparando Morph Ball para porta estreita',
+        `Saída ${targetDoor.key} · primeiro toque DOWN no chão estável da aproximação`,
+        wram,
+      );
+    }
+    const morphDoorRoll = Boolean(
+      sideDoorNeedsMorph &&
+        targetDoor &&
+        this.morphDoorKey === targetDoor.key &&
+        this.morphDoorTapStage === 'READY' &&
+        targetDoorDistance <= 56 &&
+        Math.abs(wram.samusY - targetDoor.y) <= 16,
+    );
+    if (morphDoorRoll && targetDoor && sideDoorDir) {
+      // A saída tem uma célula de altura; no alinhamento, só rolar horizontalmente. Spring Ball
+      // era pressionada junto e fazia a Samus saltar/colidir para baixo antes de cruzar o batente.
+      return this.makeMetroidAction(
+        'EXPLORE',
+        [sideDoorDir, dashKey],
+        115,
+        'run',
+        motionPct,
+        'Exploração · Atravessando porta baixa em Morph Ball',
+        `Saída ${targetDoor.key} · rolando sem pulo`,
+        wram,
+      );
+    }
     const samusBx = Math.max(0, Math.min(wram.roomWidthBlocks - 1, Math.floor(wram.samusX / 16)));
     const samusBy = Math.max(1, Math.min(wram.roomHeightBlocks - 2, Math.floor(wram.samusY / 16)));
     const tileAbove1 = this.resolveBlockType(wram, samusBx, samusBy - 1);
@@ -7177,6 +7444,39 @@ export class LocalVisionAgent {
       this.resolveBlockType(wram, samusBx - 1, samusBy - 2) === 0xa ||
       this.resolveBlockType(wram, samusBx + 1, samusBy - 2) === 0xa;
     const ceilingLow = isSolidHead(tileAbove1) || isSolidHead(tileAbove2) || spikeNearHead;
+    const precisionSpaceJump = Boolean(
+      hasSpaceJump && pathStep && !pathStep.drop && (pathStep.jump || stillNeedsDoorHeight) && !ceilingLow,
+    );
+    const columnClearToWaypoint = (bx: number): boolean => {
+      if (!pathStep || pathStep.wpBy >= samusBy) return false;
+      for (let by = samusBy - 1; by > pathStep.wpBy; by--) {
+        const tile = this.resolveBlockType(wram, bx, by);
+        if (tile === 0x8 || tile === 0xa || tile === 0xe) return false;
+      }
+      return true;
+    };
+    const blockedRiseColumn = Boolean(
+      hasSpaceJump &&
+        sideDoorDir &&
+        stillNeedsDoorHeight &&
+        pathStep &&
+        !pathStep.drop &&
+        pathStep.dir === sideDoorDir &&
+        pathStep.wpBy < samusBy &&
+        !columnClearToWaypoint(pathStep.wpBx),
+    );
+    const pathStepMoveKey = chooseSideDoorMove(
+      sideDoorDir,
+      sideDoorApproach,
+      samusBx,
+      pathStep?.wpBx ?? null,
+      pathStep?.dir ?? null,
+      this.moveDir,
+      holdAtSideDoorUntilAligned,
+      blockedRiseColumn,
+      blockedRiseColumn && columnClearToWaypoint(samusBx),
+      this.samusVx,
+    );
 
     // Lava primeiro: o chão pode parecer sólido no mapa de blocos e o roteiro da sala pode
     // mandar para dentro do lago. Nenhuma outra decisão de andar acontece antes deste guard.
@@ -7222,6 +7522,7 @@ export class LocalVisionAgent {
             isBlockedDoor,
             false, // não é entidade especial na exploração
           );
+        const activeDoorKey = this.activeDoorKey;
 
         if (useMissile && !cantPay) {
           if (wram.selectedHudItem === 0) {
@@ -7234,9 +7535,21 @@ export class LocalVisionAgent {
             if (targetDoor) this.noteDoorShot(wram, targetDoor);
           }
           return this.makeMetroidAction('EXPLORE', keys, 130, 'run', motionPct, 'Exploração · Disparando Míssil', 'Abrindo porta bloqueada na soleira', wram);
-        } else if (this.activeDoorKey && (!isTimedEscape || failedShot)) {
-          // Sem munição ou com tiro confirmado sem efeito: só então guarda a comporta como trancada.
-          const rd = currNode.doors.get(this.activeDoorKey);
+        } else if (
+          activeDoorKey &&
+          shouldLockDoorAfterStall(
+            true,
+            atDoorThreshold,
+            isTimedEscape,
+            failedShot,
+            cantPay,
+          )
+        ) {
+          // Só pode declarar a porta trancada quando Samus está na soleira e há evidência
+          // (sem munição ou tiro que falhou). Um stall durante a escalada longe da porta não
+          // é prova de que a saída está bloqueada: isso removia justamente a saída elevada do
+          // próximo plano aos 14 ticks e fazia a Samus cair para a porta inferior.
+          const rd = currNode.doors.get(activeDoorKey);
           if (rd) rd.locked = true;
         }
       }
@@ -7248,8 +7561,9 @@ export class LocalVisionAgent {
       }
 
       // StallSentinel conta posição, não intenção: escalada/alinhamento na soleira não autorizam
-      // uma inversão cega nem uma busca em U enquanto o DoorAttemptBudget ainda está aberto.
-      if (this.progressStallTicks >= 24 && !doorApproachZone && !sideDoorApproach) {
+      // uma inversão cega nem uma busca em U. Uma saída lateral ainda acima mantém a tentativa
+      // de subida aberta mesmo longe da soleira; o limite de 24 ticks só vale depois de ganhar altura.
+      if (this.progressStallTicks >= 24 && !doorApproachZone && !sideDoorApproach && !stillNeedsDoorHeight) {
         if (!isTimedEscape && this.activeDoorKey) {
           const activeDoor = wram.doors.find((d) => d.key === this.activeDoorKey);
           if (activeDoor && Math.hypot(activeDoor.x - wram.samusX, activeDoor.y - wram.samusY) <= 112) {
@@ -7271,22 +7585,27 @@ export class LocalVisionAgent {
         return this.makeMetroidAction('EXPLORE', keys, 150, 'run', motionPct, isTimedEscape ? 'Fuga · Contornando obstáculo' : 'Exploração · Invertendo rota', 'Desviando de obstáculo na rota de fuga', wram);
       }
 
-      const stallMoveKey: AIKey = holdAtSideDoorUntilAligned
-        ? 'NONE'
-        : sideDoorApproach && sideDoorDir
-          ? sideDoorDir
-          : pathStep?.dir ?? this.moveDir;
+      const stallMoveKey: AIKey = pathStepMoveKey;
       if (stallMoveKey === 'LEFT' || stallMoveKey === 'RIGHT') this.moveDir = stallMoveKey;
       const keys: AIKey[] = [stallMoveKey, dashKey];
       if ((!doorApproachZone || stillNeedsDoorHeight) && !ceilingLow) {
         if (hasSpaceJump) {
-          if (isGrounded ? this.nextJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
-            keys.push(jumpKey);
-          }
+          const wantsJump = precisionSpaceJump
+            ? this.nextSpaceJumpPulse(isGrounded, 3)
+            : isGrounded
+              ? this.nextJump(true, 3)
+              : this.stepIndex % 2 === 0 || this.samusVy >= 0;
+          if (wantsJump) keys.push(jumpKey);
         } else if (!doorApproachZone && this.nextJump(true, 3)) {
           keys.push(jumpKey);
         }
-      } else if (ceilingLow && (wram.itemsMask & 0x0004) && isGrounded) {
+      } else if (
+        ceilingLow &&
+        hasMorphBall &&
+        isGrounded &&
+        !morphForDoor &&
+        !(sideDoorNeedsMorph && nearDoor)
+      ) {
         keys.push('DOWN');
       }
       const canShootHere =
@@ -7300,7 +7619,7 @@ export class LocalVisionAgent {
       return this.makeMetroidAction(
         'EXPLORE',
         keys,
-        125,
+        morphDoorRoll ? 17 : 125,
         'run',
         motionPct,
         nearDoor ? 'Exploração · Abrindo porta' : isTimedEscape ? 'Fuga · Contornando teto' : 'Exploração · Testando passagem',
@@ -7400,11 +7719,7 @@ export class LocalVisionAgent {
       }
 
       const nearCenter = Math.abs(wram.samusX - wpX) < 10 && pathStep.drop;
-      const moveKey: AIKey = holdAtSideDoorUntilAligned
-        ? 'NONE'
-        : sideDoorApproach && sideDoorDir
-          ? sideDoorDir
-          : pathStep.dir;
+      const moveKey: AIKey = pathStepMoveKey;
       if (moveKey === 'LEFT' || moveKey === 'RIGHT') this.moveDir = moveKey;
       const keys: AIKey[] = nearCenter ? [moveKey] : [moveKey, dashKey];
 
@@ -7413,10 +7728,12 @@ export class LocalVisionAgent {
       const continuousJump = !doorApproachZone && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop;
       if (continuousJump) {
         if (hasSpaceJump) {
-          // Space Jump: pula continuamente no ar e no chão
-          if (isGrounded ? this.nextJump(true, 2) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
-            keys.push(jumpKey);
-          }
+          const wantsJump = precisionSpaceJump
+            ? this.nextSpaceJumpPulse(isGrounded, 2)
+            : isGrounded
+              ? this.nextJump(true, 2)
+              : this.stepIndex % 2 === 0 || this.samusVy >= 0;
+          if (wantsJump) keys.push(jumpKey);
         } else if (isGrounded && this.nextJump(true, 3)) {
           // Sem Space Jump: pula apenas quando está no chão
           keys.push(jumpKey);
@@ -7434,7 +7751,9 @@ export class LocalVisionAgent {
       if (!continuousJump) {
         if (doorApproachZone && !stillNeedsDoorHeight) this.jumpHoldRemaining = 0;
         if (hasSpaceJump && needsAscend && (!doorApproachZone || stillNeedsDoorHeight)) {
-          if (isGrounded) {
+          if (precisionSpaceJump) {
+            if (this.nextSpaceJumpPulse(isGrounded, 3)) keys.push(jumpKey);
+          } else if (isGrounded) {
             if (this.nextJump(true, 3)) keys.push(jumpKey);
           } else if (this.stepIndex % 2 === 0 || this.samusVy >= 0) {
             this.jumpHoldRemaining = 0;
@@ -7474,7 +7793,7 @@ export class LocalVisionAgent {
       return this.makeMetroidAction(
         'EXPLORE',
         keys,
-        115,
+        morphDoorRoll ? 17 : 115,
         'run',
         motionPct,
         isTimedEscape ? 'Fuga c/ Temporizador!' : `Exploração · ${pathStep.drop ? 'Descendo' : pathStep.jump ? 'Escalando' : 'Rumo à saída'}`,
