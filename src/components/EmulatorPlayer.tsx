@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Cpu, Database, Gamepad2, ListChecks,
-  Wrench, Map as MapIcon, Maximize2, Power, RotateCcw, Save, Shield, Swords, Timer, X } from 'lucide-react';
+  Wrench, Map as MapIcon, Maximize2, Power, RotateCcw, Save, Shield, Square, Swords, Timer, Video, X } from 'lucide-react';
 import {
   captureGameFrame,
+  findGameCanvas,
   getEmulatorGameManager,
   isEmulatorReady,
   mountEmulator,
@@ -11,6 +12,17 @@ import {
   setHeldGameInputs,
 } from '../lib/emulatorBridge';
 import { askGemini, askOllama } from '../lib/externalAI';
+import {
+  RECORD_FPS,
+  buildRecordingFileName,
+  describeRecordingLength,
+  downloadRecordedVideo,
+  formatRecordingClock,
+  formatRecordingSize,
+  shouldAutoStop,
+  startScreenRecording,
+  type RecordingSession,
+} from '../lib/screenRecorder';
 import { LocalVisionAgent } from '../lib/localVisionAI';
 import { clearAIKnowledge, getSaveSummary, readAIKnowledge, readSaveSlot, upsertAIKnowledge, writeSaveSlot } from '../lib/saveDb';
 import { invalidateRamCache } from '../lib/emulatorBridge';
@@ -148,6 +160,25 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [showArmorDetails, setShowArmorDetails] = useState(true);
   const [aiCautionApproved, setAiCautionApproved] = useState(false);
   const [aiPromptQuestion, setAiPromptQuestion] = useState<string | null>(null);
+
+  // ── gravação de tela da sessão da IA ────────────────────────────────────────────────
+  // `MediaRecorder` em cima do canvas do jogo (ver `src/lib/screenRecorder.ts`): grava em janela,
+  // sem seletor de tela e sem fullscreen, porque a fonte já é um canvas nosso.
+  const [recording, setRecording] = useState(false);
+  const [recClockMs, setRecClockMs] = useState(0);
+  const [recBytes, setRecBytes] = useState(0);
+  const [recError, setRecError] = useState<string | null>(null);
+  const [pendingVideo, setPendingVideo] = useState<{
+    blob: Blob;
+    url: string;
+    name: string;
+    ms: number;
+    bytes: number;
+    mime: string | null;
+    autoStopped: boolean;
+  } | null>(null);
+  const recSessionRef = useRef<RecordingSession | null>(null);
+  const recPendingUrlRef = useRef<string | null>(null);
 
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
@@ -567,6 +598,101 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     });
   };
 
+  const clearPendingVideo = () => {
+    if (recPendingUrlRef.current) URL.revokeObjectURL(recPendingUrlRef.current);
+    recPendingUrlRef.current = null;
+    setPendingVideo(null);
+  };
+
+  const stopRecording = async (autoStopped = false) => {
+    const session = recSessionRef.current;
+    recSessionRef.current = null;
+    setRecording(false);
+    if (!session) return;
+    const rec = await session.stop(autoStopped);
+    if (rec.blob.size === 0) {
+      // aconteceu no teste manual: parar antes do primeiro `timeslice` entrega 0 bytes, e um
+      // arquivo de 0 B salvo na área de trabalho parece "o gravador está quebrado"
+      setRecError('A gravação terminou sem nenhum quadro. O núcleo precisa estar rodando (jogo iniciado).');
+      return;
+    }
+    const url = URL.createObjectURL(rec.blob);
+    recPendingUrlRef.current = url;
+    setPendingVideo({
+      blob: rec.blob,
+      url,
+      ms: rec.ms,
+      bytes: rec.bytes,
+      mime: rec.mime,
+      autoStopped: rec.autoStopped,
+      name: buildRecordingFileName({ gameTitle: game.title, engineLabel: aiEngine, at: new Date(), mime: rec.mime }),
+    });
+  };
+
+  /** descarta sem perguntar (reiniciar jogo, fechar o player, desmontar) */
+  const abortRecording = () => {
+    const session = recSessionRef.current;
+    recSessionRef.current = null;
+    setRecording(false);
+    session?.cancel();
+  };
+
+  const startRecording = () => {
+    if (!ready) {
+      onNotify('Aguarde o jogo iniciar antes de gravar a tela.');
+      return;
+    }
+    setRecError(null);
+    clearPendingVideo();
+    try {
+      const session = startScreenRecording(findGameCanvas(), { fps: RECORD_FPS });
+      recSessionRef.current = session;
+      setRecClockMs(0);
+      setRecBytes(0);
+      setRecording(true);
+    } catch (err) {
+      const message = (err as Error).message;
+      setRecError(message);
+      onNotify(`Gravação indisponível: ${message}`);
+    }
+  };
+
+  // relógio da gravação + o teto de 15 min (o blob vive na memória da aba)
+  useEffect(() => {
+    if (!recording) return;
+    const t = window.setInterval(() => {
+      const session = recSessionRef.current;
+      if (!session) return;
+      const elapsed = performance.now() - session.startedAt;
+      setRecClockMs(elapsed);
+      setRecBytes(session.bytesSoFar());
+      if (shouldAutoStop(elapsed)) void stopRecording(true);
+    }, 250);
+    return () => window.clearInterval(t);
+    // dependências de propósito: só `recording`. O relógio lê a sessão pelo ref, então o intervalo
+    // não precisa ser recriado a cada render (e recriar custaria um `setInterval` por tick de IA).
+  }, [recording]);
+
+  // desmontar (fechar o player / trocar de jogo) nunca pode deixar um recorder nem um objectURL
+  // pendurados: o recorder prende o stream do canvas e o blob fica na memória até o refresh
+  useEffect(
+    () => () => {
+      recSessionRef.current?.cancel();
+      recSessionRef.current = null;
+      if (recPendingUrlRef.current) URL.revokeObjectURL(recPendingUrlRef.current);
+      recPendingUrlRef.current = null;
+    },
+    [],
+  );
+
+  const savePendingVideo = () => {
+    const video = pendingVideo;
+    if (!video) return;
+    downloadRecordedVideo(video.blob, video.name);
+    onNotify(`Vídeo salvo como ${video.name}`);
+    clearPendingVideo();
+  };
+
   const startAILoop = async (cautionAlreadyApproved = aiCautionApproved, openFullscreen = true) => {
     if (!ready) {
       onNotify('Aguarde o jogo iniciar antes de ativar a IA.');
@@ -613,6 +739,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
   const handleRestartGame = () => {
     if (!ready) return;
+    // reiniciar no meio de uma tomada não tem sentido: o frame some e o restante do blob seria
+    // só lixo. Descarta em vez de perguntar (a pessoa pediu o reinício, não o vídeo).
+    abortRecording();
     stopAI();
     agentRef.current.reset();
     setSnapshot(null);
@@ -747,7 +876,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             disabled={!ready}
-            onClick={() => (aiActive ? stopAI() : startAILoop(aiCautionApproved, true))}
+            onClick={() => (aiActive ? stopAI() : startAILoop(aiCautionApproved, !recording))}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-bold whitespace-nowrap transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
               aiActive
                 ? 'bg-[#f59e0b] text-[#111827]'
@@ -755,7 +884,22 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             }`}
           >
             <Cpu className="h-4 w-4" />
-            {aiActive ? 'Pausar IA' : 'Jogar com IA (Tela cheia)'}
+            {aiActive ? 'Pausar IA' : recording ? 'Jogar com IA (na janela)' : 'Jogar com IA (Tela cheia)'}
+          </button>
+
+          <button
+            type="button"
+            disabled={!ready && !recording}
+            title="Grava o canvas do jogo com MediaRecorder — funciona em janela, sem seletor de tela"
+            onClick={() => (recording ? void stopRecording() : startRecording())}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              recording
+                ? 'border-[#fca5a5]/60 bg-[#ef4444]/20 text-[#fecaca] hover:border-[#fca5a5]'
+                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+            }`}
+          >
+            {recording ? <Square className="h-4 w-4" /> : <Video className="h-4 w-4" />}
+            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar tela da IA'}
           </button>
         </div>
       </div>
@@ -782,6 +926,57 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               Cancelar
             </button>
           </div>
+        </div>
+      )}
+
+      {/* A gravação PARA e pergunta. Não salvar sozinho porque o usuário pode querer ver antes, e
+          o blob já está na memória da aba — salvar é só um download, descartar libera a RAM. */}
+      {pendingVideo && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#24314a] bg-[#172033] px-4 py-3 text-xs sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <video
+              src={pendingVideo.url}
+              controls
+              muted
+              playsInline
+              className="h-16 w-auto shrink-0 rounded-md border border-[#24314a] bg-black"
+            />
+            <span className="text-[#eef3fb]">
+              Gravação parada: {describeRecordingLength(pendingVideo.ms)} · {formatRecordingSize(pendingVideo.bytes)}
+              {' · '}{pendingVideo.mime?.includes('mp4') ? 'MP4' : 'WebM'}
+              {pendingVideo.autoStopped ? ' · cortada no limite de 15 min' : ''}. Deseja salvar o vídeo?
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={savePendingVideo}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#6ee7b7] px-3 font-bold whitespace-nowrap text-[#07151a]"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Salvar vídeo
+            </button>
+            <button
+              type="button"
+              onClick={clearPendingVideo}
+              className="min-h-[36px] rounded-lg border border-[#24314a] bg-[#111827] px-3 font-semibold whitespace-nowrap text-[#eef3fb]"
+            >
+              Descartar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {recError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#24314a] bg-[#1c1424] px-4 py-3 text-xs sm:px-5">
+          <span className="text-[#fecaca]">{recError}</span>
+          <button
+            type="button"
+            onClick={() => setRecError(null)}
+            className="min-h-[36px] rounded-lg border border-[#24314a] bg-[#111827] px-3 font-semibold text-[#eef3fb]"
+          >
+            Entendi
+          </button>
         </div>
       )}
 
