@@ -57,6 +57,11 @@ interface SimEnemy {
   wallHugging?: boolean;
   /** prop que revida enquanto atiram nele e nunca é quebrado pelo feixe do sim */
   retaliates?: boolean;
+  /** drone aéreo da sala de contenção: deriva e toma dano do feixe básico */
+  flying?: boolean;
+  drift?: number;
+  /** handler de IA do inimigo no WRAM: 0 = cenário/prop (não deve virar alvo estendido) */
+  aiHandler?: number;
 }
 
 interface SimConfig {
@@ -261,7 +266,7 @@ class Sim {
         hp: e.hp,
         props: 0,
         extraProps: 0,
-        aiHandler: 0x8000,
+        aiHandler: e.aiHandler ?? 0x8000,
       });
     }
     const doors: DoorInfo[] = [
@@ -362,6 +367,18 @@ class Sim {
     // estáticos encostados na parede: um tick simula Samus atirando e derrubando após 60 ticks.
     // O prop que revida (glass_tank) nunca cai e machuca Samus enquanto ela atira de perto.
     for (const s of this.statics) {
+      if (s.flying) {
+        // drone aéreo: deriva de um lado para o outro e toma dano do feixe quando a Samus
+        // atira perto na horizontal (a mira vertical vem da chave UP da decisão).
+        if (s.drift && this.tick % 4 === 0) {
+          s.x = Math.max(16, Math.min(W - 16, s.x + (this.tick % 8 < 4 ? s.drift : -s.drift)));
+        }
+        if (s.hp > 0 && keys.has('X') && Math.abs(s.x - this.samusX) <= 48) {
+          s.hp = Math.max(0, s.hp - 4);
+          this.damageFrames.push(this.tick);
+        }
+        continue;
+      }
       if (s.retaliates) {
         if (keys.has('X') && Math.abs(s.x - this.samusX) < 110) {
           this.loadout.health = Math.max(0, this.loadout.health - 2);
@@ -587,6 +604,81 @@ console.log('\n\x1b[1mG. Prop estático que revida: para de gastar vida/muniçã
   check('HP não foi zerado pela retaliação contínua', sim.loadout.health > 60, `hp ${sim.loadout.health}`);
   check('move para longe do prop à direita (LEFT nos ticks finais)', late.some((a) => (a.keys ?? [a.key]).includes('LEFT')));
   check('não queima super míssil em alvo fraco', sim.loadout.supers >= 9, `supers ${sim.loadout.supers}`);
+}
+
+console.log('\n\x1b[1mH. Sala estagnada com drone aéreo vivo: estende o combate e derruba o alvo\x1b[0m');
+{
+  const sim = new Sim({
+    name: 'stall-flyer',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    samusStart: [60, 120],
+  });
+  sim.statics.push({
+    slot: 40,
+    id: 0x77,
+    x: 230,
+    y: 32,
+    xRadius: 6,
+    yRadius: 5,
+    hp: 24,
+    maxHp: 24,
+    bodyColor: 'neonGreen',
+    coreColor: 'neonGreen',
+    mobile: true,
+    flying: true,
+    drift: 1,
+    aiHandler: 0x8000,
+  });
+  agent.reset();
+  sim.run(agent, 110);
+  const combatTicks = sim.actions.filter((a) => a.snapshot?.mode === 'COMBAT');
+  const combatKeys = combatTicks.flatMap((a) => a.keys ?? [a.key]);
+  const flyer = sim.statics[0]!;
+  check('após estagnar com hostil vivo, entra em COMBAT (não só EXPLORE saltando no lugar)', combatTicks.length > 8, `${combatTicks.length}/110 ticks em COMBAT`);
+  check('dispara no drone (X nos ticks de combate)', combatKeys.includes('X'));
+  check('mira para cima no alvo aéreo (UP)', combatKeys.includes('UP'));
+  check('HP do drone caiu com os disparos', flyer.hp < 24, `hp ${flyer.hp}/24`);
+  check('não queima munição pesada em mob comum', sim.loadout.missiles >= 39 && sim.loadout.supers >= 9, `mis=${sim.loadout.missiles} sup=${sim.loadout.supers}`);
+  const track = (agent as unknown as { enemyTracks: Map<number, { ignoredAsStatic?: boolean; totalMoved?: number }> }).enemyTracks.get(40);
+  check('o drone móvel não é rebaixado a prop estático', !track || track.ignoredAsStatic !== true, JSON.stringify(track ?? null));
+}
+
+console.log('\n\x1b[1mI. Cenário estático com aiHandler=0 continua fora mesmo estagnado\x1b[0m');
+{
+  const sim = new Sim({
+    name: 'stall-prop-noengage',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    samusStart: [60, 120],
+  });
+  sim.statics.push({
+    slot: 41,
+    id: 0x78,
+    x: 230,
+    y: 32,
+    xRadius: 8,
+    yRadius: 8,
+    hp: 30,
+    maxHp: 30,
+    bodyColor: 'silverCyan',
+    coreColor: 'silverCyan',
+    mobile: false,
+    aiHandler: 0,
+  });
+  agent.reset();
+  sim.run(agent, 110);
+  const combatTicks = sim.actions.filter((a) => a.snapshot?.mode === 'COMBAT');
+  check('prop com aiHandler=0 não vira alvo estendido (zero ticks de COMBAT)', combatTicks.length === 0, `${combatTicks.length} ticks em COMBAT`);
+  check('não gasta mísseis no cenário', sim.loadout.missiles === 40, `mis=${sim.loadout.missiles}`);
 }
 
 if (process.env.SIM_DEBUG && failures.length > 0) {
