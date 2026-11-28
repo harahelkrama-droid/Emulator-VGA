@@ -227,6 +227,20 @@ check('tela de jogo normal (escura) não é lida como mapa', (() => {
   const { rgba } = blank();
   return !readMapScreen(rgba, W, H).ok;
 })());
+check('laboratório azul (quadro real da fita) NÃO é lido como mapa', (() => {
+  const { rgba, put } = blank([10, 20, 55]);
+  rect(put, 0, 44, 255, 180, [24, 48, 110]); // parede azul fria dominante
+  rect(put, 40, 92, 214, 132, [40, 90, 150]); // consoles cianos
+  rect(put, 120, 108, 126, 114, [200, 220, 235]); // sprite claro isolado
+  return !readMapScreen(rgba, W, H).ok;
+})());
+check('arena de chefe vermelha (quadro real da fita) NÃO é lida como mapa', (() => {
+  const { rgba, put } = blank([16, 8, 10]);
+  rect(put, 0, 44, 255, 180, [150, 24, 28]); // paredes vermelhas quentes
+  rect(put, 56, 72, 200, 150, [96, 18, 22]); // estrutura escura
+  rect(put, 116, 104, 140, 128, [228, 214, 232]); // chefe claro
+  return !readMapScreen(rgba, W, H).ok;
+})());
 check('mapa todo mapeado → cobertura 100% e sem hint', (() => {
   const { rgba, put } = blank();
   rect(put, 8, 60, 248, 180, ROSE);
