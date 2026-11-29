@@ -213,6 +213,250 @@ function getR(id){let n=graph.get(id);if(!n){n={id,exits:{},links:new Map(),door
 function findUnexpRoom(cur){const q=[{id:cur,fn:null}],v=new Set([cur]);while(q.length){const c=q.shift(),n=graph.get(c.id);if(!n)continue;if(c.id!==cur)for(const d of n.doors.values())if(!d.locked&&d.target===undefined)return c.fn;for(const nr of n.links.values())if(nr&&!v.has(nr)){v.add(nr);q.push({id:nr,fn:c.fn||nr})}}return null}
 function blk(w,bx,by){const bt=w.bt,bts=w.bts,rw=w.rw,rh=w.rh;if(!bt||!rw||!rh)return 8;let cx=bx,cy=by;for(let h=0;h<8;h++){if(cx<0||cy<0||cx>=rw||cy>=rh)return 8;const idx=cy*rw+cx,t=bt[idx];if(t===5){const r=bts?bts[idx]:255;cx+=r===0?-1:r>=128?r-256:r;continue}if(t===13){const r=bts?bts[idx]:255;cy+=r===0?-1:r>=128?r-256:r;continue}return t}return 8}\nfunction isG(w){if(!w.bt||!w.rw||!w.rh)return false;const bx=Math.max(0,Math.min(w.rw-1,Math.floor(w.sx/16))),by=Math.max(1,Math.min(w.rh-2,Math.floor(w.sy/16)));const t=blk(w,bx,by+1);return t===8||t===10||t===1||t===11||t===12||t===14||t===15||(t===9&&by===w.rh-1)}
 function planRoom(w,targets){const bt=w.bt,rw=w.rw,rh=w.rh;if(!bt||!rw||!rh||!targets.length)return null;const tAt=(x,y)=>blk(w,x,y);const morph=(w.im&4)!==0,bombBr=(morph&&(w.im&0x1000)!==0)||w.pb>0,hasSpJ=(w.im&0x200)!==0,maxJ=hasSpJ?14:(w.im&0x100)?7:5;const air=(x,y)=>{if(x<0||y<0||x>=rw||y>=rh)return false;const t=tAt(x,y);if(t===8||t===10||t===14)return false;if(t===15)return bombBr;return true};const body=(x,y)=>air(x,y)&&(morph||air(x,y-1));const floor=(x,y)=>{if(x<0||y<0||x>=rw||y>=rh)return true;const t=tAt(x,y);return t===8||t===10||t===1||t===11||t===12||t===14||t===15||(t===9&&y===rh-1)};const stand=(x,y)=>body(x,y)&&floor(x,y+1)&&tAt(x,y+1)!==10;const haz=(x,y)=>tAt(x,y-1)===10||tAt(x,y-2)===10;const vertClr=(x,y0,y1)=>{for(let cy=y0;cy>=y1;cy--)if(!body(x,cy))return false;return true};const sight=(cx,cy,tx,ty)=>{const syS=ty===cy?0:ty>cy?1:-1;for(let y=cy;y!==ty;y+=syS)if(y!==cy&&!air(cx,y))return false;const sxS=tx===cx?0:tx>cx?1:-1;for(let x=cx;x!==tx;x+=sxS)if(x!==cx&&!air(x,ty))return false;return true};let sx=Math.max(0,Math.min(rw-1,Math.floor(w.sx/16))),sy=Math.max(1,Math.min(rh-2,Math.floor(w.sy/16)));const wasAir=!stand(sx,sy)&&body(sx,sy);if(!wasAir&&!stand(sx,sy)){let ok=false;for(let dy=0;dy<=16;dy++)if(stand(sx,sy+dy)){sy+=dy;ok=true;break}if(!ok)for(let dy=0;dy<=16&&!ok;dy++)for(const dx of [-1,1])if(stand(sx+dx,sy+dy)){sx+=dx;sy+=dy;ok=true;break}}const tot=rw*rh,dist=new Int32Array(tot).fill(0x3f3f3f3f),cls=new Uint8Array(tot),par=new Int32Array(tot).fill(-1),meta=new Array(tot).fill(null),hp=[sy*rw+sx];dist[sy*rw+sx]=0;const hPush=n=>{hp.push(n);let i=hp.length-1;while(i>0){const p=(i-1)>>1;if(dist[hp[p]]<=dist[hp[i]])break;const t=hp[p];hp[p]=hp[i];hp[i]=t;i=p}};const hPop=()=>{const top=hp[0],last=hp.pop();if(hp.length){hp[0]=last;let i=0;while(true){const l=i*2+1,r=l+1;let s=i;if(l<hp.length&&dist[hp[l]]<dist[hp[s]])s=l;if(r<hp.length&&dist[hp[r]]<dist[hp[s]])s=r;if(s===i)break;const t=hp[i];hp[i]=hp[s];hp[s]=t;i=s}}return top};const relax=(f,nx,ny,c,d,j,dr,sh,bm,ox,oy)=>{if(nx<0||ny<1||nx>=rw||ny>=rh-1)return;const ni=ny*rw+nx;if(cls[ni])return;const nc=dist[f]+c;if(nc<dist[ni]){dist[ni]=nc;par[ni]=f;meta[ni]={dir:d,jump:j,drop:dr,shoot:sh,bomb:Boolean(bm),wpBx:ox!==undefined?ox:nx,wpBy:oy!==undefined?oy:ny};hPush(ni)}};for(let exp=0;hp.length&&exp<4800;){const idx=hPop();if(cls[idx])continue;cls[idx]=1;exp++;const bx=idx%rw,by=Math.floor(idx/rw),isAirSt=idx===sy*rw+sx&&wasAir;if(isAirSt&&!hasSpJ){for(let f=0;f<=rh-2-by;f++){const fy=by+f;if(!body(bx,fy))break;for(const dr of [0,-1,1,-2,2]){const fx=bx+dr;if(fx<0||fx>=rw)continue;const sg=dr>0?1:-1;let clr=true;for(let sx2=0;sx2!==dr;sx2+=sg)if(!body(bx+sx2+sg,Math.max(1,fy-1))){clr=false;break}if(clr&&stand(fx,fy))relax(idx,fx,fy,1+Math.abs(dr)+Math.floor(f/2),dr!==0?(dr>0?'RIGHT':'LEFT'):(bx>=rw/2?'LEFT':'RIGHT'),false,true,false,false)}}for(let dy=-1;dy>=-4;dy--){const ny=by+dy;if(ny<1||!vertClr(bx,by,ny))break;for(let dx=-3;dx<=3;dx++){const tx=bx+dx;if(tx<0||tx>=rw||!stand(tx,ny)||haz(tx,ny))continue;const sg=dx>=0?1:-1;let clr=true;for(let cx=0;Math.abs(cx)<=Math.abs(dx);cx+=sg)if(!body(bx+cx,ny)){clr=false;break}if(clr)relax(idx,tx,ny,1+Math.abs(dx)+Math.abs(dy),dx!==0?(dx>0?'RIGHT':'LEFT'):(bx>=rw/2?'LEFT':'RIGHT'),true,false,false,false)}}}for(const dx of [-1,1]){const d=dx>0?'RIGHT':'LEFT',nx=bx+dx;if(nx<0||nx>=rw)continue;for(const dy of [0,-1,1]){const ny=by+dy;if(ny>=1&&ny<rh-1&&stand(nx,ny)){if(dy===-1&&!air(bx,by-1))continue;if(dy===1&&!air(nx,by))continue;const tt=tAt(nx,ny),bm=tt===15,gt=tt===12||bm,hz=dy<0&&haz(nx,ny)?4:0,nj=dy===-1&&tAt(nx,ny+1)!==1&&!haz(nx,ny);relax(idx,nx,ny,(nj?2:1)+(gt?3:0)+hz,d,nj,false,gt,bm)}}if(body(nx,by)&&!floor(nx,by+1))for(let f=1;f<=rh-2-by;f++){const fy=by+f;if(!body(nx,fy))break;if(stand(nx,fy)){relax(idx,nx,fy,1+Math.floor(f/2),d,false,true,false,false);break}for(const dr of f>=3?[dx,-dx,-2*dx]:[dx,-dx]){const fx=nx+dr;if(fx<0||fx>=rw)continue;const sg=dr>0?1:-1;let clr=true;for(let sx2=sg;Math.abs(sx2)<=Math.abs(dr);sx2+=sg)if(!body(nx+sx2,Math.max(1,fy-1))){clr=false;break}if(clr&&stand(fx,fy))relax(idx,fx,fy,2+Math.abs(dr)+Math.floor(f/2),d,false,true,false,false,nx,fy)}}}if(!isAirSt&&by+2<rh-1){const ft=tAt(bx,by+1);if((ft===11||ft===12||(ft===15&&bombBr))&&air(bx,by+2))for(let f=2;f<=rh-2-by;f++){const fy=by+f;if(!body(bx,fy))break;if(stand(bx,fy)){relax(idx,bx,fy,(ft===11?1:3)+Math.floor(f/2),bx>=rw/2?'LEFT':'RIGHT',false,true,ft===12,ft===15,bx,by+1);break}for(const dr of [-1,1])if(body(bx+dr,fy)&&stand(bx+dr,fy))relax(idx,bx+dr,fy,(ft===11?2:4)+Math.floor(f/2),dr>0?'RIGHT':'LEFT',false,true,ft===12,ft===15,bx,by+1)}}for(let dy=-1;dy>=-maxJ;dy--){const ny=by+dy;if(ny<1)break;const sc=vertClr(bx,by-1,ny);for(let dx=-4;dx<=4;dx++){if(!dx)continue;const tx=bx+dx;if(tx<0||tx>=rw||!stand(tx,ny)||(haz(tx,ny)&&tAt(tx,ny-1)===10))continue;const tt=tAt(tx,ny),bm=tt===15,gt=tt===12||bm,hz=haz(tx,ny)?4:0,sg=dx>0?1:-1,adjW=dy<=-3&&!air(bx+sg,by-1);if(sc&&!adjW){let clr=true;for(let cx=sg;Math.abs(cx)<=Math.abs(dx);cx+=sg)if(!body(bx+cx,ny)){clr=false;break}if(clr)relax(idx,tx,ny,2+Math.abs(dx)+Math.abs(dy)+(gt?3:0)+hz,dx>0?'RIGHT':'LEFT',true,false,gt,bm)}else{for(const so of [-1,1,-2,2]){const ox=bx+so;if(ox<0||ox>=rw)continue;const sgnO=so>0?1:-1;let clrO=true;for(let sx2=sgnO;Math.abs(sx2)<=Math.abs(so);sx2+=sgnO)if(!body(bx+sx2,by)){clrO=false;break}if(!clrO||!vertClr(ox,by-1,ny))continue;const sgnT=tx>=ox?1:-1;let clrT=true;for(let cx=ox;cx!==tx+sgnT;cx+=sgnT)if(!body(cx,ny)){clrT=false;break}if(!clrT)continue;relax(idx,tx,ny,4+Math.abs(so)+Math.abs(tx-ox)+Math.abs(dy)+(gt?3:0)+hz,so>0?'RIGHT':'LEFT',!stand(ox,by),false,gt,bm,ox,by);break}}}}if(hasSpJ){for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const nx=bx+dx,ny=by+dy;if(!body(nx,ny))continue;const tt=tAt(nx,ny),bm=tt===15,gt=tt===12||bm,md=dx!==0?(dx>0?'RIGHT':'LEFT'):(bx>=rw/2?'LEFT':'RIGHT'),nj=(dy<0||!floor(nx,ny+1))&&!haz(nx,ny),nd=dy>0&&!floor(nx,ny+1),hz=haz(nx,ny)?4:0;relax(idx,nx,ny,(dy<=0?2:1)+(dx===0?1:0)+(gt?3:0)+hz,md,nj,nd,gt,bm)}}}let best=null;for(const t of targets){let bi=-1,bd=1e9;for(let dy=-3;dy<=3;dy++)for(let dx=-2;dx<=2;dx++){const cx=Math.max(0,Math.min(rw-1,t.bx+dx)),cy=Math.max(1,Math.min(rh-2,t.by+dy)),ci=cy*rw+cx;if(dist[ci]<0x3f3f3f3f&&sight(cx,cy,t.bx,t.by)){const c=dist[ci]+Math.abs(dx)+Math.abs(dy);if(c<bd){bd=c;bi=ci}}}if(bi>=0){const sc=t.priority*10000+bd;if(!best||sc<best.sc)best={key:t.key,idx:bi,sc}}}if(!best)return null;let cur=best.idx;if(cur===sy*rw+sx){const t=targets.find(x=>x.key===best.key);return{dir:t.bx<sx?'LEFT':'RIGHT',jump:t.by<sy-1,drop:t.by>sy+1,shoot:true,bomb:false,wpBx:t.bx,wpBy:t.by,goalKey:t.key}}let fc=cur;while(par[cur]!==-1&&par[cur]!==sy*rw+sx){cur=par[cur];fc=cur}const m=meta[fc];return m?{...m,goalKey:best.key}:null}
+/* ==== RETROPLAY · guarda espacial (cópia leve) ====
+/* ==== RETROPLAY · guarda espacial (cópia leve) ====
+ *
+ * Por que um trecho separado: a cópia leve (public/standalone.html) e o export do GitHub
+ * (src/lib/githubExport.ts) têm CADA UM o seu próprio laço de IA, e esse laço é uma cópia
+ * independente do LocalVisionAgent do app. A guarda espacial (RF01–RF06) é o que impede o
+ * laço de 40 s no canto da sala que o sentinela de travamento não enxerga — e o sentinela
+ * mede parada, não repetição.
+ *
+ * Este trecho é a MESMA regra do src/lib/spatialGuard.ts, em JavaScript puro, sem DOM:
+ *  - detector de ciclo espacial (célula revisitada, sem ganho líquido, com eixo vertical);
+ *  - recuperação em duas fases: descer ao piso e varrer na direção da abertura;
+ *  - abertura de piso (poço vertical) derivada da geometria, sem coordenada fixa;
+ *  - penalidade regional com cooldown e invalidação na virada de fase global (RF02).
+ *
+ * As MESMAS regras vivem em src/lib/spatialGuard.ts, com suíte própria
+ * (npm run check:spatial). Este arquivo é a porta de entrada para a cópia leve; se as duas
+ * divergirem, o comportamento diverge entre o app e o site — por isso o script de sync
+ * injeta este texto nos dois lugares e o CI verifica.
+ *
+ * NÃO usar template literal nem a sintaxe de interpolar aqui: este texto é injetado dentro de um template
+ * literal do TypeScript (src/lib/githubExport.ts).
+ */
+var SPAT_WINDOW = 24;        // janela deslizante do detector (≈2,8 s a 115 ms/tick)
+var SPAT_MIN_REVISITS = 3;   // revisitas mínimas na janela para falar em ciclo
+var SPAT_MAX_NET_DX = 32;    // deslocamento líquido máximo (px) — o ciclo devolve ao ponto de partida
+var SPAT_MIN_CYCLE = 34;     // duração mínima do ciclo (≈4 s) antes do diagnóstico
+var SPAT_MAX_CELLS = 10;     // células distintas na janela — acima disso é exploração
+var SPAT_RECOVERY_TICKS = 60; // teto da recuperação (≈7 s)
+var SPAT_REGION_COOLDOWN = 150;
+var SPAT_SOLID = { 8: 1, 10: 1, 1: 1, 11: 1, 12: 1, 14: 1, 15: 1 };
+var spState = {
+  room: -1,
+  samples: [],
+  visits: new Map(),
+  phase: 'EXPLORE',
+  recovery: null,
+  penalties: new Map(),
+};
+
+/** o bloco (bx,by) é chão firme? (mesma tabela do spatialGuard.ts) */
+function spSolid(w, bx, by) {
+  if (!w || !w.bt || !w.rw || !w.rh) return false;
+  if (bx < 0 || by < 0 || bx >= w.rw || by >= w.rh) return by >= w.rh;
+  var t = blk(w, bx, by);
+  if (t === 0x9) return by === w.rh - 1;
+  return SPAT_SOLID[t] === 1;
+}
+
+/** a região do ciclo: terço horizontal × banda vertical (sem coordenada fixa) */
+function spRegion(x, y, wpx, hpx) {
+  var third = x < wpx / 3 ? 'L' : x < (2 * wpx) / 3 ? 'C' : 'R';
+  var band = y < hpx / 2 ? 'TOP' : 'BOTTOM';
+  return third + ':' + band;
+}
+
+/**
+ * Onde está a ABERTURA do piso (RF03): a linha de baixo para cima que tem chão firme E um
+ * vão. É o poço vertical do canto inferior direito na sala pós-túnel, a passagem baixa numa
+ * sala de Norfair, e nada numa sala sem saída — tudo derivado da geometria.
+ */
+function spFloorOpening(w) {
+  if (!w || !w.bt || !w.rw || !w.rh) return null;
+  for (var by = w.rh - 1; by >= 1; by--) {
+    var solid = 0;
+    var gaps = [];
+    for (var bx = 0; bx < w.rw; bx++) {
+      if (spSolid(w, bx, by)) solid++;
+      else gaps.push(bx);
+    }
+    if (solid < 2 || !gaps.length) continue;
+    var best = -1;
+    var bestDist = 1e9;
+    for (var i = 0; i < gaps.length; i++) {
+      var d = Math.abs(gaps[i] * 16 + 8 - w.sx);
+      if (d < bestDist) {
+        bestDist = d;
+        best = gaps[i];
+      }
+    }
+    if (best < 0) continue;
+    return {
+      bx: best,
+      by: by,
+      dir: best * 16 + 8 > w.sx ? 'RIGHT' : 'LEFT',
+      dist: bestDist,
+    };
+  }
+  return null;
+}
+
+/** o primeiro bloco firme abaixo de fromBy naquela coluna (o apoio da coluna) */
+function spSupportRow(w, bx, fromBy) {
+  if (!w || !w.bt || !w.rw || !w.rh) return -1;
+  if (bx < 0 || bx >= w.rw) return -1;
+  for (var by = Math.max(0, fromBy); by < w.rh; by++) {
+    if (spSolid(w, bx, by)) return by;
+  }
+  return -1;
+}
+
+/**
+ * Para que lado o terreno DESCE a partir de onde a Samus está.
+ *
+ * A preferência é o lado da abertura do piso (é para lá que ela quer ir). Mas se esse lado é
+ * um paredão (o apoio é MAIS ALTO), o lado que desce é o outro — foi o que travou a primeira
+ * versão da recuperação: ela empurrava contra a lateral de uma plataforma em vez de descer.
+ */
+function spDescendDir(w, fallback) {
+  if (!w || !w.rw) return fallback;
+  var bx = Math.floor(w.sx / 16);
+  var fromBy = Math.max(0, Math.floor(w.sy / 16) - 1);
+  var here = spSupportRow(w, bx, fromBy);
+  var opening = spFloorOpening(w);
+  var pref = opening ? opening.dir : fallback;
+  var prefCol = bx + (pref === 'RIGHT' ? 1 : -1);
+  var otherCol = bx - (pref === 'RIGHT' ? 1 : -1);
+  var prefRow = spSupportRow(w, prefCol, fromBy);
+  var otherRow = spSupportRow(w, otherCol, fromBy);
+  if (prefRow >= 0 && here >= 0 && prefRow > here) return pref;
+  if (otherRow >= 0 && here >= 0 && otherRow > here) return pref === 'RIGHT' ? 'LEFT' : 'RIGHT';
+  return pref;
+}
+
+/**
+ * Alimenta o detector e decide se há recuperação em curso.
+ *
+ * A virada de fase global (EXPLORE ⇄ ESCAPE, entrada/saída de menu) invalida a memória de
+ * porta fechada e as penalidades regionais: na fuga com cronômetro a porta que era trancada
+ * na exploração azul é a rota de saída do nível (RF02/RF05).
+ */
+function spFeed(w) {
+  if (!w) return null;
+  var phase = w.tm ? 'ESCAPE' : w.gs !== 8 ? 'MENU' : 'EXPLORE';
+  if (phase !== spState.phase) {
+    if (typeof graph !== 'undefined' && graph && graph.forEach) {
+      graph.forEach(function (n) {
+        if (!n.doors) return;
+        n.doors.forEach(function (d) {
+          d.locked = false;
+        });
+      });
+    }
+    spState.penalties.clear();
+    spState.recovery = null;
+    spState.phase = phase;
+    spState.room = -1;
+  }
+  if (w.room !== spState.room) {
+    spState.room = w.room;
+    spState.samples.length = 0;
+    spState.visits.clear();
+  }
+  var bx = Math.floor(w.sx / 16);
+  var by = Math.floor(w.sy / 16);
+  var cell = bx + ',' + by;
+  var seen = spState.visits.get(cell);
+  if (seen) seen.count++;
+  else spState.visits.set(cell, { count: 1, firstTick: step });
+  spState.samples.push({ tick: step, x: w.sx, y: w.sy, cell: cell, by: by });
+  while (spState.samples.length && spState.samples[0].tick < step - SPAT_WINDOW) spState.samples.shift();
+
+  // revisitas dentro da janela (a MUDANÇA de célula conta; ficar parada é travamento)
+  var seenCells = {};
+  var rows = {};
+  var revisits = 0;
+  var prev = '';
+  for (var i = 0; i < spState.samples.length; i++) {
+    var s = spState.samples[i];
+    if (s.cell === prev) continue;
+    prev = s.cell;
+    if (seenCells[s.cell]) revisits++;
+    else seenCells[s.cell] = 1;
+    rows[s.by] = 1;
+  }
+  var distinct = Object.keys(seenCells).length;
+  var rowCount = Object.keys(rows).length;
+  var first = spState.samples[0];
+  var netDx = first ? Math.abs(w.sx - first.x) : 0;
+  var hammered = null;
+  spState.visits.forEach(function (v) {
+    if (v.count < 2) return;
+    if (!hammered || v.count > hammered.count) hammered = v;
+  });
+  var cycleTicks = hammered ? step - hammered.firstTick : 0;
+  // em combate o ciclo é do JOGO, não do agente: uma luta de chefe também revisita células
+  var inCombat = false;
+  if (w.enemies && w.enemies.length) {
+    for (var e = 0; e < w.enemies.length; e++) {
+      if (w.enemies[e].hp >= 450) {
+        inCombat = true;
+        break;
+      }
+    }
+  }
+  var loop =
+    !inCombat &&
+    revisits >= SPAT_MIN_REVISITS &&
+    netDx < SPAT_MAX_NET_DX &&
+    distinct <= SPAT_MAX_CELLS &&
+    cycleTicks >= SPAT_MIN_CYCLE &&
+    rowCount >= 2;
+
+  // ── ciclo da recuperação ────────────────────────────────────────────────────────
+  if (spState.recovery) {
+    var r = spState.recovery;
+    var leftRoom = w.room !== r.room;
+    var expired = step > r.until;
+    var edge = w.sx <= 24 || (w.rwPx > 0 && w.sx >= w.rwPx - 24);
+    if (leftRoom || expired || edge || phase === 'ESCAPE') {
+      spState.recovery = null;
+    } else {
+      var opening = spFloorOpening(w);
+      var standRow = spSupportRow(w, Math.floor(w.sx / 16), Math.max(0, Math.floor(w.sy / 16) - 1));
+      if (r.phase === 'DESCEND' && opening && standRow >= opening.by) r.phase = 'SWEEP';
+      if (r.phase === 'SWEEP' && opening) r.sweep = opening.dir;
+      r.dir = r.phase === 'SWEEP' ? r.sweep : r.dir;
+    }
+  }
+  if (!spState.recovery && loop && phase === 'EXPLORE' && !w.tm) {
+    var region = spRegion(w.sx, w.sy, w.rwPx, w.rhPx);
+    spState.penalties.set(w.room + ':' + region, step + SPAT_REGION_COOLDOWN);
+    var fallback = region.charAt(0) === 'L' ? 'RIGHT' : region.charAt(0) === 'R' ? 'LEFT' : dir;
+    var chosen = spDescendDir(w, fallback);
+    spState.recovery = {
+      room: w.room,
+      dir: chosen,
+      sweep: chosen,
+      phase: 'DESCEND',
+      until: step + SPAT_RECOVERY_TICKS,
+      region: region,
+    };
+  }
+  return spState.recovery;
+}
+
+/** o plano de recuperação do tick (ou null): andar, sem pulo e sem tiro */
+function spPlan(w) {
+  var r = spState.recovery;
+  if (!r) return null;
+  if (!w || w.tm || w.gs !== 8) return null;
+  return { dir: r.dir, phase: r.phase, region: r.region };
+}
+/* ==== fim da guarda espacial (cópia leve) ==== */
 function decide(rgba,w,diff){
   step++;
   if(!w){
@@ -225,6 +469,7 @@ function decide(rgba,w,diff){
     }
     const ks=[dir,'B'];if(pulseJump(step%9===0,3))ks.push('A');if(pulseShoot(step%6===0))ks.push('X');return{keys:ks,scene:'Exploração visual',ms:125}
   }
+  if(w)spFeed(w); /* sp-feed */
   if((w.gs<=4&&w.room===0)||w.gs===12){
     resetU();if(w.gs===12)return{keys:['START'],scene:'Menu · Despausando',ms:130};
     mPulse=!mPulse;const pk=k=>mPulse?k:'NONE';
@@ -330,6 +575,7 @@ function decide(rgba,w,diff){
     if(uTicks<=8){const sw=uTicks<=4?uDir:opp;dir=sw;const ks=[sw,w.cRun];if(uTicks<=3&&(w.im&4))ks.push('DOWN');if(pulseShoot(true))ks.push(w.cShoot);return{keys:ks,scene:'Exploração · Busca em U (3/3)',ms:120}}
     if(!pending.some(p=>p.room===w.room))pending.push({room:w.room,ready:false});blockedSpots.push({x:uX,y:uY,dir:uDir});dir=opp;ax=w.sx;ay=w.sy;stall=0;jHold=0;resetU(10);return{keys:[opp,w.cRun],scene:'Exploração · Bloqueio confirmado',ms:160}
   }
+  const spNow=spPlan(w);if(spNow){dir=spNow.dir;ax=w.sx;ay=w.sy;stall=0;return{keys:[spNow.dir,w.cRun],scene:spNow.phase==='SWEEP'?'Recuperação · Varrendo o piso':'Recuperação · Descendo ao piso',ms:120}} /* sp-plan */
   if(w.hud!==0&&(stall<14||stall>20||mProbes>=2))return{keys:[dir,w.cCancel],scene:'Exploração · Feixe',ms:115};
   if(stall>=5&&blockedSpots.some(b=>b.dir===dir&&Math.abs(b.x-w.sx)<28&&Math.abs(b.y-w.sy)<40)){if(!w.tm&&activeDoorKey){const rd=getR(w.room).doors.get(activeDoorKey);if(rd)rd.locked=true}dir=dir==='RIGHT'?'LEFT':'RIGHT';ax=w.sx;ay=w.sy;stall=0;return{keys:[dir,w.cRun],scene:'Exploração · Rota memorizada',ms:160}}
   const cn=getR(w.room),nextUnexp=findUnexpRoom(w.room),targets=[],hasSpJ=(w.im&0x200)!==0,grounded=isG(w);
