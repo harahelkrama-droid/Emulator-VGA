@@ -3930,10 +3930,26 @@ export class LocalVisionAgent {
     return 0x8;
   }
 
+  /**
+   * No fallback sem plano de porta, só faz sentido atirar com um alvo de verdade por perto
+   * (inimigo vivo ou porta não bloqueada alinhada). Sem isso o feixe saía na parede escura
+   * do poço (medido ao vivo no fim da sessão na 0x8CB3).
+   */
+  private hasFallbackShotTarget(wram: MetroidWramSnapshot): boolean {
+    for (const e of wram.enemies) {
+      if (e.hp <= 0) continue;
+      if (Math.hypot(e.x - wram.samusX, e.y - wram.samusY) <= 110) return true;
+    }
+    for (const d of wram.doors) {
+      if (d.blockedByWall) continue;
+      if (Math.abs(d.y - wram.samusY) <= 40 && Math.abs(d.x - wram.samusX) <= 84) return true;
+    }
+    return false;
+  }
+
   // Verifica se Samus está pisando em chão sólido (bloco floor abaixo dos pés),
   // em vez de confiar apenas no proxy sameYStreak.
-  private isSamusGrounded(wram: MetroidWramSnapshot): boolean {
-    const bt = wram.blockTypes;
+  private isSamusGrounded(wram: MetroidWramSnapshot): boolean {    const bt = wram.blockTypes;
     const rw = wram.roomWidthBlocks;
     const rh = wram.roomHeightBlocks;
     if (!bt || rw <= 0 || rh <= 0) return false;
@@ -7168,7 +7184,7 @@ export class LocalVisionAgent {
     if (this.uSearch.phase === 'BACKSTEP') {
       this.moveDir = oppDir;
       const keys: AIKey[] = [oppDir, dashKey];
-      if (this.nextShoot(this.uSearch.ticksInPhase % 2 === 0)) keys.push(shootKey);
+      if (this.hasFallbackShotTarget(wram) && this.nextShoot(this.uSearch.ticksInPhase % 2 === 0)) keys.push(shootKey);
 
       if (this.uSearch.ticksInPhase >= 6) {
         this.uSearch.phase = 'ASCEND';
@@ -7195,7 +7211,7 @@ export class LocalVisionAgent {
       this.moveDir = this.uSearch.blockedDir;
       const keys: AIKey[] = [this.uSearch.blockedDir, dashKey];
       if (this.nextJump(true, 4)) keys.push(jumpKey);
-      if (this.nextShoot(true)) keys.push(shootKey);
+      if (this.hasFallbackShotTarget(wram) && this.nextShoot(true)) keys.push(shootKey);
 
       if (this.uSearch.ticksInPhase >= 10) {
         this.uSearch.phase = 'DESCEND';
@@ -7225,7 +7241,7 @@ export class LocalVisionAgent {
       this.moveDir = sweepDir;
       const keys: AIKey[] = [sweepDir, dashKey];
       if (checkLowMorph) keys.push('DOWN');
-      if (this.nextShoot(true)) keys.push(shootKey);
+      if (this.hasFallbackShotTarget(wram) && this.nextShoot(true)) keys.push(shootKey);
 
       return this.makeMetroidAction(
         'EXPLORE',
@@ -7983,6 +7999,10 @@ export class LocalVisionAgent {
     // Fallback sem portas mapeadas na sala (ex.: elevador central ou área vertical)
     const isVerticalShaft = wram.roomHeightPx > wram.roomWidthPx && wram.roomWidthPx <= 512;
     const hitSmallStep = isGrounded && Math.abs(this.samusVx) === 0 && (this.roomMovedOnce || this.roomTicks > 48) && !ceilingLow;
+    const upDoorAvailable = wram.doors.some((d) => d.side === 'UP' && !d.blockedByWall);
+    const hasCandidateDoor = wram.doors.some((d) => !d.blockedByWall);
+    const shotTarget = this.hasFallbackShotTarget(wram);
+
     const jumpInterval = isVerticalShaft ? 5 : 11;
     const shouldJump = !ceilingLow && (hitSmallStep || (isGrounded && this.stepIndex % jumpInterval === 0));
 
@@ -7994,10 +8014,16 @@ export class LocalVisionAgent {
       if (isGrounded ? this.nextJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
         keys.push(jumpKey);
       }
-    } else if (this.nextJump(shouldJump, isVerticalShaft ? 4 : 3)) {
+    } else if (upDoorAvailable && this.nextJump(shouldJump, isVerticalShaft ? 4 : 3)) {
+      // Sem porta superior, o pulo periódico só manda a IA bater no teto da rota errada;
+      // só escala quando há batente de cima ou degrau pequeno na frente.
+      keys.push(jumpKey);
+    } else if (hasCandidateDoor && hitSmallStep && this.nextJump(true, 3)) {
+      // sem nenhum batente, o pulo de degrau só desperdiça tempo no lugar; só há relevo
+      // a vencer quando uma porta candidata existe na sala.
       keys.push(jumpKey);
     }
-    if (this.nextShoot(isTimedEscape || this.stepIndex % 4 === 0)) {
+    if (shotTarget && this.nextShoot(isTimedEscape || this.stepIndex % 4 === 0)) {
       keys.push(shootKey);
     }
     const dirLabel = this.moveDir === 'RIGHT' ? 'direita' : 'esquerda';
