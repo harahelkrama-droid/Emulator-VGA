@@ -602,6 +602,7 @@ const summary = {
   phase,
   finalPeek,
   selfCorrections: agent.exportSelfCorrections(),
+  itemSensor: agent.itemTelemetry(),
   // só existe quando FORCE_COUNTDOWN_AFTER foi usado — é a prova de que o agente viu o contador do
   // hardware real, não um World de teste
   forcedCountdown: FORCE_CD_AFTER > 0 ? { afterTick: FORCE_CD_AFTER, seconds: FORCE_CD_SECONDS } : null,

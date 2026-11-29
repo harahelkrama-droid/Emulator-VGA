@@ -24,4 +24,5 @@ image-search/
 # `git add -f`; o resto fica local. Os scripts exigem os pacotes do core, que NÃO são
 # dependência do app: `npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2`.
 playtest/out*/
+playtest/run-*/
 playtest/*.log

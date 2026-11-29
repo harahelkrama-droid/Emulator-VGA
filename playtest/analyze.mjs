@@ -136,6 +136,53 @@ L(`- nº de habilidades declaradas pelo WRAM: ${[...new Set(rows.map((r) => r.ab
 L(`- energia: ${Math.min(...rows.filter((r) => r.hp != null).map((r) => r.hp))}–${Math.max(...rows.filter((r) => r.hp != null).map((r) => r.hp))} / ${Math.max(...rows.filter((r) => r.hpMax != null).map((r) => r.hpMax))}`);
 L(`- inimigos na tela: ${[...new Set(rows.map((r) => r.en))].join(',') || '—'} · PLMs: ${[...new Set(rows.map((r) => r.plm))].join(',')} · portas: ${[...new Set(rows.map((r) => r.doors))].join(',')}`);
 L('');
+L('## Sensor de itens e execução (referência humana)');
+L('');
+{
+  let prevHpMax = null;
+  let prevMis = null;
+  let prevSup = null;
+  let prevPb = null;
+  let prevAbil = null;
+  let tankGrows = 0;
+  let missileGrows = 0;
+  let missileShots = 0;
+  let superGrows = 0;
+  let pbGrows = 0;
+  let maskGrows = 0;
+  for (const r of inGame) {
+    if (prevHpMax != null && r.hpMax != null && r.hpMax > prevHpMax) tankGrows++;
+    if (prevMis != null && r.mis != null) {
+      if (r.mis > prevMis) missileGrows++;
+      if (r.mis < prevMis) missileShots++;
+    }
+    if (prevSup != null && r.sup != null && r.sup > prevSup) superGrows++;
+    if (prevPb != null && r.pb != null && r.pb > prevPb) pbGrows++;
+    if (prevAbil != null && r.abil != null && r.abil > prevAbil) maskGrows++;
+    if (r.hpMax != null) prevHpMax = r.hpMax;
+    if (r.mis != null) prevMis = r.mis;
+    if (r.sup != null) prevSup = r.sup;
+    if (r.pb != null) prevPb = r.pb;
+    if (r.abil != null) prevAbil = r.abil;
+  }
+  const morphTicks = rows.filter((r) => {
+    const ks = String(r.keys || '').split('+');
+    return ks.includes('DOWN') && ks.includes('B');
+  }).length;
+  const mapReads = rows.filter((r) => String(r.reason || '').includes('Mapa')).length;
+  const kindHist = new Map();
+  for (const r of rows) kindHist.set(r.targetKind, (kindHist.get(r.targetKind) || 0) + 1);
+  L(`- tanques de energia (hpMax crescente): ${tankGrows} transição(ões)`);
+  L(`- mísseis: crescimentos de estoque ${missileGrows} · decréscimos (tiros) ${missileShots} · teto observado ${Math.max(...rows.map((r) => r.mis ?? 0))}`);
+  L(`- supers: ${superGrows} transição(ões) · max ${Math.max(...rows.map((r) => r.sup ?? 0))} · power bombs: ${pbGrows} transição(ões) · max ${Math.max(...rows.map((r) => r.pb ?? 0))}`);
+  L(`- habilidades (mask/abil) em crescimento: ${maskGrows} transição(ões)`);
+  L(`- Morfosfera em uso (DOWN+B): ${morphTicks} ticks (${pct(morphTicks, rows.length)})`);
+  L(`- troca de slot (SELECT): ${keysHit.SELECT} ticks (${pct(keysHit.SELECT, rows.length)}) · item de HUD !=0: ${rows.filter((r) => r.hud != null && r.hud !== 0).length} ticks`);
+  L(`- consultas de mapa (motivo "Mapa"): ${mapReads} ticks`);
+  L(`- alvo por targetKind: ${[...kindHist.entries()].map(([k, n]) => `${k ?? '—'}=${n}`).join(' · ')}`);
+  L(`- itens visíveis na sala (items>0): ${rows.filter((r) => (r.items ?? 0) > 0).length} ticks`);
+}
+L('');
 L('## Eventos');
 L('');
 const kinds = new Map();

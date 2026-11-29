@@ -78,6 +78,13 @@ import {
   type LoadoutView,
 } from './bossCodex';
 import { detectDangerColor } from './visionDanger';
+import {
+  ItemKnowledge,
+  detectPickups,
+  hasMorphBall,
+  type ItemPickupEvent,
+  type ItemStateLike,
+} from './itemSensor';
 import { getMissionSystem, type SectorId, type MissionSystem } from './missionSystem';
 
 /**
@@ -531,6 +538,10 @@ export class LocalVisionAgent {
   private missileProbeCount = 0;
   private recentBlockedSpots: Array<{ x: number; y: number; dir: 'LEFT' | 'RIGHT' }> = [];
   private itemChaseTicks = 0;
+  /** Sensor de itens (reprodução da jogada humana): tanques, supers, PB, energia e Morfosfera. */
+  private readonly itemKnowledge = new ItemKnowledge();
+  private lastItemState: ItemStateLike | null = null;
+  private itemPickupLog: ItemPickupEvent[] = [];
   private unbreakableGates = new Set<string>();
   // Células do mapa de blocos onde a IA morreu ou ficou presa (aprendizado de falhas)
   private dangerCells = new Set<string>();
@@ -1157,6 +1168,56 @@ export class LocalVisionAgent {
     if (!exists) {
       this.pendingTargets.push({ ...target, unlockedToRetry: false });
     }
+  }
+
+  /**
+   * Sensor de itens (jogada humana): compara o WRAM do tick com o anterior e registra
+   * coletas por delta de teto/máscara; também anota itens visíveis na sala (`roomItems`)
+   * para a memória de longo prazo — a IA não esquece onde viu um tanque ao sair da sala.
+   */
+  private observeItemDeltas(wram: MetroidWramSnapshot): void {
+    const prev = this.lastItemState;
+    const cur: ItemStateLike = {
+      missiles: wram.missiles,
+      maxMissiles: wram.maxMissiles,
+      supers: wram.supers,
+      maxSupers: wram.maxSupers,
+      powerBombs: wram.powerBombs,
+      maxPowerBombs: wram.maxPowerBombs,
+      health: wram.health,
+      maxHealth: wram.maxHealth,
+      reserveEnergy: wram.reserveEnergy,
+      reserveMax: wram.reserveMax,
+      itemsMask: wram.itemsMask,
+      roomId: wram.roomId,
+      samusX: wram.samusX,
+      samusY: wram.samusY,
+    };
+    this.lastItemState = cur;
+    if (!prev) return;
+    for (const e of detectPickups(prev, cur, this.stepIndex)) {
+      this.itemPickupLog.push(e);
+      this.itemKnowledge.recordPickup(e);
+    }
+    for (const it of wram.roomItems) {
+      this.itemKnowledge.noteDetected(
+        'visibleItem',
+        'item visível na sala',
+        wram.roomId,
+        it.x,
+        it.y,
+        this.stepIndex,
+      );
+    }
+  }
+
+  /** Leitura do sensor de itens para telemetria/playtest. */
+  itemTelemetry(): { pickups: ItemPickupEvent[]; pending: number; collected: number } {
+    return {
+      pickups: [...this.itemPickupLog],
+      pending: this.itemKnowledge.pending().length,
+      collected: this.itemKnowledge.collectedCount(),
+    };
   }
 
   private findBfsStepTowardPending(currentRoomId: number): 'LEFT' | 'RIGHT' | null {
@@ -5868,6 +5929,10 @@ export class LocalVisionAgent {
     // "depois volta quando tiver a habilidade": item novo reabre as portas guardadas no backlog
     if (unlockedLabel) this.reopenNavBacklog(wram);
 
+    // Sensor de itens: registra tanques/supers/PB/energia/Morfosfera e anota o que está
+    // visível na sala; a coleta atualiza a memória e o plano volta ao objetivo principal.
+    this.observeItemDeltas(wram);
+
     // Identifica alvos REAIS no ambiente (ignorando elementos estáticos/visuais do cenário)
     const activeEnemies = wram.enemies.filter((e) => !this.enemyTracks.get(e.slot)?.ignoredAsStatic);
 
@@ -7323,6 +7388,27 @@ export class LocalVisionAgent {
       }
     }
 
+    // Jogada humana no chefe: com HP crítico (<25%) até o plano do codex cede ao recuo —
+    // no vídeo de referência o jogador sai do alcance da garra e só volta a atirar depois.
+    if (codexPlan && coreXStage === null && !isMetroidLarva) {
+      const bossCritical = wram.maxHealth > 0 && wram.health > 0 && wram.health < wram.maxHealth * 0.25;
+      if (bossCritical) {
+        const retreatDir: AIKey = target.x >= wram.samusX ? 'LEFT' : 'RIGHT';
+        const retreatKeys: AIKey[] = [retreatDir];
+        if (this.nextJump(target.dist < 90, 2)) retreatKeys.push(jumpKey);
+        return this.makeMetroidAction(
+          'COMBAT',
+          retreatKeys,
+          125,
+          'run',
+          motionPct,
+          'Combate · Chefe · Recuo crítico',
+          `HP ${wram.health}/${wram.maxHealth} abaixo de 25% no chefe · recuando da garra antes de voltar a atirar`,
+          wram,
+        );
+      }
+    }
+
     const isBossEnemy = target.hp >= 450;
     const lowHealth = wram.maxHealth > 0 && wram.health < wram.maxHealth * 0.30;
 
@@ -7469,8 +7555,10 @@ export class LocalVisionAgent {
     ) {
       keys.push(shootKey);
     }
-    if (activeItem!.y > wram.samusY + 22 && (wram.itemsMask & 0x0004)) {
+    if (activeItem!.y > wram.samusY + 22 && hasMorphBall(wram.itemsMask)) {
+      // Jogada humana: Morfosfera adquirida passa a ser usada — desce e rola (B) pelo duto.
       keys.push('DOWN');
+      if (this.stepIndex % 2 === 0) keys.push(wram.controls.run);
     }
     return this.makeMetroidAction(
       'COLLECT',
