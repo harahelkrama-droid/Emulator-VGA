@@ -1,0 +1,26 @@
+# Substituto enxuto para `.github/workflows/checks.yml`.
+#
+# O arquivo `.github/workflows/checks.yml` histórico foi mantido intacto no push
+# porque o token de envio usado não tem escopo `workflow` (o GitHub recusa qualquer
+# alteração em `.github/workflows/` sem esse escopo). Com um token/PAT que tenha
+# `workflow` scope, substitua o conteúdo de `.github/workflows/checks.yml` por este:
+
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit -p tsconfig.json
+      - run: npm run build
