@@ -169,6 +169,43 @@ export interface AIStatusSnapshot {
    */
   escapeHoldTicks?: number;
   energyResetDetected?: boolean;
+  /**
+   * Rastro estruturado das trocas de navegação (RNF03).
+   *
+   * Cada entrada é uma decisão que MUDOU o comportamento: entrada de sala, abertura de
+   * recuperação de ciclo, descida ao piso, inversão por degrau, virada de fase. É o que
+   * permite responder "por que a IA fez isso?" sem caçar no log bruto.
+   */
+  navTrace?: Array<{
+    tick: number;
+    room: string;
+    phase: 'MENU' | 'CUTSCENE' | 'EXPLORE' | 'ESCAPE';
+    event: string;
+    detail: string;
+  }>;
+  /** a guarda espacial está em recuperação de ciclo? (o loop que o sentinela não via) */
+  spatialRecovery?: {
+    phase: 'DESCEND' | 'SWEEP';
+    dir: 'LEFT' | 'RIGHT';
+    region: string;
+    reason: string;
+  };
+  /** veredicto cru da guarda espacial (diagnóstico) */
+  spatial?: {
+    severity: number;
+    revisits: number;
+    rows: number;
+    netDx: number;
+    region: string;
+    cycleTicks: number;
+  };
+  /**
+   * As penalidades regionais VIGENTES agora (RF02).
+   *
+   * Cada entrada é "isto aqui já foi tentado e não produziu avanço, até o tick X". É a
+   * resposta direta a "por que ela não foi por ali?" — sem precisar caçar no log bruto.
+   */
+  spatialPenalties?: Array<{ key: string; untilTick: number }>;
   // Sistema de loadout: habilidades, armadura e ferramentas do agente
   agentLoadout?: {
     totalAbilities: number;

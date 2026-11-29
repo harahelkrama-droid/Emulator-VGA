@@ -53,6 +53,18 @@ import {
 import { ActionGuardian, cellKey, targetKey } from './actionGuardian';
 import type { EscapePlan } from './actionGuardian';
 import {
+  SpatialGuard,
+  classifyPhase,
+  findFloorOpening,
+  isSolidFloorTile,
+  probeFloor,
+  regionId,
+  regionOf,
+  type FloorOpening,
+  type PlayPhase,
+  type SpatialVerdict,
+} from './spatialGuard';
+import {
   SelfCorrectionLedger,
   type CorrectionEffect,
   type FaultKind,
@@ -67,6 +79,28 @@ import {
 } from './bossCodex';
 import { detectDangerColor } from './visionDanger';
 import { getMissionSystem, type SectorId, type MissionSystem } from './missionSystem';
+
+/**
+ * Orçamento da recuperação espacial.
+ *
+ * `SPATIAL_RECOVERY_TICKS` é o teto de ticks da recuperação (≈7 s a 115 ms/tick): descer até
+ * o piso e varrer o piso precisam disso, e não podem virar um novo loop. O critério de
+ * aceitação do projeto é "descida + queda no poço em no máximo 15 s" — a detecção do ciclo
+ * leva ~4 s, então 7 s de recuperação cabem dentro da margem.
+ *
+ * `SPATIAL_REGION_COOLDOWN` é o tempo que a região que deu ciclo fica penalizada: ela não é
+ * proibida para sempre (o mundo pode mudar), mas também não é retentada no próximo segundo.
+ */
+const SPATIAL_RECOVERY_TICKS = 60;
+const SPATIAL_REGION_COOLDOWN = 900;
+/**
+ * Varredura de piso logo após entrar numa sala (RF03, "Regra de Entrada em Nova Sala").
+ *
+ * Ao atravessar uma porta ou um túnel, a prioridade é **andar no nível de entrada** antes de
+ * qualquer salto vertical exploratório: foi assim que a humana virou a esquina e achou o poço
+ * do LEVEL-0, e foi assim que a IA do vídeo perdeu o fio logo depois do túnel de trânsito.
+ */
+const FLOOR_SWEEP_TICKS = 14;
 
 interface GridMetrics {
   avgLum: number;
@@ -454,6 +488,35 @@ export class LocalVisionAgent {
   // como progresso. O playtest de 25 min (playtest/RELATORIO-IA-25min.md) mostrou que a falta
   // dessa peça custou 22 minutos de sessão numa sala atravessável em 3 s.
   private readonly guardian = new ActionGuardian();
+  // ─── guarda espacial (src/lib/spatialGuard.ts) ─────────────────────────────────────
+  // O sentinela mede TRAVAMENTO (quem para). Ele é cego para quem se move em CÍRCULO — e foi
+  // exatamente isso que o vídeo do X-Fusion 1.3 mostrou entre 02:40 e 03:23: 40 s de pulos e
+  // tiros no canto superior esquerdo da sala pós-túnel, com a Samus se movendo o tempo todo.
+  // Aqui mora o detector de ciclo espacial + as regras que ele aciona: descer, varrer o piso,
+  // parar de pular em cima do poço e poupar tiro.
+  private readonly spatial = new SpatialGuard();
+  /** veredicto do último tick da guarda espacial */
+  private spatialVerdict: SpatialVerdict | null = null;
+  /** recuperação de ciclo em andamento (descer + varrer o piso) */
+  private spatialRecovery: {
+    roomId: number;
+    /** direção de descida (fase DESCEND): o lado do terreno que é mais baixo */
+    dir: 'LEFT' | 'RIGHT';
+    /** direção da varredura do piso (fase SWEEP): a direção da abertura no piso */
+    sweepDir: 'LEFT' | 'RIGHT';
+    region: string;
+    phase: 'DESCEND' | 'SWEEP';
+    untilTick: number;
+    reason: string;
+  } | null = null;
+  /** última sala vista pela guarda espacial (o rastro usa isto) */
+  private lastSpatialRoomId = 0;
+  /** fase do jogo observada (MENU / CUTSCENE / EXPLORE / ESCAPE) */
+  private playPhase: PlayPhase = 'EXPLORE';
+  /** rastro estruturado das trocas de navegação (RNF03: observabilidade) */
+  private navTrace: Array<{ tick: number; room: string; phase: PlayPhase; event: string; detail: string }> = [];
+  /** ticks restantes da varredura de piso logo após entrar numa sala (RF03) */
+  private floorSweepTicks = 0;
   /** teclas do último AIAction — o sentinela precisa saber para onde ela estava EMPURRANDO */
   private lastActionKeys: AIKey[] = [];
   /** ms do último AIAction (vão de pulo curto redefine a cadência do próximo tick) */
@@ -3329,6 +3392,27 @@ export class LocalVisionAgent {
       countdownSeconds: wram?.countdownSeconds,
       escapeHoldTicks: this.escapeHoldTicks,
       energyResetDetected: this.lastEnergyResetTick === this.stepIndex,
+      navTrace: this.navTrace.length > 0 ? [...this.navTrace] : undefined,
+      spatialRecovery: this.spatialRecovery
+        ? {
+            phase: this.spatialRecovery.phase,
+            dir: this.spatialRecovery.dir,
+            region: this.spatialRecovery.region,
+            reason: this.spatialRecovery.reason,
+          }
+        : undefined,
+      spatial: this.spatialVerdict
+        ? {
+            severity: this.spatialVerdict.severity,
+            revisits: this.spatialVerdict.revisits,
+            rows: this.spatialVerdict.rows,
+            netDx: this.spatialVerdict.netDx,
+            region: this.spatialVerdict.region ? regionId(this.spatialVerdict.region) : 'nenhuma',
+            cycleTicks: this.spatialVerdict.cycleTicks,
+          }
+        : undefined,
+      /** as penalidades regionais VIGENTES (RF02): "aqui já foi tentado e não deu" */
+      spatialPenalties: this.spatial.regions.entries(this.stepIndex),
       // Estado da luta contra chefe conforme o Codex de Chefes
       bossFight:
         this.bossDirective && wram
@@ -3841,6 +3925,14 @@ export class LocalVisionAgent {
     const roomChangedNow = wram.roomId !== this.guardianRoomId;
     this.roomChangedThisTick = roomChangedNow;
     this.guardianRoomId = wram.roomId;
+    if (roomChangedNow) {
+      // Regra de Entrada em Nova Sala: andar no nível de entrada antes de subir.
+      this.floorSweepTicks = FLOOR_SWEEP_TICKS;
+      this.lastSpatialRoomId = wram.roomId;
+      this.noteNavTrace('sala-nova', `entrou em 0x${wram.roomId.toString(16).toUpperCase()} · varrendo o piso de entrada`);
+    } else if (this.floorSweepTicks > 0) {
+      this.floorSweepTicks--;
+    }
     const gv = this.guardian.sentinel.feed({
       tick: this.stepIndex,
       roomId: wram.roomId,
@@ -3858,6 +3950,54 @@ export class LocalVisionAgent {
     });
     this.anchorX = wram.samusX;
     this.anchorY = wram.samusY;
+
+    // ─── guarda espacial (RF01): o ciclo que o sentinela não vê ────────────────────────
+    // O sentinela acima só enxerga quem PARA. O vídeo do X-Fusion 1.3 mostrou 40 s de loop
+    // em que a Samus estava se movendo o tempo todo (subia, batia na parede, caía na
+    // escadaria, subia de novo). Aqui o histórico de posições é o que fala: a mesma célula
+    // revisitada dentro de uma janela deslizante, sem ganho líquido de deslocamento.
+    const spatialPhase = classifyPhase({
+      countdownActive: wram.countdownActive,
+      gameState: wram.gameState,
+      menuScreen: wram.menuScreen,
+      cutsceneHold: this.cutsceneHoldTicks > 0,
+    });
+    // RF02: a memória de "esta porta está trancada" vale SÓ para a fase em que ela foi
+    // aprendida. Na fuga com cronômetro a porta superior direita da sala pós-túnel — trancada
+    // durante a exploração azul — é a única saída do nível; continuar tratando ela como
+    // trancada fecha a rota. Aqui a virada de fase global (EXPLORE → ESCAPE, ou a volta) apaga
+    // esse memória: a porta volta a ser tentável.
+    if (spatialPhase !== this.playPhase) {
+      this.forgetLockedDoors(spatialPhase);
+      this.noteNavTrace(
+        'fase-virou',
+        `${this.playPhase} → ${spatialPhase} · portas trancadas esquecidas`,
+      );
+    }
+    this.playPhase = spatialPhase;
+    const pressingDir: 'LEFT' | 'RIGHT' | null = this.lastActionKeys.includes('LEFT')
+      ? 'LEFT'
+      : this.lastActionKeys.includes('RIGHT')
+        ? 'RIGHT'
+        : null;
+    const spatialVerdict = this.spatial.feed({
+      tick: this.stepIndex,
+      roomId: wram.roomId,
+      x: wram.samusX,
+      y: wram.samusY,
+      roomWidthPx: wram.roomWidthPx,
+      roomHeightPx: wram.roomHeightPx,
+      roomChanged: roomChangedNow,
+      progressEvent: Boolean(unlockedLabel),
+      grounded: this.isSamusGrounded(wram),
+      pressing: pressingDir,
+      dx: this.samusVx,
+      inCombat: this.bossEngagedThisTick || this.currentMode === 'COMBAT',
+      phase: spatialPhase,
+    });
+    this.spatialVerdict = spatialVerdict;
+    this.updateSpatialRecovery(spatialVerdict, wram, roomChangedNow);
+
     this.progressStallTicks = this.uSearch.active ? this.progressStallTicks : gv.stallTicks;
     // FUGA CUMPRIDA = ESTADO ESCOLHIDO, não travamento. Ela está do lado de fora da sala que explode,
     // encostada na parede mais distante, de propósito. Sem perdoar o relógio aqui o sentinela
@@ -3901,6 +4041,285 @@ export class LocalVisionAgent {
   private forgiveStall(): void {
     this.guardian.sentinel.forgive();
     this.progressStallTicks = 0;
+  }
+
+  /* ══════════════════════════════ guarda espacial (RF01–RF06) ══════════════════════ */
+
+  /** rastro estruturado das trocas de navegação (RNF03: observabilidade) */
+  private noteNavTrace(event: string, detail: string): void {
+    this.navTrace.push({
+      tick: this.stepIndex,
+      room: `0x${(this.spatialVerdict ? this.lastSpatialRoomId : 0).toString(16).toUpperCase()}`,
+      phase: this.playPhase,
+      event,
+      detail,
+    });
+    if (this.navTrace.length > 12) this.navTrace.shift();
+  }
+
+  /**
+   * Abre/fecha a recuperação de ciclo espacial (RF01 + RF03).
+   *
+   * O que ela faz, em duas fases:
+   *  - **DESCEND**: ela está na banda de cima, no bolso do ciclo → anda para longe do
+   *    bolso e NÃO PULA, para que ela caia de volta até o piso;
+   *  - **SWEEP**: ela já está no piso → continua andando na mesma direção, ainda sem pular,
+   *    porque o pulo é o que a fazia passar por cima do poço vertical em vez de cair nele.
+   *
+   * O bolso que deu ciclo recebe penalidade com cooldown: a região penalizada não é
+   * retentada pelo planejador durante a recuperação.
+   */
+  private updateSpatialRecovery(
+    verdict: SpatialVerdict,
+    wram: MetroidWramSnapshot,
+    roomChanged: boolean,
+  ): void {
+    this.lastSpatialRoomId = wram.roomId;
+    let recovery = this.spatialRecovery;
+    // Sala com lago: a recuperação NÃO pode mexer no veto de lava. Andar para "descender" numa
+    // sala onde o chão adiante é lava é exatamente o que mata a Samus (foi o que a simulação
+    // de navegação pegou: ela entrou no lago e morreu). Com Gravity Suit o lago deixou de ser
+    // obstáculo e a recuperação pode voltar a valer.
+    const lavaBlocksRecovery = this.lavaTopRow >= 0 && !this.lavaSafe;
+    if (recovery && lavaBlocksRecovery) {
+      this.noteNavTrace('recovery-fim', 'sala com lago: o veto de lava manda');
+      recovery = null;
+      this.spatialRecovery = null;
+    }
+    if (recovery) {
+      const leftRoom = roomChanged || recovery.roomId !== wram.roomId;
+      const expired = this.stepIndex > recovery.untilTick;
+      const reachedEdge =
+        wram.samusX <= 24 || (wram.roomWidthPx > 0 && wram.samusX >= wram.roomWidthPx - 24);
+      if (leftRoom || expired || reachedEdge) {
+        this.noteNavTrace(
+          'recovery-fim',
+          `${recovery.phase} · ${recovery.reason} · ${leftRoom ? 'sala nova' : expired ? 'tempo esgotado' : 'extremidade da sala'}`,
+        );
+        recovery = null;
+        this.spatialRecovery = null;
+      } else {
+        // A fase vira "piso" quando ela pisa na linha do chão que tem a abertura — ou seja,
+        // quando desceu de vez. A metade da altura da sala não serve: numa sala alta, a
+        // escadaria já está na metade de baixo e a varredura subiria de novo.
+        const opening = this.floorOpening(wram);
+        const bx = Math.floor(wram.samusX / 16);
+        const standingOn = this.supportRowAt(wram, bx, Math.max(0, Math.floor(wram.samusY / 16) - 1));
+        const onFloorLevel = opening ? standingOn >= opening.by : verdict.region?.v === 'BOTTOM';
+        if (recovery.phase === 'DESCEND' && onFloorLevel) {
+          recovery.phase = 'SWEEP';
+          recovery.sweepDir = opening ? opening.dir : recovery.dir;
+          this.noteNavTrace(
+            'recovery-piso',
+            `desceu para o piso (linha ${standingOn}) · varrendo para ${recovery.sweepDir}`,
+          );
+        }
+      }
+    }
+
+    if (
+      !this.spatialRecovery &&
+      verdict.loopDetected &&
+      verdict.region &&
+      !wram.countdownActive &&
+      !this.bossEngagedThisTick &&
+      !lavaBlocksRecovery
+    ) {
+      const region = regionId(verdict.region);
+      this.spatial.regions.penalize(`${wram.roomId}:${region}`, this.stepIndex + SPATIAL_REGION_COOLDOWN);
+      const fallbackDir: 'LEFT' | 'RIGHT' =
+        verdict.region.h === 'L' ? 'RIGHT' : verdict.region.h === 'R' ? 'LEFT' : this.moveDir;
+      const dir = this.descendDirection(wram, fallbackDir);
+      this.spatialRecovery = {
+        roomId: wram.roomId,
+        dir,
+        sweepDir: dir,
+        region,
+        phase: 'DESCEND',
+        untilTick: this.stepIndex + SPATIAL_RECOVERY_TICKS,
+        reason: `ciclo espacial confirmado na região ${region} (${verdict.revisits} revisitas, ${verdict.rows} linhas, ${verdict.cycleTicks} ticks)`,
+      };
+      this.noteNavTrace('recovery-inicio', `ciclo em ${region} · descendo para ${dir}`);
+    }
+  }
+
+  /**
+   * A linha do bloco em que a Samus pisaria numa coluna (o "apoio" dessa coluna).
+   *
+   * A varredura começa perto da altura dela e desce até o primeiro bloco firme: é o apoio
+   * real da coluna, e não o teto da sala (que é sólido em toda sala e não é apoio de nada).
+   * É o que permite saber, sem coordenada fixa, para que lado o terreno DESCE: numa coluna
+   * o apoio é mais alto (linha menor) quando há escadaria ou plataforma; mais baixo (linha
+   * maior) quando é o piso.
+   */
+  private supportRowAt(wram: MetroidWramSnapshot, bx: number, fromBy: number): number {
+    const bw = wram.roomWidthBlocks;
+    const bh = wram.roomHeightBlocks;
+    if (!wram.blockTypes || bw <= 0 || bh <= 0) return -1;
+    if (bx < 0 || bx >= bw) return -1;
+    const start = Math.max(0, Math.min(bh - 1, fromBy));
+    for (let by = start; by < bh; by++) {
+      if (isSolidFloorTile(this.resolveBlockType(wram, bx, by), by, bh)) return by;
+    }
+    return -1;
+  }
+
+  /**
+   * Para que lado o terreno desce a partir de onde a Samus está.
+   *
+   * Preferência: o lado da abertura do piso (é para lá que ela quer ir). Mas se esse lado é
+   * um paredão (o apoio é MAIS ALTO), o lado que desce é o outro — foi exatamente o que
+   * travou a primeira versão da recuperação: ela empurrava contra a lateral da plataforma
+   * superior em vez de descer a escadaria.
+   */
+  private descendDirection(wram: MetroidWramSnapshot, fallback: 'LEFT' | 'RIGHT'): 'LEFT' | 'RIGHT' {
+    const bw = wram.roomWidthBlocks;
+    if (bw <= 0) return fallback;
+    const bx = Math.floor(wram.samusX / 16);
+    const fromBy = Math.max(0, Math.floor(wram.samusY / 16) - 1);
+    const here = this.supportRowAt(wram, bx, fromBy);
+    const opening = this.floorOpening(wram);
+    const preferred: 'LEFT' | 'RIGHT' = opening ? opening.dir : fallback;
+    const prefCol = bx + (preferred === 'RIGHT' ? 1 : -1);
+    const otherCol = bx - (preferred === 'RIGHT' ? 1 : -1);
+    const prefRow = this.supportRowAt(wram, prefCol, fromBy);
+    const otherRow = this.supportRowAt(wram, otherCol, fromBy);
+    if (prefRow >= 0 && here >= 0 && prefRow > here) return preferred;
+    if (otherRow >= 0 && here >= 0 && otherRow > here) {
+      return preferred === 'RIGHT' ? 'LEFT' : 'RIGHT';
+    }
+    return preferred;
+  }
+
+  /**
+   * RF02: na virada de fase global, as portas "trancadas" são esquecidas.
+   *
+   * A memória de porta fechada é uma inferência sobre o MUNDO, e o mundo muda de fase: na
+   * fuga com cronômetro, a comporta que não abria na exploração azul pode estar liberada (e
+   * costuma estar — é a rota de saída). Sem isto, a única saída do nível fica barrada por
+   * um dado que ficou velho.
+   *
+   * Só a memória é apagada: o próximo `blockedByWall` lido do WRAM volta a marcar a porta
+   * como fechada se ela realmente estiver fechada. Por isso a penalidade é "esquecer", e
+   * não "abrir": a porta é apenas tentável de novo.
+   */
+  private forgetLockedDoors(nextPhase: PlayPhase): void {
+    let cleared = 0;
+    for (const node of this.roomGraph.values()) {
+      for (const rec of node.doors.values()) {
+        if (!rec.locked) continue;
+        rec.locked = false;
+        rec.missileProbes = 0;
+        cleared++;
+      }
+    }
+    if (cleared > 0) {
+      this.noteNavTrace(
+        'portas-esquecidas',
+        `${cleared} porta(s) trancada(s) esquecida(s) · fase ${nextPhase}`,
+      );
+    }
+  }
+
+  /** onde está a abertura no piso da sala atual (o poço vertical do vídeo) */
+  private floorOpening(wram: MetroidWramSnapshot): FloorOpening | null {
+    const bw = wram.roomWidthBlocks;
+    const bh = wram.roomHeightBlocks;
+    if (!wram.blockTypes || bw <= 0 || bh <= 0) return null;
+    return findFloorOpening(
+      {
+        width: bw,
+        height: bh,
+        isSolid: (cx, cy) => {
+          if (cx < 0 || cx >= bw) return false;
+          if (cy < 0) return false;
+          if (cy >= bh) return true;
+          return isSolidFloorTile(this.resolveBlockType(wram, cx, cy), cy, bh);
+        },
+      },
+      wram.samusX,
+    );
+  }
+
+  /**
+   * O plano de recuperação do tick (ou null). É o que corta o comportamento de girar-e-atirar
+   * contra a parede: sem salto e sem tiro, a única coisa que resta é andar — e andar é o que
+   * tira a Samus do ciclo.
+   *
+   * A direção NÃO é fixa: ela aponta para a abertura de piso mais próxima da Samus agora.
+   * Isso importa porque a direção "para longe do bolso do ciclo" é uma aproximação — a
+   * abertura do poço é o destino verdadeiro, e ela muda de lado conforme a Samus desce.
+   */
+  private spatialRecoveryPlan(
+    wram: MetroidWramSnapshot,
+  ): { dir: 'LEFT' | 'RIGHT'; label: string; reason: string } | null {
+    const recovery = this.spatialRecovery;
+    if (!recovery) return null;
+    if (wram.countdownActive || this.bossEngagedThisTick || this.currentMode === 'COMBAT') return null;
+    // o veto de lava vence a recuperação (andar para "descender" sobre um lago é suicídio)
+    if (this.lavaTopRow >= 0 && !this.lavaSafe) return null;
+    const opening = this.floorOpening(wram);
+    const dir = recovery.phase === 'SWEEP' ? recovery.sweepDir : recovery.dir;
+    const openingNote = opening
+      ? `abertura de piso na coluna ${opening.bx} (${opening.distance} px)`
+      : 'sem abertura de piso mapeada';
+    return {
+      dir,
+      label: recovery.phase === 'DESCEND' ? 'Recuperação · Descendo ao piso' : 'Recuperação · Varrendo o piso',
+      reason: `${recovery.reason} · ${recovery.phase} para ${dir} · ${openingNote} · sem salto e sem tiro (o laço era o pulo + tiro contra a parede)`,
+    };
+  }
+
+  /** sondagem do piso à frente e abaixo (RF03: poço vertical) */
+  private floorProbe(wram: MetroidWramSnapshot, dir: 'LEFT' | 'RIGHT' | null): {
+    openBelow: boolean;
+    openAhead: boolean;
+    openAheadAt: number;
+  } {
+    const bw = wram.roomWidthBlocks;
+    const bh = wram.roomHeightBlocks;
+    if (!wram.blockTypes || bw <= 0 || bh <= 0) {
+      return { openBelow: false, openAhead: false, openAheadAt: -1 };
+    }
+    const bx = Math.max(0, Math.min(bw - 1, Math.floor(wram.samusX / 16)));
+    const by = Math.max(1, Math.min(bh - 2, Math.floor(wram.samusY / 16)));
+    return probeFloor(
+      {
+        width: bw,
+        height: bh,
+        isSolid: (cx, cy) => {
+          if (cx < 0 || cx >= bw) return false;
+          if (cy < 0) return false;
+          if (cy >= bh) return true;
+          return isSolidFloorTile(this.resolveBlockType(wram, cx, cy), cy, bh);
+        },
+      },
+      bx,
+      by,
+      dir,
+      3,
+    );
+  }
+
+  /**
+   * Pulo com orçamento de frequência (RF06).
+   *
+   * O `nextJump` antigo não tinha orçamento: com Space Jump, `isGrounded` alternava e o pulo
+   * saía a cada 2 ticks — o "spin jump" do vídeo. Aqui o aperto do botão continua intacto
+   * (o que importa é a altura), mas **começar** um pulo novo obeye a um orçamento.
+   */
+  private throttledJump(want: boolean, holdTicks = 3, priority = false): boolean {
+    if (!want) return false;
+    if (this.jumpHoldRemaining > 0) return this.nextJump(true, holdTicks);
+    if (!this.spatial.throttle.takeJump(this.stepIndex, priority)) return false;
+    return this.nextJump(true, holdTicks);
+  }
+
+  /** tiro com orçamento de frequência (RF06: sem tiro contínuo contra parede validada) */
+  private throttledShoot(want: boolean, priority = false): boolean {
+    if (!want) return false;
+    if (!this.spatial.throttle.takeShoot(this.stepIndex, priority)) return false;
+    return this.nextShoot(true);
   }
 
   private resolveBlockType(wram: MetroidWramSnapshot, bx: number, by: number): number {
@@ -5931,8 +6350,15 @@ export class LocalVisionAgent {
       const { jump: jumpKey, run: dashKey, shoot: shootKey } = wram.controls;
       const keys: AIKey[] = [escape.dir, dashKey];
       // varrer com tiro é o jeito humano de achar vão em parede cega; no impulso não atira,
-      // para não gastar munição nem grudar num novo alvo
-      if (escape.rung === 'SWEEP' || escape.rung === 'REVERSE_PUSH') keys.push(shootKey);
+      // para não gastar munição nem grudar num novo alvo.
+      // RF06: a varredura também passa pelo orçamento de frequência — atirar a cada tick era
+      // o "disparo contínuo contra parede vazia" do vídeo.
+      if (
+        (escape.rung === 'SWEEP' || escape.rung === 'REVERSE_PUSH') &&
+        this.spatial.throttle.takeShoot(this.stepIndex)
+      ) {
+        keys.push(shootKey);
+      }
       if (escape.jump) {
         const shape = this.guardian.jumpHold(wram.samusY - 52, wram.samusY, this.isSamusGrounded(wram));
         if (this.nextJump(true, shape.holdTicks)) keys.push(jumpKey);
@@ -7323,6 +7749,27 @@ export class LocalVisionAgent {
       return this.executeUSearchPattern(motionPct, wram);
     }
 
+    // ─── RECUPERAÇÃO DE CICLO ESPACIAL (RF01/RF03) ─────────────────────────────────────
+    // O agente está se movendo, mas repetindo o mesmo par de posições (a escadaria e o vão
+    // superior esquerdo da sala pós-túnel do vídeo). Nenhuma regra de "travamento" pegaria
+    // isso, porque ela nunca para. Aqui a política muda de verdade: **sem pulo e sem tiro**,
+    // só andar — descendo até o piso e varrendo o piso até a abertura.
+    const spatialPlan = this.spatialRecoveryPlan(wram);
+    if (spatialPlan) {
+      const { run: dashKey } = wram.controls;
+      this.moveDir = spatialPlan.dir;
+      return this.makeMetroidAction(
+        'EXPLORE',
+        [spatialPlan.dir, dashKey],
+        120,
+        'run',
+        motionPct,
+        spatialPlan.label,
+        spatialPlan.reason,
+        wram,
+      );
+    }
+
     // Cancela arma secundária fora da janela de até 2 disparos de teste.
     // Durante uma luta de chefe a munição é do plano do codex: cancelar ali troca de arma
     // a cada tick e o agente nunca descarrega o Super Míssil na hora certa.
@@ -7913,28 +8360,63 @@ export class LocalVisionAgent {
       }
 
       const nearCenter = Math.abs(wram.samusX - wpX) < 10 && pathStep.drop;
-      const moveKey: AIKey = pathStepMoveKey;
+      let moveKey: AIKey = pathStepMoveKey;
+      // ── RF04: degrau baixo ────────────────────────────────────────────────────────────
+      // Encostada num degrau, a agente fica (02:19–02:27 do vídeo: sete segundos contra um
+      // bloco baixo). O `StepAssist` dá o pulo curto na direção; se o degrau não ceder, ele
+      // inverte e ela volta pela saída anterior. Perto de uma porta NÃO se inverte: ali o
+      // bloqueio é a porta fechada, e quem julga isso é o orçamento de porta (120 ticks).
+      const stepVerdict = this.spatial.step.feed({
+        tick: this.stepIndex,
+        pressing:
+          this.lastActionKeys.includes('LEFT')
+            ? 'LEFT'
+            : this.lastActionKeys.includes('RIGHT')
+              ? 'RIGHT'
+              : null,
+        dx: this.samusVx,
+        grounded: isGrounded,
+        x: wram.samusX,
+      });
+      const canInvert = !doorApproachZone && !nearDoor && !this.activeDoorKey && !isTimedEscape;
+      if (stepVerdict.action === 'INVERT' && canInvert) {
+        const flipped = moveKey === 'RIGHT' ? 'LEFT' : moveKey === 'LEFT' ? 'RIGHT' : moveKey;
+        moveKey = flipped === 'NONE' ? (this.moveDir === 'RIGHT' ? 'LEFT' : 'RIGHT') : flipped;
+        this.noteNavTrace('degrau-invertido', `${stepVerdict.reason} · invertendo para ${moveKey}`);
+      }
       if (moveKey === 'LEFT' || moveKey === 'RIGHT') this.moveDir = moveKey;
       const keys: AIKey[] = nearCenter ? [moveKey] : [moveKey, dashKey];
 
+      // ── RF03: aberturas no piso ──────────────────────────────────────────────────────
+      // O poço vertical no canto inferior direito da sala pós-túnel é a SAÍDA do nível. Um
+      // pulo por cima dele, ou um pulo no meio do vão, é o que impede a queda controlada.
+      const pitProbe = this.floorProbe(
+        wram,
+        moveKey === 'LEFT' || moveKey === 'RIGHT' ? moveKey : this.moveDir,
+      );
+      const pitBlocksJump = pitProbe.openBelow || (pitProbe.openAhead && pitProbe.openAheadAt <= 2);
+
       // Na zona de alinhamento da porta, o Space Jump repetido faz a Samus quicar para além da
       // transição. A subida continua disponível só enquanto ainda falta mais de uma faixa vertical.
-      const continuousJump = !doorApproachZone && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop;
-      if (continuousJump) {
+      const continuousJump =
+        !doorApproachZone && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop && this.floorSweepTicks <= 0;
+      if (continuousJump && !pitBlocksJump) {
         if (hasSpaceJump) {
           const wantsJump = precisionSpaceJump
             ? this.nextSpaceJumpPulse(isGrounded, 2)
             : isGrounded
-              ? this.nextJump(true, 2)
+              ? this.throttledJump(true, 2)
               : this.stepIndex % 2 === 0 || this.samusVy >= 0;
           if (wantsJump) keys.push(jumpKey);
-        } else if (isGrounded && this.nextJump(true, 3)) {
+        } else if (isGrounded && this.throttledJump(true, 3)) {
           // Sem Space Jump: pula apenas quando está no chão
           keys.push(jumpKey);
         }
       }
 
       const hitSmallStep = isGrounded && Math.abs(this.samusVx) === 0 && this.roomMovedOnce && !pathStep.drop && !ceilingLow;
+      // degrau baixo detectado pelo `StepAssist`: o pulo curto tem prioridade sobre o plano
+      const stepAssistJump = stepVerdict.action === 'JUMP_FORWARD' && !doorApproachZone;
       const needsAscend =
         !pathStep.drop &&
         !(ceilingLow && !pathStep.jump) &&
@@ -7944,16 +8426,18 @@ export class LocalVisionAgent {
       // Quando já está alinhada com a porta (±36 px), deixa o Space Jump assentar em vez de quicar.
       if (!continuousJump) {
         if (doorApproachZone && !stillNeedsDoorHeight) this.jumpHoldRemaining = 0;
-        if (hasSpaceJump && needsAscend && (!doorApproachZone || stillNeedsDoorHeight)) {
+        if (stepAssistJump && isGrounded && this.throttledJump(true, 2, true)) {
+          keys.push(jumpKey);
+        } else if (hasSpaceJump && needsAscend && (!doorApproachZone || stillNeedsDoorHeight)) {
           if (precisionSpaceJump) {
             if (this.nextSpaceJumpPulse(isGrounded, 3)) keys.push(jumpKey);
           } else if (isGrounded) {
-            if (this.nextJump(true, 3)) keys.push(jumpKey);
+            if (this.throttledJump(true, 3)) keys.push(jumpKey);
           } else if (this.stepIndex % 2 === 0 || this.samusVy >= 0) {
             this.jumpHoldRemaining = 0;
             keys.push(jumpKey);
           }
-        } else if (this.nextJump(needsAscend && !doorApproachZone && isGrounded, pathStep.jump ? 4 : 3)) {
+        } else if (this.throttledJump(needsAscend && !doorApproachZone && isGrounded, pathStep.jump ? 4 : 3)) {
           keys.push(jumpKey);
         }
       }
@@ -7962,10 +8446,14 @@ export class LocalVisionAgent {
         wram.selectedHudItem === 0 ||
         Boolean(targetDoor && targetDoorDistance <= 80 && (!isTimedEscape || this.hasFailedDoorShot(wram, targetDoor.key)));
       const shootAlignedDoor = Boolean(alignedSideDoor && targetDoorDistance <= 56 && wram.selectedHudItem === 0);
+      // ── RF06: tiro só com motivo ─────────────────────────────────────────────────────
+      // Alvo de verdade (porta na soleira, bloco destrutível, fuga) tem prioridade e ignora o
+      // orçamento; a "sonda pontual" passa pelo orçamento para não virar metralhadora.
+      const wantShoot = Boolean(nearDoor || pathStep.shoot || pathStep.viaBreakable || isTimedEscape);
+      const probeShoot = !wantShoot && this.stepIndex % 6 === 0;
       if (
         mayFireSelectedAmmo &&
-        (shootAlignedDoor ||
-          this.nextShoot(Boolean(nearDoor || pathStep.shoot || pathStep.viaBreakable || isTimedEscape || this.stepIndex % 5 === 0)))
+        (shootAlignedDoor || this.throttledShoot(wantShoot || probeShoot, wantShoot))
       ) {
         keys.push(shootKey);
         if (targetDoor?.blockedByWall && targetDoorDistance <= 80) this.noteDoorShot(wram, targetDoor);
@@ -8003,6 +8491,10 @@ export class LocalVisionAgent {
     const hasCandidateDoor = wram.doors.some((d) => !d.blockedByWall);
     const shotTarget = this.hasFallbackShotTarget(wram);
 
+    // RF03: o poço à frente manda — não pule por cima dele, ande para dentro e caia.
+    const fallbackPit = this.floorProbe(wram, this.moveDir);
+    const pitBlocksJump = fallbackPit.openBelow || (fallbackPit.openAhead && fallbackPit.openAheadAt <= 2);
+
     const jumpInterval = isVerticalShaft ? 5 : 11;
     const shouldJump = !ceilingLow && (hitSmallStep || (isGrounded && this.stepIndex % jumpInterval === 0));
 
@@ -8010,20 +8502,21 @@ export class LocalVisionAgent {
     if (isGrounded && this.stepIndex % 24 === 0 && !hasSpaceJump && !isTimedEscape) {
       keys.push('DOWN');
     }
-    if (hasSpaceJump && !ceilingLow && (isTimedEscape || isVerticalShaft)) {
-      if (isGrounded ? this.nextJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
+    if (hasSpaceJump && !ceilingLow && (isTimedEscape || isVerticalShaft) && !pitBlocksJump) {
+      if (isGrounded ? this.throttledJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
         keys.push(jumpKey);
       }
-    } else if (upDoorAvailable && this.nextJump(shouldJump, isVerticalShaft ? 4 : 3)) {
+    } else if (upDoorAvailable && this.throttledJump(shouldJump && !pitBlocksJump, isVerticalShaft ? 4 : 3)) {
       // Sem porta superior, o pulo periódico só manda a IA bater no teto da rota errada;
       // só escala quando há batente de cima ou degrau pequeno na frente.
       keys.push(jumpKey);
-    } else if (hasCandidateDoor && hitSmallStep && this.nextJump(true, 3)) {
+    } else if (hasCandidateDoor && hitSmallStep && this.throttledJump(true, 3, true)) {
       // sem nenhum batente, o pulo de degrau só desperdiça tempo no lugar; só há relevo
       // a vencer quando uma porta candidata existe na sala.
       keys.push(jumpKey);
     }
-    if (shotTarget && this.nextShoot(isTimedEscape || this.stepIndex % 4 === 0)) {
+    // RF06: tiro de sonda só com alvo de verdade e dentro do orçamento de frequência.
+    if (shotTarget && this.throttledShoot(isTimedEscape || this.stepIndex % 6 === 0, isTimedEscape)) {
       keys.push(shootKey);
     }
     const dirLabel = this.moveDir === 'RIGHT' ? 'direita' : 'esquerda';

@@ -1108,6 +1108,60 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                   )}
                 </div>
               )}
+
+              {/* ── observabilidade da guarda espacial (RNF03) ──────────────────────────
+                  O que responde "por que a IA fez isso?": o estado do ciclo, a sala, o modo
+                  (normal × recuperação), as direções penalizadas e o motivo da última troca
+                  de estratégia. Sem isto, um loop de 40 s na tela é indistinguível de uma
+                  exploração legítima. */}
+              {snapshot && (snapshot.spatialRecovery || snapshot.spatial || snapshot.navTrace?.length) && (
+                <div className="mt-2 rounded-lg border border-[#24314a] bg-[#0d1322]/70 px-2.5 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <span className="font-semibold text-[#eef3fb]">Guarda espacial</span>
+                    {snapshot.spatialRecovery ? (
+                      <span className="rounded-md bg-[#f87171]/20 px-1.5 py-0.5 font-semibold text-[#f87171]">
+                        RECUPERAÇÃO · {snapshot.spatialRecovery.phase} para {snapshot.spatialRecovery.dir} ·{' '}
+                        {snapshot.spatialRecovery.region}
+                      </span>
+                    ) : (
+                      <span className="rounded-md bg-[#3c5078]/40 px-1.5 py-0.5 text-[#94a3bf]">NORMAL</span>
+                    )}
+                    {snapshot.spatial && (
+                      <span className="font-mono-data text-[#94a3bf]">
+                        severidade {snapshot.spatial.severity} · revisitas {snapshot.spatial.revisits} · linhas{' '}
+                        {snapshot.spatial.rows} · Δx {Math.round(snapshot.spatial.netDx)}px · ciclo{' '}
+                        {snapshot.spatial.cycleTicks}t · região {snapshot.spatial.region}
+                      </span>
+                    )}
+                  </div>
+                  {snapshot.spatialRecovery && (
+                    <p className="mt-1 leading-relaxed text-[#c7d3e6]">{snapshot.spatialRecovery.reason}</p>
+                  )}
+                  {snapshot.spatialPenalties && snapshot.spatialPenalties.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[#94a3bf]">Direções penalizadas:</span>
+                      {snapshot.spatialPenalties.map((p) => (
+                        <span key={p.key} className="rounded-md bg-[#172033] px-1.5 py-0.5 font-mono-data text-[#fbbf24]">
+                          {p.key} (até {p.untilTick})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {snapshot.navTrace && snapshot.navTrace.length > 0 && (
+                    <div className="mt-1.5 space-y-0.5">
+                      <span className="text-[#94a3bf]">Últimas trocas de estratégia:</span>
+                      {[...snapshot.navTrace].slice(-4).map((t, i) => (
+                        <div key={`${t.tick}-${i}`} className="font-mono-data text-[#c7d3e6]">
+                          <span className="text-[#6ee7b7]">
+                            [{t.tick}] {t.room} · {t.phase}
+                          </span>{' '}
+                          → {t.event}: {t.detail}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
