@@ -1,8 +1,5 @@
 {
-  "name": "RetroPlay — Emulador com IA Local",
-  "description": "Emulador GBA e SNES responsivo para celular, notebook e PC com IA local integrada sem necessidade de API.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "name": "RetroPlay — Emulador SNES e GBA",
+  "description": "Emulador GBA e SNES responsivo no navegador, com save states locais.",
+  "requestFramePermissions": []
 }

@@ -1,9 +1,8 @@
-import type { EncounterKnowledgeRecord, SaveSlotSummary } from '../types/emulator';
+import type { SaveSlotSummary } from '../types/emulator';
 
 const DB_NAME = 'RetroPlaySaves';
 const DB_VERSION = 2;
 const STORE_NAME = 'states';
-const KNOWLEDGE_STORE = 'ai_knowledge';
 
 interface StoredStateRecord {
   id: string;
@@ -19,9 +18,6 @@ function openSaveDB(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE_NAME)) {
         req.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
-      }
-      if (!req.result.objectStoreNames.contains(KNOWLEDGE_STORE)) {
-        req.result.createObjectStore(KNOWLEDGE_STORE, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -65,78 +61,5 @@ export async function writeSaveSlot(gameKey: string, slot: 1 | 2, bytes: Uint8Ar
     tx.objectStore(STORE_NAME).put(payload);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('Falha ao gravar save state.'));
-  });
-}
-
-export async function readAIKnowledge(gameKey: string): Promise<EncounterKnowledgeRecord[]> {
-  try {
-    const db = await openSaveDB();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(KNOWLEDGE_STORE, 'readonly');
-      const req = tx.objectStore(KNOWLEDGE_STORE).getAll();
-      req.onsuccess = () => {
-        const rows = (req.result as EncounterKnowledgeRecord[] | undefined) ?? [];
-        resolve(
-          rows
-            .filter((r) => r.game === gameKey)
-            .sort((a, b) => b.observedAt - a.observedAt),
-        );
-      };
-      req.onerror = () => reject(req.error ?? new Error('Falha ao ler banco da IA.'));
-    });
-  } catch {
-    return [];
-  }
-}
-
-export async function upsertAIKnowledge(
-  gameKey: string,
-  entry: Omit<EncounterKnowledgeRecord, 'id' | 'game' | 'defeatedCount' | 'observedAt'>,
-): Promise<EncounterKnowledgeRecord[]> {
-  const db = await openSaveDB();
-  const id = `${gameKey}::power::${entry.powerId}`;
-  const existing = await new Promise<EncounterKnowledgeRecord | null>((resolve) => {
-    const tx = db.transaction(KNOWLEDGE_STORE, 'readonly');
-    const req = tx.objectStore(KNOWLEDGE_STORE).get(id);
-    req.onsuccess = () => resolve((req.result as EncounterKnowledgeRecord | undefined) ?? null);
-    req.onerror = () => resolve(null);
-  });
-
-  const keepCoreOrigin = existing && existing.entityType.startsWith('CORE_X') && entry.entityType === 'NONE';
-  const payload: EncounterKnowledgeRecord = {
-    id,
-    game: gameKey,
-    entityType: keepCoreOrigin ? existing.entityType : entry.entityType,
-    entityLabel: keepCoreOrigin ? existing.entityLabel : entry.entityLabel,
-    powerId: entry.powerId,
-    powerName: entry.powerName,
-    powerEffect: entry.powerEffect,
-    roomId: entry.roomId,
-    defeatedCount: (existing?.defeatedCount ?? 0) + 1,
-    observedAt: Date.now(),
-  };
-
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(KNOWLEDGE_STORE, 'readwrite');
-    tx.objectStore(KNOWLEDGE_STORE).put(payload);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Falha ao salvar conhecimento da IA.'));
-  });
-
-  return readAIKnowledge(gameKey);
-}
-
-export async function clearAIKnowledge(gameKey: string): Promise<void> {
-  const rows = await readAIKnowledge(gameKey);
-  if (rows.length === 0) return;
-  const db = await openSaveDB();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(KNOWLEDGE_STORE, 'readwrite');
-    const store = tx.objectStore(KNOWLEDGE_STORE);
-    for (const r of rows) {
-      store.delete(r.id);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('Falha ao limpar banco da IA.'));
   });
 }

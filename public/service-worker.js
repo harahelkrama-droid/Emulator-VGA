@@ -1,13 +1,9 @@
-// v5: o shell mudou (fallback do index.html e o botão Gravar IA jogando na cópia leve), então
-// cache antigo tem de ser descartado — senão quem está offline continua com a cópia sem gravador.
-const CACHE_NAME = 'retroplay-offline-v5';
+// v6: shell enxuto do emulador manual (sem cópia standalone de IA). Cache antigo é descartado
+// na ativação para quem vinha de versões anteriores.
+const CACHE_NAME = 'retroplay-offline-v6';
 const APP_SHELL = [
   './',
   './index.html',
-  './standalone.html',
-  // em deploy sem build (Pages «deploy from branch») o arquivo mora em public/
-  './public/standalone.html',
-  './atualizacoes.html',
   './games.json',
   './manifest.webmanifest',
   './app-icon.svg',
@@ -17,7 +13,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      // Usa Promise.allSettled para que um arquivo opcional ausente não quebre toda a instalação do Service Worker
+      // Promise.allSettled: um arquivo opcional ausente não quebra toda a instalação
       await Promise.allSettled(
         APP_SHELL.map(async (asset) => {
           try {
@@ -89,8 +85,7 @@ self.addEventListener('fetch', (event) => {
       url.pathname.startsWith('/@react-refresh') ||
       url.pathname.startsWith('/@fs/') ||
       url.pathname.startsWith('/src/') ||
-      url.pathname.startsWith('/node_modules/') ||
-      url.pathname.startsWith('/assets/aistudio/'))
+      url.pathname.startsWith('/node_modules/'))
   ) {
     return;
   }
@@ -113,7 +108,6 @@ self.addEventListener('fetch', (event) => {
         if (req.mode === 'navigate') {
           return (
             (await cache.match('./index.html')) ||
-            (await cache.match('./standalone.html')) ||
             (await cache.match('./')) ||
             Response.error()
           );

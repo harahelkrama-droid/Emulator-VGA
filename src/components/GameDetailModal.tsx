@@ -66,7 +66,7 @@ export function GameDetailModal({ game, onClose, onPlay }: GameDetailModalProps)
               {game.title}
             </h2>
             <p className="mt-2.5 text-sm leading-relaxed text-[#94a3bf]">
-              {game.description || 'Pronto para jogar no celular, notebook ou PC com saves locais e IA sem API.'}
+              {game.description || 'Pronto para jogar no celular, notebook ou PC com saves locais.'}
             </p>
 
             <div className="mt-6 flex flex-wrap gap-3">

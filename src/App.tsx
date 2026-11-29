@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Download, FileArchive, FolderOpen, Gamepad2 } from 'lucide-react';
+import { FolderOpen, Gamepad2 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
-import { buildStandaloneGitHubHtml } from './lib/githubExport';
-import { buildZipArchive, type ZipFileEntry } from './lib/zipBuilder';
 import type { GameItem } from './types/emulator';
 
 function formatSystem(file: string): string {
@@ -16,7 +14,7 @@ export default function App() {
   const [modalGame, setModalGame] = useState<GameItem | null>(null);
   const [activeGame, setActiveGame] = useState<GameItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState<'library' | 'player' | 'export'>('library');
+  const [activeSection, setActiveSection] = useState<'library' | 'player'>('library');
 
   const notify = (msg: string) => {
     setToastMsg(msg);
@@ -70,65 +68,10 @@ export default function App() {
     }, 60);
   };
 
-  const handleDownloadGitHubHtml = () => {
-    const html = buildStandaloneGitHubHtml();
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'index.html';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    notify('index.html atualizado gerado para o repositório GitHub.');
-  };
-
-  const handleDownloadGitHubZip = async () => {
-    try {
-      const staticFiles = [
-        'atualizacoes.html',
-        'manifest.webmanifest',
-        'service-worker.js',
-        'app-icon.svg',
-        'games.json',
-        'assets/Super Metroid.png',
-      ];
-      const entries: ZipFileEntry[] = [
-        { name: 'index.html', data: buildStandaloneGitHubHtml() },
-      ];
-      const fetched = await Promise.all(
-        staticFiles.map(async (name) => {
-          const res = await fetch(`./${name}`, { cache: 'no-store' });
-          if (!res.ok) return null;
-          return { name, data: new Uint8Array(await res.arrayBuffer()) };
-        }),
-      );
-      for (const item of fetched) {
-        if (item) entries.push(item);
-      }
-      const zipBytes = buildZipArchive(entries);
-      const zipCopy = new Uint8Array(zipBytes.length);
-      zipCopy.set(zipBytes);
-      const blob = new Blob([zipCopy], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'Emulator-GBA-atualizado.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      notify(`Pacote .zip gerado com ${entries.length} arquivos para o GitHub.`);
-    } catch {
-      notify('Não foi possível gerar o pacote .zip.');
-    }
-  };
-
   return (
     <div className="min-h-dvh bg-[#090e1a] text-[#eef3fb]">
       <div className="mx-auto max-w-6xl px-4 pb-16 pt-4 sm:px-6">
-        {/* Top Bar Contract: 3 zonas */}
+        {/* Top Bar */}
         <header className="flex items-center justify-between gap-8 border-b border-[#24314a] pb-4">
           <a
             href="#biblioteca"
@@ -175,19 +118,6 @@ export default function App() {
             >
               Emulador
             </a>
-            <a
-              href="#github-sync"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveSection('export');
-                document.getElementById('github-sync')?.scrollIntoView({ behavior: 'smooth' });
-              }}
-              className={`whitespace-nowrap shrink-0 transition-colors hover:text-[#eef3fb] ${
-                activeSection === 'export' ? 'text-[#eef3fb]' : ''
-              }`}
-            >
-              GitHub Pages
-            </a>
           </nav>
 
           <div className="shrink-0">
@@ -210,10 +140,11 @@ export default function App() {
         {/* Hero enxuto */}
         <section className="pt-8 pb-6">
           <h1 className="max-w-2xl text-balance text-3xl font-extrabold tracking-tight text-[#eef3fb] sm:text-5xl sm:leading-[1.06]">
-            Emulador SNES e GBA com IA local sem API.
+            Emulador SNES e GBA no navegador.
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#94a3bf] sm:text-base">
-            Funciona em celular, notebook e PC sem chave paga nem limite de requisições. A IA analisa o quadro real do jogo e envia comandos direto ao núcleo do emulador.
+            Jogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste
+            navegador. Sem dependências de API e sem jogador automático — é você no controle.
           </p>
         </section>
 
@@ -281,37 +212,6 @@ export default function App() {
             onNotify={notify}
           />
         )}
-
-        {/* Exportar para o repositório GitHub */}
-        <section
-          id="github-sync"
-          className="mt-12 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#24314a] bg-[#111827] p-5"
-        >
-          <div className="max-w-2xl">
-            <h2 className="text-base font-bold text-[#eef3fb]">Atualizar seu repositório GitHub Pages</h2>
-            <p className="mt-1 text-xs leading-relaxed text-[#94a3bf]">
-              Baixe o pacote <code className="font-mono-data text-[#eef3fb]">.zip</code> completo (com <code className="font-mono-data text-[#eef3fb]">index.html</code>, <code className="font-mono-data text-[#eef3fb]">atualizacoes.html</code>, <code className="font-mono-data text-[#eef3fb]">service-worker.js</code>, <code className="font-mono-data text-[#eef3fb]">manifest.webmanifest</code>, <code className="font-mono-data text-[#eef3fb]">app-icon.svg</code> e <code className="font-mono-data text-[#eef3fb]">games.json</code>) para enviar ao repositório <code className="font-mono-data text-[#eef3fb]">harahelkrama-droid/Emulator-GBA</code>.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleDownloadGitHubZip}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#6ee7b7] px-4 py-2.5 text-xs font-bold text-[#07151a] whitespace-nowrap transition-transform hover:brightness-105 active:scale-[0.98]"
-            >
-              <FileArchive className="h-4 w-4" />
-              Baixar .zip p/ GitHub
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadGitHubHtml}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#24314a] bg-[#172033] px-4 py-2.5 text-xs font-bold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#6ee7b7] hover:text-[#6ee7b7]"
-            >
-              <Download className="h-4 w-4" />
-              Só index.html
-            </button>
-          </div>
-        </section>
       </div>
 
       <GameDetailModal
