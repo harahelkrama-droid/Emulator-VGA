@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
   isEmulatorReady,
@@ -7,6 +7,8 @@ import {
   restartEmulatorGame,
 } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
+import { AiController } from '../lib/aiController';
+import type { AiStats } from '../lib/aiController';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -32,6 +34,29 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   ]);
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [aiActive, setAiActive] = useState(false);
+  const [aiStats, setAiStats] = useState<AiStats | null>(null);
+  const aiControllerRef = useRef<AiController | null>(null);
+
+  const toggleAi = () => {
+    if (aiActive) {
+      aiControllerRef.current?.stop();
+      aiControllerRef.current = null;
+      setAiActive(false);
+      setAiStats(null);
+      onNotify('IA pausada.');
+      return;
+    }
+    if (!ready) {
+      onNotify('Aguarde o emulador terminar de iniciar.');
+      return;
+    }
+    const controller = new AiController((stats) => setAiStats(stats));
+    controller.start();
+    aiControllerRef.current = controller;
+    setAiActive(true);
+    onNotify('IA jogando o jogo.');
+  };
 
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
@@ -154,6 +179,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
     return () => {
       disposed = true;
+      aiControllerRef.current?.stop();
+      aiControllerRef.current = null;
+      setAiActive(false);
       if (cleanupEmu) cleanupEmu();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -250,6 +278,20 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           >
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleAi}
+            disabled={!ready}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+              aiActive
+                ? 'border-[#f59e0b]/70 bg-[#f59e0b]/15 text-[#fbbf24]'
+                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+            } disabled:cursor-not-allowed disabled:opacity-45`}
+          >
+            <Bot className="h-4 w-4" />
+            {aiActive ? 'Parar IA' : 'IA Jogar'}
           </button>
 
           <button
