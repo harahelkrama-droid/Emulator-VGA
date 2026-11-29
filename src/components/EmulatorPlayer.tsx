@@ -55,6 +55,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     controller.start();
     aiControllerRef.current = controller;
     setAiActive(true);
+    // Stats iniciais: o indicador aparece imediatamente, antes da primeira decisão.
+    setAiStats({ active: true, decisions: 0, states: 0, captureOk: 0, captureMiss: 0, lastAction: 'iniciando' });
     onNotify('IA jogando o jogo.');
   };
 

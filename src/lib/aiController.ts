@@ -154,10 +154,19 @@ export class AiController {
   }
 
   private decide(): void {
+    try {
+      this.runDecision();
+    } catch {
+      // Qualquer erro na captura/decisão não deve parar o loop nem impedir
+      // o diagnóstico de aparecer.
+    }
+    this.emitStats();
+  }
+
+  private runDecision(): void {
     const grid = this.captureGrid();
     if (!grid) {
       this.captureMiss++;
-      this.emitStats();
       return;
     }
     this.captureOk++;
@@ -202,8 +211,6 @@ export class AiController {
     this.lastAction = actionIdx;
     this.applyAction(ACTIONS[actionIdx].keys);
     this.decisions++;
-
-    this.emitStats();
   }
 
   private chooseAction(state: string): number {
