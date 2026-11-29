@@ -9,6 +9,12 @@ import type { GameKey } from '../types/emulator';
  * grade coarse de luminância e usa como estado. A decisão é feita por
  * Q-learning online (exploração + recompensa por movimento e por estados
  * novos), rodando em loop com frame skipping.
+ *
+ * Robustez:
+ * - Captura tenta vários seletores e pega o canvas maior (o de jogo).
+ * - Se a tela não muda por vários ciclos (travada), força uma ação nova
+ *   não-idle para sair do ponto morto.
+ * - Expõe diagnósticos (captureOk, captureMiss, decisions, lastAction).
  */
 
 // Esquema de controles definido pelo usuário (XFUSION - CONTROLLER SETTING):
@@ -44,17 +50,20 @@ const ACTIONS: Action[] = [
 
 const GRID_W = 12;
 const GRID_H = 10;
-const DECISION_MS = 300; // intervalo entre decisões (~18 frames)
+const DECISION_MS = 200; // intervalo entre decisões (~12 frames)
 
 export class AiController {
   private q = new Map<string, Float32Array>();
   private prevGrid: Uint8Array | null = null;
   private timer: number | null = null;
   private currentKeys: Exclude<GameKey, 'NONE'>[] = [];
-  private readonly eps = 0.35;
+  private readonly eps = 0.4;
   private readonly alpha = 0.3;
   private readonly gamma = 0.9;
   private decisions = 0;
+  private captureOk = 0;
+  private captureMiss = 0;
+  private stuckCount = 0;
   private onStats?: (stats: AiStats) => void;
 
   constructor(onStats?: (stats: AiStats) => void) {
@@ -79,9 +88,32 @@ export class AiController {
     this.currentKeys = [];
   }
 
+  /** Encontra o canvas de jogo: o maior canvas dentro de #emulator. */
+  private findGameCanvas(): HTMLCanvasElement | null {
+    const candidates = document.querySelectorAll<HTMLCanvasElement>(
+      '#emulator canvas, #emulator video, #emulator [data-canvas] canvas',
+    );
+    let best: HTMLCanvasElement | null = null;
+    let bestArea = 0;
+    candidates.forEach((c) => {
+      const area = c.width * c.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = c;
+      }
+    });
+    // Fallback: qualquer canvas dentro do player
+    if (!best) {
+      const any = document.querySelector<HTMLCanvasElement>('#emulator canvas');
+      if (any) best = any;
+    }
+    return best;
+  }
+
   private captureGrid(): Uint8Array | null {
-    const canvas = document.querySelector<HTMLCanvasElement>('#emulator canvas');
+    const canvas = this.findGameCanvas();
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+
     // O canvas do EmulatorJS é WebGL. Não se adquire contexto 2D nele (retorna
     // null). Pinta-se esse canvas WebGL num canvas offscreen 2D e lê-se os
     // pixels daí. Funciona porque o bridge define preserveDrawingBuffer: true.
@@ -101,7 +133,6 @@ export class AiController {
       const r = img.data[i * 4];
       const g = img.data[i * 4 + 1];
       const b = img.data[i * 4 + 2];
-      // luminância escalada para 0..15 (4 bits)
       grid[i] = Math.min(15, Math.round(((r + g + b) / 3 / 17)));
     }
     return grid;
@@ -124,7 +155,12 @@ export class AiController {
 
   private decide(): void {
     const grid = this.captureGrid();
-    if (!grid) return;
+    if (!grid) {
+      this.captureMiss++;
+      this.emitStats();
+      return;
+    }
+    this.captureOk++;
     const state = this.gridKey(grid);
 
     // Recompensa: movimento (diferença de frame) + bônus por estado novo
@@ -133,7 +169,12 @@ export class AiController {
       let diff = 0;
       for (let i = 0; i < grid.length; i++) if (grid[i] !== this.prevGrid[i]) diff++;
       reward = (diff / grid.length) * 10;
-      if (diff === 0) reward -= 1;
+      if (diff === 0) {
+        reward -= 1;
+        this.stuckCount++;
+      } else {
+        this.stuckCount = 0;
+      }
     }
     if (!this.q.has(state)) reward += 5; // incentiva explorar estados novos
     this.prevGrid = grid;
@@ -148,19 +189,21 @@ export class AiController {
     }
 
     // Escolhe ação (epsilon-greedy)
+    let actionIdx = this.chooseAction(state);
+
+    // Se a tela não muda há vários ciclos, força uma ação nova não-idle
+    // para sair do ponto morto (evita a IA travada em 'pausa').
+    if (this.stuckCount >= 3) {
+      actionIdx = this.randomNonIdle();
+      this.stuckCount = 0;
+    }
+
     this.lastState = state;
-    this.lastAction = this.chooseAction(state);
-    this.applyAction(ACTIONS[this.lastAction].keys);
+    this.lastAction = actionIdx;
+    this.applyAction(ACTIONS[actionIdx].keys);
     this.decisions++;
 
-    if (this.onStats) {
-      this.onStats({
-        active: true,
-        decisions: this.decisions,
-        states: this.q.size,
-        lastAction: ACTIONS[this.lastAction].name,
-      });
-    }
+    this.emitStats();
   }
 
   private chooseAction(state: string): number {
@@ -171,10 +214,30 @@ export class AiController {
     return best;
   }
 
+  /** Escolhe uma ação aleatória que não seja 'pausa' (para sair travado). */
+  private randomNonIdle(): number {
+    const nonIdle = ACTIONS.map((a, i) => (a.keys.length > 0 ? i : -1)).filter((i) => i >= 0);
+    if (nonIdle.length === 0) return 0;
+    return nonIdle[Math.floor(Math.random() * nonIdle.length)];
+  }
+
   private applyAction(keys: Exclude<GameKey, 'NONE'>[]): void {
     this.releaseAll();
     for (const key of keys) sendGameInput(key, true);
     this.currentKeys = keys;
+  }
+
+  private emitStats(): void {
+    if (this.onStats) {
+      this.onStats({
+        active: true,
+        decisions: this.decisions,
+        states: this.q.size,
+        captureOk: this.captureOk,
+        captureMiss: this.captureMiss,
+        lastAction: this.lastAction !== null ? ACTIONS[this.lastAction].name : '-',
+      });
+    }
   }
 
   private lastState: string | null = null;
@@ -185,5 +248,7 @@ export interface AiStats {
   active: boolean;
   decisions: number;
   states: number;
+  captureOk: number;
+  captureMiss: number;
   lastAction: string;
 }
