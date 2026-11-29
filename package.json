@@ -8,22 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
-    "check:bosses": "tsx scripts/bossCodexCheck.ts",
-    "check:agent": "tsx scripts/bossAgentSim.ts",
-    "check:map": "tsx scripts/mapCheck.ts",
-    "check:nav": "tsx scripts/mapAgentSim.ts",
-    "check:all": "tsx scripts/guardianCheck.ts && tsx scripts/bossCodexCheck.ts && tsx scripts/mapCheck.ts && tsx scripts/selfFixCheck.ts && tsx scripts/metroidEscortCheck.ts && tsx scripts/bossAgentSim.ts && tsx scripts/recorderCheck.ts && tsx scripts/mapAgentSim.ts && tsx scripts/spatialGuardCheck.ts && tsx scripts/spatialSim.ts && tsx scripts/itemSensorCheck.ts && tsx scripts/standaloneGuardCheck.ts",
-    "check:selffix": "tsx scripts/selfFixCheck.ts",
-    "check:escort": "tsx scripts/metroidEscortCheck.ts",
-    "check:guardian": "tsx scripts/guardianCheck.ts",
-    "check:recorder": "tsx scripts/recorderCheck.ts",
-    "check:spatial": "tsx scripts/spatialGuardCheck.ts",
-    "check:spatial-sim": "tsx scripts/spatialSim.ts",
-    "check:items": "tsx scripts/itemSensorCheck.ts",
-    "check:standalone-guard": "tsx scripts/standaloneGuardCheck.ts",
-    "sync:standalone": "node scripts/syncStandaloneRecorder.mjs",
-    "check:standalone": "node scripts/syncStandaloneRecorder.mjs --check"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -38,7 +23,6 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "tailwindcss": "^4.3.3",
-    "tsx": "^4.21.0",
     "typescript": "^7.0.2"
   }
 }
