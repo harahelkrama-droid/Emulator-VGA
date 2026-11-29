@@ -18,3 +18,6 @@ analysis-tmp/
 .analysis-tmp/
 video-analysis/
 image-search/
+
+# Jogatina headless + IA: artefatos gerados (screenshots, logs, política)
+playtest/out/
