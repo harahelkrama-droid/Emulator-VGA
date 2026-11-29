@@ -68,15 +68,19 @@ export class AiController {
   private captureGrid(): Uint8Array | null {
     const canvas = document.querySelector<HTMLCanvasElement>('#emulator canvas');
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    // Redimensiona para a grade coarse numa surface pequena
+    // O canvas do EmulatorJS é WebGL. Não se adquire contexto 2D nele (retorna
+    // null). Pinta-se esse canvas WebGL num canvas offscreen 2D e lê-se os
+    // pixels daí. Funciona porque o bridge define preserveDrawingBuffer: true.
     const off = document.createElement('canvas');
     off.width = GRID_W;
     off.height = GRID_H;
     const offCtx = off.getContext('2d');
     if (!offCtx) return null;
-    offCtx.drawImage(canvas, 0, 0, GRID_W, GRID_H);
+    try {
+      offCtx.drawImage(canvas, 0, 0, GRID_W, GRID_H);
+    } catch {
+      return null;
+    }
     const img = offCtx.getImageData(0, 0, GRID_W, GRID_H);
     const grid = new Uint8Array(GRID_W * GRID_H);
     for (let i = 0; i < grid.length; i++) {
