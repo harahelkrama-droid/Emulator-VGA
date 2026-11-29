@@ -6167,16 +6167,18 @@ export class LocalVisionAgent {
     // O corte do X-Fusion pula a cena com X ("se você apertar X, ele pula logo as cutscenes",
     // narração do 100%). A gente avança com A uns 30 ticks — o suficiente para não perder o
     // trigger da cena — e se a cena persistir, passa a mandar X também.
+    // Medido ao vivo: o ciclo X/A/NONE deixava 1/3 dos ticks sem entrada, e nos terminais de
+    // briefing (páginas de texto) X não avança página — só A avança. Depois dos 30 ticks iniciais
+    // a prioridade é A (avançar página/diálogo) com X como pulso eventual de pulo de cena;
+    // removemos o NONE para não gastar ticks parada na mesma tela.
     const k: AIKey =
       this.cutsceneHoldTicks <= 30
         ? this.cutsceneHoldTicks % 5 === 0
           ? 'A'
           : 'NONE'
-        : this.cutsceneHoldTicks % 3 === 0
+        : this.cutsceneHoldTicks % 3 === 2
           ? 'X'
-          : this.cutsceneHoldTicks % 3 === 1
-            ? 'A'
-            : 'NONE';
+          : 'A';
     return this.makeMetroidAction(
       'CUTSCENE',
       [k],
@@ -6184,7 +6186,7 @@ export class LocalVisionAgent {
       'run',
       motionPct,
       'Cena / Briefing (PT)',
-      this.cutsceneHoldTicks <= 30 ? 'Avançando diálogo inicial da missão' : 'Pulando cena longa com X (padrão do hack)',
+      this.cutsceneHoldTicks <= 30 ? 'Avançando diálogo inicial da missão' : 'Avançando páginas do briefing (A) com pulso de pulo (X)',
       wram,
     );
   }
