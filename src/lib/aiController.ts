@@ -11,21 +11,35 @@ import type { GameKey } from '../types/emulator';
  * novos), rodando em loop com frame skipping.
  */
 
+// Esquema de controles definido pelo usuário (XFUSION - CONTROLLER SETTING):
+//   Atirar: X | Pular: A | Correr: B | Selecionar Item: SELECT
+//   Cancelar Item: Y | Mirar para Cima: R | Mirar para Baixo: L
+// Direcional (UP/DOWN/LEFT/RIGHT) + START são os controles de navegação padrão.
 type Action = { name: string; keys: Exclude<GameKey, 'NONE'>[] };
 
 const ACTIONS: Action[] = [
-  { name: 'up', keys: ['UP'] },
-  { name: 'down', keys: ['DOWN'] },
-  { name: 'left', keys: ['LEFT'] },
-  { name: 'right', keys: ['RIGHT'] },
-  { name: 'a', keys: ['A'] },
-  { name: 'b', keys: ['B'] },
-  { name: 'x', keys: ['X'] },
-  { name: 'y', keys: ['Y'] },
-  { name: 'right-b', keys: ['RIGHT', 'B'] },
-  { name: 'left-a', keys: ['LEFT', 'A'] },
-  { name: 'idle', keys: [] },
-  { name: 'start', keys: ['START'] },
+  // Movimento
+  { name: 'mover-cima', keys: ['UP'] },
+  { name: 'mover-baixo', keys: ['DOWN'] },
+  { name: 'mover-esquerda', keys: ['LEFT'] },
+  { name: 'mover-direita', keys: ['RIGHT'] },
+  // Ações do XFUSION
+  { name: 'atirar', keys: ['X'] },
+  { name: 'pular', keys: ['A'] },
+  { name: 'correr', keys: ['B'] },
+  { name: 'selecionar-item', keys: ['SELECT'] },
+  { name: 'cancelar-item', keys: ['Y'] },
+  { name: 'mira-cima', keys: ['R'] },
+  { name: 'mira-baixo', keys: ['L'] },
+  // Combinações úteis (movimento + ação)
+  { name: 'mover-direita-atirar', keys: ['RIGHT', 'X'] },
+  { name: 'mover-esquerda-atirar', keys: ['LEFT', 'X'] },
+  { name: 'pular-atirar', keys: ['A', 'X'] },
+  { name: 'correr-direita', keys: ['RIGHT', 'B'] },
+  { name: 'correr-esquerda', keys: ['LEFT', 'B'] },
+  // Controles auxiliares
+  { name: 'iniciar', keys: ['START'] },
+  { name: 'pausa', keys: [] },
 ];
 
 const GRID_W = 12;
