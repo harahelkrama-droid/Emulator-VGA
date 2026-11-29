@@ -5542,18 +5542,26 @@ export class LocalVisionAgent {
       if (isRegularBoss) {
         return e.dist < 300;
       }
+      // Durante a fuga com contador, drones aéreos animados acima da rota também são ameaça
+      // imediata (medido no vídeo da torre de escape: dois verdes vivos até TIME 00"01, a IA só
+      // atirava para a parede). Eles entrem como alvo próximo, sem pular o gate de rota.
+      const countdownAir =
+        wram.countdownActive && e.aiHandler !== 0 && e.dist < 170 && e.y < wram.samusY - 10;
       if (e.dist >= 136) {
-        if (!stalledWithHostiles || e.aiHandler === 0 || e.dist >= 260) return false;
+        if (!stalledWithHostiles && !countdownAir) return false;
+        if (!countdownAir && (e.aiHandler === 0 || e.dist >= 260)) return false;
         e.extendedByStall = true;
         return true;
       }
       const track = this.enemyTracks.get(e.slot);
       if (track && !track.hostileConfirmed && track.totalMoved <= 1 && track.seenTicks >= 4) {
         if (e.dist < 64 && Math.abs(e.y - wram.samusY) < 36) return true;
-        if (!stalledWithHostiles || e.aiHandler === 0) return false;
+        if (!stalledWithHostiles && !countdownAir) return false;
+        if (!countdownAir && e.aiHandler === 0) return false;
         e.extendedByStall = true;
         return true;
       }
+      if (countdownAir) e.extendedByStall = true;
       return true;
     })
     .sort((a, b) => a.dist - b.dist)[0];
@@ -5629,7 +5637,12 @@ export class LocalVisionAgent {
           nearbyEnemy = {
             ...locked,
             dist: lockedDist,
-            extendedByStall: !lockedIsBoss && lockedExtendedOk ? true : undefined,
+            extendedByStall:
+              !lockedIsBoss &&
+              (lockedExtendedOk ||
+                this.countdownAirThreat({ ...locked, dist: lockedDist }, wram))
+                ? true
+                : undefined,
           };
         }
       }
@@ -5977,7 +5990,10 @@ export class LocalVisionAgent {
         (!this.uSearch.active &&
           (this.progressStallTicks < 12 || Boolean(nearbyEnemy?.extendedByStall)))) &&
       !this.omegaVanishedDuringTimer &&
-      (!isEscapeCountdown || Boolean(nearbyEnemy && nearbyEnemy.hp >= 450))
+      (!isEscapeCountdown ||
+        Boolean(
+          nearbyEnemy && (nearbyEnemy.hp >= 450 || this.countdownAirThreat(nearbyEnemy, wram)),
+        ))
     ) {
       // Com chefe na sala a decisão é sua, não da exploração: sem este gate, ficar parado
       // mirando o ponto fraco contava como "sem progresso" e o agente trocava para EXPLORE.
@@ -6597,6 +6613,36 @@ export class LocalVisionAgent {
     return { keys, tempo: d.tempoMs, sceneLabel, reason };
   }
 
+  /**
+   * No contador de fuga, um mob comum só é ameaça de combate imediata quando está perto e
+   * acima/na faixa da Samus (drone aéreo da torre de escape, vivo até TIME 00"01 no vídeo).
+   * Chefes (HP ≥ 450) e entidades especiais seguem o outro gate; cenário/prop (aiHandler = 0)
+   * continua fora da mira.
+   */
+  private countdownAirThreat(
+    e: EnemyInfo & { dist: number },
+    wram: MetroidWramSnapshot,
+  ): boolean {
+    if (e.hp <= 0 || e.hp >= 450) return false;
+    if (e.aiHandler === 0) return false;
+    if (e.dist > 170) return false;
+    return e.y < wram.samusY - 8 || Math.abs(e.y - wram.samusY) <= 34;
+  }
+
+  /**
+   * Durante o contador, o combate aéreo não pode virar perseguição que abandona a rota:
+   * a tecla horizontal continua a da porta de saída; a mira sobe por UP separadamente.
+   */
+  private escapeRouteDir(wram: MetroidWramSnapshot): AIKey {
+    const door =
+      this.navTarget?.firstDoor != null
+        ? wram.doors.find((d) => d.key === this.navTarget!.firstDoor)
+        : undefined;
+    if (door && (door.side === 'LEFT' || door.side === 'RIGHT')) return door.side;
+    if (this.moveDir === 'LEFT' || this.moveDir === 'RIGHT') return this.moveDir;
+    return 'RIGHT';
+  }
+
   private executeCombatState(
     motionPct: number,
     wram: MetroidWramSnapshot,
@@ -6706,7 +6752,15 @@ export class LocalVisionAgent {
         // recipiente/prop que o feixe atual não quebra. Trocar vida e munição por isso foi o
         // "600+ ticks atirando no glass_tank com caindo HP" medido no playtest de 25 min.
         (track.combatTicks >= 90 && target.hp >= track.initHp - 1 && track.totalMoved <= 6);
-      if (staticWithoutProgress) {
+      // No contador de fuga o relógio é o recurso mais curto: um drone comum que não cai em
+      // ~30 ticks de feixe não pode segurar a decisão de combate — larga e volta à rota.
+      const countdownFizzle =
+        wram.countdownActive &&
+        target.hp < 450 &&
+        !this.isTrackedBoss(target) &&
+        track.combatTicks >= 30 &&
+        target.hp >= track.initHp - 1;
+      if (staticWithoutProgress || countdownFizzle) {
         track.ignoredAsStatic = true;
         return this.executeExploreState(motionPct, wram, false);
       }
@@ -6831,7 +6885,7 @@ export class LocalVisionAgent {
     // HP crítico (<25%) contra inimigo comum: não troca tiro, recua. Chefes e entidades
     // especiais seguem o roteiro do codex, que gerencia munição e janela de dano por conta.
     const criticalHp = wram.maxHealth > 0 && wram.health > 0 && wram.health < wram.maxHealth * 0.25;
-    if (criticalHp && !isBossEnemy) {
+    if (criticalHp && !isBossEnemy && !wram.countdownActive) {
       const retreatDir: AIKey = faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
       const keys: AIKey[] = [retreatDir];
       if (this.nextJump(target.y < wram.samusY - 24, 2)) keys.push(jumpKey);
@@ -6849,7 +6903,11 @@ export class LocalVisionAgent {
 
     // Com vida baixa, prioriza afastar-se do inimigo em vez de se aproximar
     let approachDir: AIKey;
-    if (lowHealth) {
+    if (wram.countdownActive && !isBossEnemy) {
+      // Fuga com contador: a tecla horizontal segue a porta de saída; não persegue o drone
+      // aéreo para longe da rota (a mira sobe em UP mais abaixo).
+      approachDir = this.escapeRouteDir(wram);
+    } else if (lowHealth) {
       approachDir = faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
     } else if (isBossEnemy && target.dist < 56) {
       approachDir = faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT';

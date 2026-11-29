@@ -58,6 +58,9 @@ interface SimRoom {
   /** filtro uniforme vermelho do alarme de fuga; faíscas são desenhadas por cima do pulso */
   redAlarm?: boolean;
   sparks?: Array<{ x: number; y: number }>;
+  /** drone aéreo comum da torre de fuga: deriva, está vivo, aiHandler animado e toma dano do
+   * feixe básico (o vídeo da fuga mostrava dois verdes vivos até TIME 00"01) */
+  drone?: { x: number; y: number; vx: number; hp: number; maxHp: number };
 }
 
 let passed = 0;
@@ -247,6 +250,16 @@ class World {
         }
       }
     }
+    // drone aéreo da fuga (anel verde-neon pequeno, como os verdes da torre do vídeo)
+    const drRoom = this.room(this.cur).drone;
+    if (drRoom && drRoom.hp > 0) {
+      for (let y = -7; y <= 7; y++) {
+        for (let x = -9; x <= 9; x++) {
+          if ((x * x) / 81 + (y * y) / 49 > 1) continue;
+          put(Math.round(drRoom.x) + x, Math.round(drRoom.y) + y, [70, 225, 96]);
+        }
+      }
+    }
     // Samus
     rect(this.sx - 6, this.sy - 14, this.sx + 6, this.sy + 2, [230, 90, 60]);
     const currentRoom = this.room(this.cur);
@@ -285,6 +298,21 @@ class World {
     if (met) {
       const rad = met.big ? 22 : 20;
       enemies.push({ slot: 7, id: 0x2ae, x: Math.round(met.x), y: Math.round(met.y), xRadius: rad, yRadius: rad, hp: met.big ? 120 : 400, props: 0, extraProps: 0, aiHandler: 0x8000 });
+    }
+    const dr = room.drone;
+    if (dr && dr.hp > 0) {
+      enemies.push({
+        slot: 5,
+        id: 0x0d01,
+        x: Math.round(dr.x),
+        y: Math.round(dr.y),
+        xRadius: 9,
+        yRadius: 7,
+        hp: dr.hp,
+        props: 0,
+        extraProps: 0,
+        aiHandler: 0x0001,
+      });
     }
     if ((room.bossHp ?? 0) > 0) {
       enemies.push({ slot: 0, id: 0x1234, x: 192, y: 112, xRadius: 22, yRadius: 22, hp: room.bossHp as number, props: 0, extraProps: 0, aiHandler: 0x8000 });
@@ -386,6 +414,20 @@ class World {
     if (metRoom) {
       metRoom.x += metRoom.vx;
       if (metRoom.x < -30 || metRoom.x > W + 30) this.room(this.cur).metroid = undefined;
+    }
+
+    // drone da fuga: deriva de um lado a outro; o feixe (X) perto dele abaixo/ao lado causa dano
+    const drRoom = this.room(this.cur).drone;
+    if (drRoom) {
+      drRoom.x += drRoom.vx;
+      if (drRoom.x < 24 || drRoom.x > W - 24) drRoom.vx = -drRoom.vx;
+      if (
+        keys.has('X') &&
+        Math.abs(this.sx - drRoom.x) < 34 &&
+        Math.abs(this.sy - drRoom.y) < 44
+      ) {
+        drRoom.hp = Math.max(0, drRoom.hp - 6);
+      }
     }
 
     // pisar na lava dói (e é isto que o agente tem que evitar); com Gravity Suit é só um
@@ -1290,6 +1332,53 @@ section('S. Passagem lateral baixa: entrar em Morph Ball quando o teto bloqueia 
   check(
     'a regra de passagem baixa só vale para portas laterais',
     !shouldMorphToEnterSideDoor({ key: 'UP@8:0-0', side: 'UP', bx: 8, by: 3 }, true, 0x8),
+  );
+}
+
+/* ===== T. Fuga com contador: drone aéreo acima da rota é mirado com feixe leve, sem míssil,
+   e a rota da porta de saída continua pressionada (vídeo da torre: dois verdes vivos até
+   TIME 00"01 enquanto a IA atirava para a parede) ===== */
+section('T. Fuga com contador: engajar o drone aéreo sem abandonar a rota de saída');
+{
+  const w = new World();
+  w.link(0x10, 0x20, 'PINK');
+  w.countdownActive = true;
+  w.countdownSeconds = 20;
+  w.room(0x10).drone = { x: 84, y: 86, vx: 1, hp: 36, maxHp: 36 };
+  w.sx = 70;
+  w.sy = FLOOR_Y;
+  const agent = new LocalVisionAgent();
+  (agent as unknown as { menuArmAfterTicks: number }).menuArmAfterTicks = 0;
+  const acts: AIAction[] = [];
+  let deathTick = -1;
+  for (let t = 0; t < 260; t++) {
+    const a = agent.decide(w.frame(), 'action', 'Difícil', w.wram());
+    acts.push(a);
+    w.apply(a);
+    if (deathTick < 0 && (w.room(0x10).drone?.hp ?? 1) <= 0) deathTick = t;
+  }
+  const drone = w.room(0x10).drone!;
+  const combat = acts.filter(
+    (a) => a.snapshot?.mode === 'COMBAT' || (a.sceneLabel ?? '').startsWith('Combate'),
+  );
+  const aimedBeam = combat.filter((a) => ks(a).includes('UP') && ks(a).includes('X'));
+  const routeRight = acts.filter((a) => ks(a).includes('RIGHT')).length;
+  const retreatLeft = acts.filter((a) => ks(a).includes('LEFT')).length;
+  const selectTicks = acts.filter((a) => ks(a).includes('SELECT')).length;
+  check('o drone aéreo acima da rota vira alvo de combate durante o contador', combat.length >= 6, `${combat.length} ticks COMBAT`);
+  check('a mira sobe (UP) e o feixe (X) bate no drone acima', aimedBeam.length >= 3, `${aimedBeam.length} ticks mirando UP+X`);
+  check('o drone perdeu HP com o feixe básico', drone.hp < drone.maxHp, `${drone.hp}/${drone.maxHp}`);
+  check('o drone é eliminado em poucos ticks (não segura a decisão)', drone.hp === 0, `hp=${drone.hp}`);
+  check('nenhum míssil/seleção gasta em mob comum de fuga', selectTicks === 0 && w.missiles === 4, `SELECT=${selectTicks} · mísseis=${w.missiles}`);
+  check('a tecla da rota de saída (RIGHT) domina o recuo (LEFT)', routeRight > retreatLeft, `RIGHT=${routeRight} · LEFT=${retreatLeft}`);
+  check(
+    'depois que o drone cai, a decisão não fica presa em COMBAT vazio',
+    deathTick < 0 ||
+      acts
+        .slice(deathTick + 12)
+        .filter((a) => a.snapshot?.mode === 'COMBAT' || (a.sceneLabel ?? '').startsWith('Combate'))
+        .length <= 4,
+    `deathTick=${deathTick}`,
   );
 }
 
