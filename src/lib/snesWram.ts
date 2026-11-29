@@ -486,12 +486,20 @@ export async function readMetroidWram(ttlMs = 0): Promise<MetroidWramSnapshot | 
     const menuCursor = state[base + 0x0745] ?? 0;
     const timerStatus = u16(0x0943);
     const bcdToInt = (b: number) => ((b >> 4) & 0x0f) * 10 + (b & 0x0f);
+    const bcdValid = (b: number) => ((b >> 4) & 0x0f) <= 9 && (b & 0x0f) <= 9;
     const timerSecByte = state[base + 0x0946] ?? 0;
     const timerMinByte = state[base + 0x0947] ?? 0;
-    const countdownActive = timerStatus > 0 && timerStatus < 0x0100;
-    const countdownSeconds = countdownActive
-      ? Math.max(0, bcdToInt(timerMinByte) * 60 + bcdToInt(timerSecByte))
-      : 0;
+    // Falso-positivo medido no site ao vivo: $0943 fica com byte baixo não-nulo em salas comuns
+    // da Ceres (dado de script/posição), e a regra antiga `0 < status < 0x100` ligava o modo Fuga
+    // sem relógio visível. Exigimos BCD válido em minuto/segundo e tempo restante > 0 — o timer
+    // real de auto-destruição escreve BCD em $0946/$0947, e o harness de playtest injeta os mesmos
+    // três bytes, então a cobertura do modo fuga continua válida.
+    const timerBcdValid =
+      bcdValid(timerSecByte) && bcdValid(timerMinByte) && bcdToInt(timerSecByte) <= 59;
+    const countdownSecondsRaw = bcdToInt(timerMinByte) * 60 + bcdToInt(timerSecByte);
+    const countdownActive =
+      timerStatus > 0 && timerStatus < 0x0100 && timerBcdValid && countdownSecondsRaw > 0;
+    const countdownSeconds = countdownActive ? Math.max(0, countdownSecondsRaw) : 0;
 
     const controls: MetroidControlsBinding = {
       shoot: decodeSnesMaskToKey(u16(0x09b2), 'X'),
