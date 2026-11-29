@@ -1382,6 +1382,29 @@ section('T. Fuga com contador: engajar o drone aéreo sem abandonar a rota de sa
   );
 }
 
+/* ===== U. Fallback sem batente: sem tiro na parede e sem pulo ocioso para o teto ===== */
+section('U. Sala sem saída alcançável: varrer lateral, não atirar no ar nem subir à toa');
+{
+  // Prólogo sem energia/munique: sala sem portas nem inimigos força o fallback de exploração.
+  const w = new World();
+  w.itemsMask = 0;
+  w.missiles = 0;
+  w.maxMissiles = 0;
+  const { actions } = run(w, 320);
+  const fallback = actions.filter((a) => (a.sceneLabel ?? '').includes('Exploração ativa'));
+  const uSearch = actions.filter((a) => (a.sceneLabel ?? '').includes('Busca em U'));
+  const fbX = fallback.filter((a) => ks(a).includes('X')).length;
+  const fbA = fallback.filter((a) => ks(a).includes('A')).length;
+  const usX = uSearch.filter((a) => ks(a).includes('X')).length;
+  const selectTicks = actions.filter((a) => ks(a).includes('SELECT')).length;
+  const horiz = actions.filter((a) => ks(a).includes('LEFT') || ks(a).includes('RIGHT')).length;
+  check('fallback sem alvo não dispara feixe na parede', fbX === 0, `${fbX} tiros X no fallback`);
+  check('fallback sem porta superior não pula periodicamente para o teto', fbA === 0, `${fbA} pulsos A no fallback`);
+  check('a busca em U também não atira sem inimigo/porta', usX === 0, `${usX} tiros X na busca em U`);
+  check('não gira SELECT sem munição', selectTicks === 0, `${selectTicks} SELECT`);
+  check('a varredura horizontal continua procurando a saída', horiz > 120, `${horiz} ticks com direção`);
+}
+
 console.log(
   failures.length === 0
     ? `\n\x1b[1m\x1b[32mSIMULAÇÃO DE NAVEGAÇÃO OK\x1b[0m  · ${passed} verificações\n`
