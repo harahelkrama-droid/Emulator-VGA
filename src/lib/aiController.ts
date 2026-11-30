@@ -1,5 +1,10 @@
 import { sendGameInput } from './emulatorBridge';
+import { loadAiQTable, saveAiQTable } from './aiQDb';
 import type { GameKey } from '../types/emulator';
+
+// Reexporta os helpers de persistência para o bundle dos testes comportamentais
+// (playtest/controllerCheck.mjs) exercitar a degradação sem IndexedDB.
+export { loadAiQTable, saveAiQTable } from './aiQDb';
 
 /**
  * Controlador de IA que joga o jogo no navegador de verdade.
@@ -31,10 +36,6 @@ import type { GameKey } from '../types/emulator';
  * - Expõe diagnósticos (captureOk, captureMiss, decisions, lastAction, fase...).
  */
 
-// Esquema de controles definido pelo usuário (XFUSION - CONTROLLER SETTING):
-//   Atirar: X | Pular: A | Correr: B | Selecionar Item: SELECT
-//   Cancelar Item: Y | Mirar para Cima: R | Mirar para Baixo: L
-// Direcional (UP/DOWN/LEFT/RIGHT) + START são os controles de navegação padrão.
 type Action = { name: string; keys: Exclude<GameKey, 'NONE'>[] };
 
 export const ACTIONS: Action[] = [
@@ -112,6 +113,7 @@ export class AiController {
   private prevGrid: Uint8Array | null = null;
   private lastGridKey: string | null = null;
   private repeatGrid = 0;
+  private stuckCount = 0;
   private timer: number | null = null;
   private currentKeys: Exclude<GameKey, 'NONE'>[] = [];
   private readonly eps = 0.1; // exploração pequena: o cérebro é o planificador
@@ -120,7 +122,6 @@ export class AiController {
   private decisions = 0;
   private captureOk = 0;
   private captureMiss = 0;
-  private stuckCount = 0;
   private onStats?: (stats: AiStats) => void;
 
   // Caches de canvas offscreen (WebGL-safe) — evita alocação a cada decisão.
@@ -145,6 +146,10 @@ export class AiController {
   private defensiveUntil = 0;
   private defensiveTick = 0;
   private mapPending = 0;
+  private lastHpRatio = 1;
+  private lastState: string | null = null;
+  private lastAction: number | null = null;
+  private qLoaded = false;
 
   // Planificador de rota
   private routeDir: 'LEFT' | 'RIGHT' | null = null;
@@ -176,7 +181,17 @@ export class AiController {
       window.clearInterval(this.timer);
       this.timer = null;
     }
+    this.persistQ();
     this.releaseAll();
+  }
+
+  /** Grava a tabela Q atual no IndexedDB (fire-and-forget, nunca trava o loop). */
+  private persistQ(): void {
+    const rows = Array.from(this.q.entries());
+    if (rows.length === 0) return;
+    void saveAiQTable(rows).catch(() => {
+      // Falha de armazenamento: a IA segue jogando sem persistir.
+    });
   }
 
   /** Mantém as teclas seguradas entre decisões: só solta o que saiu e
@@ -232,7 +247,6 @@ export class AiController {
         best = c;
       }
     });
-    // Fallback: qualquer canvas dentro do player
     if (!best) {
       const any = document.querySelector<HTMLCanvasElement>('#emulator canvas');
       if (any) best = any;
@@ -263,7 +277,7 @@ export class AiController {
       const r = img.data[i * 4];
       const g = img.data[i * 4 + 1];
       const b = img.data[i * 4 + 2];
-      grid[i] = Math.min(15, Math.round(((r + g + b) / 3 / 17)));
+      grid[i] = Math.min(15, Math.round((r + g + b) / 3 / 17));
     }
     return grid;
   }
@@ -415,12 +429,11 @@ export class AiController {
     return row;
   }
 
-  private decide(): void {
+  decide(): void {
     try {
       this.runDecision();
     } catch {
-      // Qualquer erro na captura/decisão não deve parar o loop nem impedir
-      // o diagnóstico de aparecer.
+      // Qualquer erro de captura/decisão não deve parar o loop.
     }
     this.emitStats();
   }
@@ -433,12 +446,13 @@ export class AiController {
       // botão (não-idle) para garantir que o emulador é de fato conduzido.
       this.captureMiss++;
       const actionIdx = this.randomNonIdle();
-      this.applyAction(ACTIONS[actionIdx].keys);
       this.lastAction = actionIdx;
-      this.emitStats();
+      this.applyAction(ACTIONS[actionIdx].keys);
+      this.decisions++;
       return;
     }
     this.captureOk++;
+    const hud = this.captureHud();
     const state = this.gridKey(grid);
     const features = this.analyze(grid);
 
@@ -511,6 +525,9 @@ export class AiController {
     this.lastAction = actionIdx;
     this.applyChosenAction(actionIdx);
     this.decisions++;
+    if (this.phase === 'play') this.gameplayTicks++;
+    // Persistência periódica da tabela Q (a cada ~22 s de jogo).
+    if (this.decisions % 75 === 0) this.persistQ();
   }
 
   /** Boot = título/menu; PLAY = barra de energia sustentada; MENU = voltou
@@ -638,7 +655,7 @@ export class AiController {
     return this.plannerAction(f);
   }
 
-  /** Escolhe uma ação aleatória que não seja 'pausa' (para sair travado). */
+  /** Escolhe uma ação aleatória que não seja 'idle' (para sair travado). */
   private randomNonIdle(): number {
     const nonIdle: number[] = [];
     ACTIONS.forEach((a, i) => {

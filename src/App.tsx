@@ -37,6 +37,15 @@ export default function App() {
       .finally(() => setLoadingGames(false));
   }, []);
 
+  // Deep link: abrir direto no player com #active-player (útil para testes e compartilhamento)
+  useEffect(() => {
+    if (loadingGames || activeGame || !games[0]) return;
+    if (window.location.hash === '#active-player') {
+      handleStartGame(games[0]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadingGames, activeGame, games]);
+
   const handleOpenLocalRom = (file: File | undefined) => {
     if (!file) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';

@@ -503,7 +503,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="flex items-center gap-3">
           {aiStats && (
             <span className="font-mono-data text-[11px] text-[#fbbf24]">
-              IA: dec={aiStats.decisions} capOK={aiStats.captureOk} capMiss={aiStats.captureMiss} · {aiStats.lastAction}
+              IA [{aiStats.phase}] {aiStats.lastAction} · decisões {aiStats.decisions} · itens{' '}
+              {aiStats.pickups} · HP {Math.round(aiStats.hpRatio * 100)}% · movimentos{' '}
+              {aiStats.movementTicks} · morfo {aiStats.morphTicks} · slot {aiStats.selectTicks} · mapas{' '}
+              {aiStats.mapOpens} · capOK {aiStats.captureOk}/miss {aiStats.captureMiss}
             </span>
           )}
           {visionStats && (
