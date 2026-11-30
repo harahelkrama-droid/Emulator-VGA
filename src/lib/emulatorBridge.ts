@@ -49,6 +49,11 @@ export const KEYBOARD_MAP: Record<Exclude<GameKey, 'NONE'>, { key: string; code:
 };
 
 let currentHeldKeys = new Set<Exclude<GameKey, 'NONE'>>();
+// O runtime do EmulatorJS (loader.js + emulator.min.js) declara const globais
+// no escopo do script clássico; reinjetar o arquivo em um remount causa
+// "SyntaxError: Identifier já declarado" e aborta o núcleo. Uma vez carregado,
+// reaproveitamos o runtime em vez de injetar de novo.
+let ejsRuntimeInjected = false;
 
 export function ensureWebGLPreserveBuffer(): void {
   if (typeof window === 'undefined' || window.__retroplayGlPatched) return;
@@ -110,6 +115,9 @@ export function destroyEmulator(): void {
   }
   const oldScript = document.getElementById('ejs-script');
   if (oldScript) oldScript.remove();
+  document.head
+    .querySelectorAll('script[src*="/data/loader.js"], script[src*="/data/emulator.min.js"], script[src*="/data/src/"]')
+    .forEach((s) => s.remove());
   const mount = document.getElementById('emulator-mount');
   if (mount) mount.innerHTML = '';
   delete window.EJS_emulator;
@@ -137,7 +145,10 @@ export function mountEmulator(options: {
   window.EJS_player = '#emulator';
   window.EJS_core = ext === 'gba' ? 'gba' : 'snes';
   window.EJS_gameUrl = options.gameUrl;
-  window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+  // Runtime e núcleos servidos localmente em /data (vendor do EmulatorJS),
+  // com fallbacks de CDN apenas para o loader. Caminho relativo para funcionar
+  // no dev server e no GitHub Pages (subpasta).
+  window.EJS_pathtodata = 'data/';
   window.EJS_startOnLoaded = true;
   window.EJS_language = 'pt-BR';
   window.EJS_color = '#6ee7b7';
@@ -187,6 +198,7 @@ export function mountEmulator(options: {
   }, 350);
 
   const EJS_MIRRORS = [
+    'data/loader.js',
     'https://cdn.emulatorjs.org/stable/data/loader.js',
     'https://cdnjs.cloudflare.com/ajax/libs/emulatorjs/3.1.0/loader.js',
     'https://cdn.jsdelivr.net/npm/emulatorjs@3.1.0/dist/loader.js',
@@ -195,6 +207,15 @@ export function mountEmulator(options: {
   let mirrorIndex = 0;
   const tryLoadMirror = () => {
     if (cancelled) return;
+    if (ejsRuntimeInjected) {
+      // Runtime já carregado nesta página: não reinjetar scripts. Se houver
+      // um núcleo vivo, reinicia o jogo e sinaliza pronto; senão o poll de
+      // prontos acompanha a inicialização em andamento.
+      const gm = getEmulatorGameManager();
+      if (gm && typeof gm.restart === 'function') gm.restart();
+      if (isEmulatorReady()) options.onReady();
+      return;
+    }
     const src = EJS_MIRRORS[mirrorIndex];
     const script = document.createElement('script');
     script.id = 'ejs-script';
@@ -211,6 +232,7 @@ export function mountEmulator(options: {
       options.onError('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão.');
     };
     script.onload = () => {
+      ejsRuntimeInjected = true;
       // script carregado com sucesso; o poll de isEmulatorReady já está rodando
     };
     document.body.appendChild(script);

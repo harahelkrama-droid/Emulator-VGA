@@ -1,0 +1,631 @@
+{
+  "boot_ready": false,
+  "button_clicked": null,
+  "diagnostics": {
+    "url": "http://localhost:3000/#active-player",
+    "title": "RetroPlay — Emulador SNES e GBA",
+    "firstBodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+    "runtime": {
+      "ejsRuntime": "function",
+      "ejsEmulator": "object",
+      "dbNames": [
+        "/data/saves",
+        "EmulatorJS-core",
+        "EmulatorJS-roms",
+        "RetroPlaySaves"
+      ],
+      "canvasCount": 0,
+      "webgl2": false,
+      "webgl1": false,
+      "glVendor": null,
+      "glRenderer": null
+    }
+  },
+  "samples": [
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 0,
+      "stats": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 5,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 10,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 15,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 20,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 25,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 30,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 35,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 40,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 45,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 50,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 55,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 60,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    },
+    {
+      "t": 65,
+      "stats": null,
+      "decisions": null,
+      "coreActive": false,
+      "loadingCore": true,
+      "failureVisible": false,
+      "emulatorText": "Settings\nFailed to start game",
+      "bodySnippet": "RetroPlay\nBiblioteca\nEmulador\nAbrir ROM\nEmulador SNES e GBA no navegador.\n\nJogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste navegador. Sem dependências de API e sem jogador automático — é você no controle.\n\nBiblioteca\n\n1 título disponível · GBA e SNES\n\nSuper Metroid\nSuper Nintendo\nJogar\nSuper Metroid\n\nSuper Nintendo · Carregando núcleo\n\nControle Touch\nIA Jogar\nTela cheia\nFechar\nSettings\nFailed to start game\nInicializando núcleo do emulador…\nSNES\nSave States locais\n\nSlot 1 vazio · Slot 2 vazio · neste navegador\n\nSalvar 1\nSalvar 2\nCarregar 1\nCarregar 2\nReiniciar jogo",
+      "button": {
+        "text": "IA Jogar",
+        "disabled": true
+      },
+      "canvas": []
+    }
+  ],
+  "decisions_series": [],
+  "distinct_canvas_hashes": 0,
+  "nonblack_min": 0,
+  "nonblack_max": 0,
+  "best_canvas": {},
+  "relevant_events": [
+    {
+      "kind": "exception",
+      "text": "[debug] [vite] connecting..."
+    },
+    {
+      "kind": "exception",
+      "text": "[debug] [vite] connected."
+    },
+    {
+      "kind": "exception",
+      "text": "[info] %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold"
+    },
+    {
+      "kind": "exception",
+      "text": "[log] Loading language pt-BR"
+    },
+    {
+      "kind": "exception",
+      "text": "[log] Missing language pt-BR !!"
+    },
+    {
+      "kind": "exception",
+      "text": "[warning] Failed to start game TypeError: Cannot read properties of undefined (reading 'GLctx')\n    at Object.deleteContext (blob:http://localhost:3000/56328f7d-be97-48d9-885c-7861aa6f7117:13:148306)\n    at _emscripten_webgl_destroy_context (blob:http://localhost:3000/56328f7d-be97-48d9-885c-7861aa6f7117:13:229662)\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[5520]:0x49ecbc\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[5559]:0x4a5108\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[1543]:0x1d4e57\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[2428]:0x2f4026\n    at ret.<computed> (blob:http://localhost:3000/56328f7d-be97-48d9-885c-7861aa6f7117:13:235877)\n    at invoke_viiii (blob:http://localhost:3000/56328f7d-be97-48d9-885c-7861aa6f7117:13:278791)\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[1311]:0x10d2ee\n    at blob:http://localhost:3000/60d201c4-a45c-4016-91fa-e37ce7ec4255:wasm-function[1153]:0xe74a7"
+    },
+    {
+      "kind": "exception",
+      "text": "[log] Failed to start game"
+    },
+    {
+      "kind": "exception",
+      "text": "[warning] RuntimeError: Aborted(undefined). Build with -sASSERTIONS for more info.\n    at Object.abort (blob:http://localhost:3000/56328f7d-be97-48d9-885c-7861aa6f7117:13:3089)\n    at http://localhost:3000/data/emulator.min.js:1:417866"
+    }
+  ],
+  "network_responses": [
+    {
+      "url": "/games.json",
+      "status": 200
+    },
+    {
+      "url": "/games/Super%20Metroid.sfc",
+      "status": 200
+    },
+    {
+      "url": "/data/loader.js",
+      "status": 200
+    },
+    {
+      "url": "/data/emulator.min.js",
+      "status": 200
+    },
+    {
+      "url": "/data/emulator.min.css",
+      "status": 200
+    },
+    {
+      "url": "/data/localization/pt-BR.json",
+      "status": 200
+    },
+    {
+      "url": "https://cdn.emulatorjs.org/stable/data/version.json",
+      "status": 200
+    },
+    {
+      "url": "/data/cores/reports/snes9x.json",
+      "status": 200
+    },
+    {
+      "url": "/data/compression/extract7z.js",
+      "status": 200
+    },
+    {
+      "url": "/games/Super%20Metroid.sfc",
+      "status": 200
+    }
+  ],
+  "network_failures": [
+    {
+      "url": "2732.61",
+      "error": "net::ERR_ABORTED",
+      "type": "Fetch"
+    }
+  ]
+}

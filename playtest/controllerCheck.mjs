@@ -45,6 +45,7 @@ const offCanvas = makeCanvas(12, 10);
 globalThis.window = { setInterval: () => 0, clearInterval: () => {}, EJS_emulator: undefined };
 globalThis.document = {
   querySelector: () => mainCanvas,
+  querySelectorAll: () => [mainCanvas],
   createElement: () => offCanvas,
   dispatchEvent: () => {},
 };

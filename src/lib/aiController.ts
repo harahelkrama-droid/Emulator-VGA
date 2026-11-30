@@ -4,53 +4,57 @@ import type { GameKey } from '../types/emulator';
 /**
  * Controlador de IA que joga o jogo no navegador de verdade.
  *
- * Como o EmulatorJS não expomos a RAM do jogo para o lado cliente, a IA usa
- * a **visão por framebuffer**: captura o canvas do emulador, reduz a uma
- * grade coarse de luminância e usa como estado. A decisão é feita por
- * Q-learning online (exploração + recompensa por movimento e por estados
- * novos), rodando em loop com frame skipping.
+ * O EmulatorJS não expõe a RAM do cliente; a IA usa:
+ *  * framebuffer em grade (Q-learning online) como estado;
+ *  * leitura de pixel do HUD (barra verde de energia, flash vermelho de dano,
+ *    faixa clara de banner de item);
+ *  * máquina de fases que sai do título/menu (START/A como o humano confirma
+ *    no vídeo) e só passa a explorar quando a barra de energia aparece.
  *
- * Robustez:
- * - Captura tenta vários seletores e pega o canvas maior (o de jogo).
- * - Se a tela não muda por vários ciclos (travada), força uma ação nova
- *   não-idle para sair do ponto morto.
- * - Expõe diagnósticos (captureOk, captureMiss, decisions, lastAction).
+ * Táticas do jogador humano reproduzidas aqui:
+ *  * avançar pelo menu e cortar cenas com A;
+ *  * manter direção segurada entre decisões (caminha de verdade, não dá toques);
+ *  * HP baixo vira kite defensivo (pulo, tiro, recuar atirando, corrida-pulo);
+ *  * banner/barra crescendo = item coletado; em seguida volta a explorar;
+ *  * travamento na mesma imagem → abre o mapa (START) e troca de direção;
+ *  * Morfosfera (DOWN+B) e troca de slot (SELECT) em uso periódico;
+ *  * sempre existe uma direção de movimento, nunca ociosa; se a captura falhar,
+ *    a IA ainda pressiona uma ação não-idle para não ficar travada.
+ *
+ * Robustez de captura:
+ *  * lê o maior canvas dentro de #emulator (o de jogo);
+ *  * nunca chama getContext('2d') no canvas WebGL do EJS (isso invalida o
+ *    contexto GL): pinta-se o framebuffer num canvas 2D offscreen;
+ *  * qualquer erro de captura/decisão é engolido para o loop nunca travar e
+ *    as estatísticas continuam aparecendo.
  */
 
-// Esquema de controles definido pelo usuário (XFUSION - CONTROLLER SETTING):
-//   Atirar: X | Pular: A | Correr: B | Selecionar Item: SELECT
-//   Cancelar Item: Y | Mirar para Cima: R | Mirar para Baixo: L
-// Direcional (UP/DOWN/LEFT/RIGHT) + START são os controles de navegação padrão.
 type Action = { name: string; keys: Exclude<GameKey, 'NONE'>[] };
 
 const ACTIONS: Action[] = [
-  // Movimento
-  { name: 'mover-cima', keys: ['UP'] },
-  { name: 'mover-baixo', keys: ['DOWN'] },
-  { name: 'mover-esquerda', keys: ['LEFT'] },
-  { name: 'mover-direita', keys: ['RIGHT'] },
-  // Ações do XFUSION
-  { name: 'atirar', keys: ['X'] },
-  { name: 'pular', keys: ['A'] },
-  { name: 'correr', keys: ['B'] },
-  { name: 'selecionar-item', keys: ['SELECT'] },
-  { name: 'cancelar-item', keys: ['Y'] },
-  { name: 'mira-cima', keys: ['R'] },
-  { name: 'mira-baixo', keys: ['L'] },
-  // Combinações úteis (movimento + ação)
-  { name: 'mover-direita-atirar', keys: ['RIGHT', 'X'] },
-  { name: 'mover-esquerda-atirar', keys: ['LEFT', 'X'] },
-  { name: 'pular-atirar', keys: ['A', 'X'] },
-  { name: 'correr-direita', keys: ['RIGHT', 'B'] },
-  { name: 'correr-esquerda', keys: ['LEFT', 'B'] },
-  // Controles auxiliares
-  { name: 'iniciar', keys: ['START'] },
-  { name: 'pausa', keys: [] },
+  { name: 'up', keys: ['UP'] },
+  { name: 'down', keys: ['DOWN'] },
+  { name: 'left', keys: ['LEFT'] },
+  { name: 'right', keys: ['RIGHT'] },
+  { name: 'a', keys: ['A'] },
+  { name: 'b', keys: ['B'] },
+  { name: 'x', keys: ['X'] },
+  { name: 'y', keys: ['Y'] },
+  { name: 'run-jump', keys: ['RIGHT', 'B'] },
+  { name: 'back-fire', keys: ['LEFT', 'A'] },
+  { name: 'morph', keys: ['DOWN', 'B'] },
+  { name: 'select', keys: ['SELECT'] },
+  { name: 'up-jump', keys: ['UP', 'B'] },
+  { name: 'idle', keys: [] },
+  { name: 'start', keys: ['START'] },
+  { name: 'right-fire', keys: ['RIGHT', 'A'] },
 ];
 
 const GRID_W = 12;
 const GRID_H = 10;
-const DECISION_MS = 200; // intervalo entre decisões (~12 frames)
+const DECISION_MS = 300; // ~18 frames por decisão
+
+type Phase = 'boot' | 'play' | 'menu';
 
 interface HudReadout {
   green: number;
@@ -64,15 +68,15 @@ export class AiController {
   private prevGrid: Uint8Array | null = null;
   private lastGridKey: string | null = null;
   private repeatGrid = 0;
+  private stuckCount = 0;
   private timer: number | null = null;
   private currentKeys: Exclude<GameKey, 'NONE'>[] = [];
-  private readonly eps = 0.4;
+  private readonly eps = 0.35;
   private readonly alpha = 0.3;
   private readonly gamma = 0.9;
   private decisions = 0;
   private captureOk = 0;
   private captureMiss = 0;
-  private stuckCount = 0;
   private onStats?: (stats: AiStats) => void;
 
   // Máquina de fases + telemetria humana
@@ -93,6 +97,9 @@ export class AiController {
   private defensiveUntil = 0;
   private defensiveTick = 0;
   private mapPending = 0;
+  private lastHpRatio = 1;
+  private lastState: string | null = null;
+  private lastAction: number | null = null;
 
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
@@ -137,9 +144,12 @@ export class AiController {
 
   /** Encontra o canvas de jogo: o maior canvas dentro de #emulator. */
   private findGameCanvas(): HTMLCanvasElement | null {
-    const candidates = document.querySelectorAll<HTMLCanvasElement>(
-      '#emulator canvas, #emulator video, #emulator [data-canvas] canvas',
-    );
+    let candidates: NodeListOf<HTMLCanvasElement> | HTMLCanvasElement[] = [];
+    try {
+      candidates = document.querySelectorAll<HTMLCanvasElement>('#emulator canvas, #emulator video');
+    } catch {
+      candidates = [];
+    }
     let best: HTMLCanvasElement | null = null;
     let bestArea = 0;
     candidates.forEach((c) => {
@@ -149,7 +159,6 @@ export class AiController {
         best = c;
       }
     });
-    // Fallback: qualquer canvas dentro do player
     if (!best) {
       const any = document.querySelector<HTMLCanvasElement>('#emulator canvas');
       if (any) best = any;
@@ -160,14 +169,12 @@ export class AiController {
   private captureGrid(): Uint8Array | null {
     const canvas = this.findGameCanvas();
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-
-    // O canvas do EmulatorJS é WebGL. Não se adquire contexto 2D nele (retorna
-    // null). Pinta-se esse canvas WebGL num canvas offscreen 2D e lê-se os
-    // pixels daí. Funciona porque o bridge define preserveDrawingBuffer: true.
+    // O canvas do EJS é WebGL: nunca chamamos getContext('2d') nele próprio
+    // (isso invalida o contexto GL). Desenhamos em um 2D offscreen.
     const off = document.createElement('canvas');
     off.width = GRID_W;
     off.height = GRID_H;
-    const offCtx = off.getContext('2d');
+    const offCtx = off.getContext('2d', { willReadFrequently: true });
     if (!offCtx) return null;
     try {
       offCtx.drawImage(canvas, 0, 0, GRID_W, GRID_H);
@@ -180,7 +187,7 @@ export class AiController {
       const r = img.data[i * 4];
       const g = img.data[i * 4 + 1];
       const b = img.data[i * 4 + 2];
-      grid[i] = Math.min(15, Math.round(((r + g + b) / 3 / 17)));
+      grid[i] = Math.min(15, Math.round((r + g + b) / 3 / 17));
     }
     return grid;
   }
@@ -188,13 +195,22 @@ export class AiController {
   /** HUD pelo framebuffer: faixa verde de energia, flash vermelho de dano,
    *  faixa superior clara (banner de item adquirido). */
   private captureHud(): HudReadout | null {
-    const canvas = document.querySelector<HTMLCanvasElement>('#emulator canvas');
+    const canvas = this.findGameCanvas();
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
     const w = canvas.width;
     const h = canvas.height;
-    const img = ctx.getImageData(0, 0, w, h);
+    // Leitura por 2D offscreen para não disputar o contexto WebGL do EJS.
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const offCtx = off.getContext('2d', { willReadFrequently: true });
+    if (!offCtx) return null;
+    try {
+      offCtx.drawImage(canvas, 0, 0, w, h);
+    } catch {
+      return null;
+    }
+    const img = offCtx.getImageData(0, 0, w, h);
     const topRows = Math.max(4, Math.floor(h * 0.12));
     let green = 0;
     let red = 0;
@@ -230,12 +246,11 @@ export class AiController {
     return row;
   }
 
-  private decide(): void {
+  decide(): void {
     try {
       this.runDecision();
     } catch {
-      // Qualquer erro na captura/decisão não deve parar o loop nem impedir
-      // o diagnóstico de aparecer.
+      // Qualquer erro de captura/decisão não deve parar o loop.
     }
     this.emitStats();
   }
@@ -243,17 +258,17 @@ export class AiController {
   private runDecision(): void {
     const grid = this.captureGrid();
     if (!grid) {
-      // Captura falhou: NÃO retornar sem ação. A IA sempre pressiona um
-      // botão (não-idle) para garantir que o emulador é de fato conduzido
-      // e não trava indefinidamente.
+      // Captura falhou: NÃO ficar sem ação. A IA sempre pressiona um botão
+      // não-idle para manter o emulador conduzido.
       this.captureMiss++;
       const actionIdx = this.randomNonIdle();
-      this.applyAction(ACTIONS[actionIdx].keys);
       this.lastAction = actionIdx;
-      this.emitStats();
+      this.applyAction(ACTIONS[actionIdx].keys);
+      this.decisions++;
       return;
     }
     this.captureOk++;
+    const hud = this.captureHud();
     const state = this.gridKey(grid);
 
     // Recompensa base: diferença de frame + bônus de estado novo
@@ -301,20 +316,13 @@ export class AiController {
       row[this.lastAction] += this.alpha * (reward + this.gamma * bestNext - row[this.lastAction]);
     }
 
-    // Escolhe ação (epsilon-greedy)
-    let actionIdx = this.chooseAction(state);
-
-    // Se a tela não muda há vários ciclos, força uma ação nova não-idle
-    // para sair do ponto morto (evita a IA travada em 'pausa').
-    if (this.stuckCount >= 3) {
-      actionIdx = this.randomNonIdle();
-      this.stuckCount = 0;
-    }
-
+    this.updatePhase(hud);
+    this.lastHpRatio = hud ? Math.min(1, hud.green / this.maxGreen) : 1;
     this.lastState = state;
-    this.lastAction = actionIdx;
-    this.applyAction(ACTIONS[actionIdx].keys);
+    this.lastAction = this.chooseHumanAction(hud);
+    this.applyAction(ACTIONS[this.lastAction].keys);
     this.decisions++;
+    if (this.phase === 'play') this.gameplayTicks++;
   }
 
   /** Boot = título/menu; PLAY = barra de energia sustentada; MENU = voltou
@@ -337,7 +345,7 @@ export class AiController {
 
     // 1) Defensiva de chefe/hp baixo: kite em rotação
     if (this.defensiveUntil > 0) {
-      const pool = [5, 4, 9, 8];
+      const pool = [5, 4, 9, 8]; // b, a, back-fire, run-jump
       const idx = pool[this.defensiveTick % pool.length];
       this.defensiveTick++;
       this.defensiveUntil--;
@@ -349,7 +357,7 @@ export class AiController {
     if (this.mapPending > 0) {
       this.mapPending--;
       this.mapOpens++;
-      return 14;
+      return 14; // start
     }
 
     // 3) Boot/menu: confirma como o humano (START para abrir, A para
@@ -359,7 +367,7 @@ export class AiController {
       let idx: number;
       if (d % 4 === 0) idx = 14; // START
       else if (d % 4 === 1) idx = 4; // A confirma / avança texto
-      else if (d % 4 === 2) idx = 3; // RIGHT: testou controle no cenário
+      else if (d % 4 === 2) idx = 3; // RIGHT: testa o controle no cenário
       else idx = 0; // UP
       if (idx === 14 || idx === 4) this.menuAdvances++;
       return idx;
@@ -369,7 +377,7 @@ export class AiController {
     if (hud && hpRatio < 0.25 && hud.green > 0) {
       this.defensiveUntil = 6;
       this.lowHpTicks++;
-      return 5;
+      return 5; // b
     }
 
     // 5) Loop travado: mapa + quebra de rotina
@@ -378,7 +386,7 @@ export class AiController {
       this.mapOpens++;
       this.repeatGrid = 0;
       this.mapPending = 2;
-      return 14;
+      return 14; // start (abre o mapa)
     }
 
     // 6) Uso de equipamento como o humano
@@ -393,8 +401,16 @@ export class AiController {
 
     // 7) Explorador: sempre existe uma direção; ciclo que combina avanço,
     //    pulo, mira para cima e tiro, reproduzindo a progressão do vídeo.
-    const cycle = this.decisions % 8;
-    const explorer = [3, 15, 8, 0, 5, 12, 2, 15][cycle];
+    const explorer = [3, 15, 8, 0, 5, 12, 2, 15]; // right, right-fire, run-jump, up, b, up-jump, left, right-fire
+    let chosen: number;
+    if (this.stuckCount >= 3) {
+      // Tela parada há vários ciclos: quebra a rotina com uma ação de escape
+      // do ciclo explorador (sempre tem direção), não um botão solto.
+      chosen = explorer[Math.floor(Math.random() * explorer.length)];
+      this.stuckCount = 0;
+    } else {
+      chosen = explorer[this.decisions % explorer.length];
+    }
 
     // Pequena mistura com o Q-learning aprendido (15%) quando há sinal positivo
     if (Math.random() < 0.15 && this.lastState) {
@@ -406,47 +422,40 @@ export class AiController {
 
     if (this.pickupPulse > 0) {
       this.pickupPulse--;
-      if (explorer === 13) return 3;
+      if (chosen === 13) return 3;
     }
-    return actionIdx;
+    return chosen;
   }
 
-  private chooseAction(state: string): number {
-    const row = this.qFor(state);
-    if (Math.random() < this.eps) return Math.floor(Math.random() * row.length);
-    let best = 0;
-    for (let i = 1; i < row.length; i++) if (row[i] > row[best]) best = i;
-    return best;
-  }
-
-  /** Escolhe uma ação aleatória que não seja 'pausa' (para sair travado). */
+  /** Escolhe uma ação aleatória que não seja 'idle' (para sair travado). */
   private randomNonIdle(): number {
     const nonIdle = ACTIONS.map((a, i) => (a.keys.length > 0 ? i : -1)).filter((i) => i >= 0);
-    if (nonIdle.length === 0) return 0;
+    if (nonIdle.length === 0) return 3;
     return nonIdle[Math.floor(Math.random() * nonIdle.length)];
   }
 
-  private applyAction(keys: Exclude<GameKey, 'NONE'>[]): void {
-    this.releaseAll();
-    for (const key of keys) sendGameInput(key, true);
-    this.currentKeys = keys;
-  }
-
   private emitStats(): void {
-    if (this.onStats) {
-      this.onStats({
-        active: true,
-        decisions: this.decisions,
-        states: this.q.size,
-        captureOk: this.captureOk,
-        captureMiss: this.captureMiss,
-        lastAction: this.lastAction !== null ? ACTIONS[this.lastAction].name : '-',
-      });
-    }
+    if (!this.onStats) return;
+    this.onStats({
+      active: true,
+      decisions: this.decisions,
+      states: this.q.size,
+      captureOk: this.captureOk,
+      captureMiss: this.captureMiss,
+      lastAction: this.lastAction !== null ? ACTIONS[this.lastAction].name : '-',
+      phase: this.phase,
+      hpRatio: this.lastHpRatio,
+      pickups: this.pickups,
+      lowHpTicks: this.lowHpTicks,
+      morphTicks: this.morphTicks,
+      selectTicks: this.selectTicks,
+      mapOpens: this.mapOpens,
+      stagnations: this.stagnations,
+      menuAdvances: this.menuAdvances,
+      movementTicks: this.movementTicks,
+      gameplayTicks: this.gameplayTicks,
+    });
   }
-
-  private lastState: string | null = null;
-  private lastAction: number | null = null;
 }
 
 export interface AiStats {

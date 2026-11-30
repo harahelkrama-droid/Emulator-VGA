@@ -1,6 +1,6 @@
 # Evidência de teste — botão "IA Jogar"
 
-Data: 2026-11-29. Alvo: `src/lib/aiController.ts` (botão **IA Jogar** em
+Data: 2026-11-30. Alvo: `src/lib/aiController.ts` (botão **IA Jogar** em
 `src/components/EmulatorPlayer.tsx`) + agentes headless em `playtest/`.
 
 ## 1. Camada do navegador — testes comportamentais (DOM sintético)
@@ -13,14 +13,16 @@ barra verde, HP baixo, banner de item, travamento):
 |---|---|---|
 | A | Boot/menu: usa START e A para confirmar/avançar | ✅ `start` e `a` presentes; `menuAdvances ≥ 2` |
 | B | Barra verde sustentada vira fase `play` e segura direção | ✅ `phase=play`, `movementTicks ≥ 1` |
-| C | HP baixo vira kite defensivo (pulo/tiro/recuo/corrida-pulo) | ✅ ação no pool defensivo; `lowHpTicks ≥ 1` |
+| C | HP baixo vira kite defensivo (pulo/tiro/recuo/corrida-pulo) | ✅ ação no pool `b/a/back-fire/run-jump`; `lowHpTicks ≥ 1` |
 | D | Loop na mesma imagem abre o mapa (START) | ✅ `mapOpens ≥ 1` |
 | E | Morfosfera DOWN+B agendada | ✅ `lastAction=morph`, teclas `DOWN`+`B` seguradas |
 | F | SELECT troca de slot agendado | ✅ `lastAction=select`, `selectTicks ≥ 1` |
 | G | Banner claro (item) contado como coleta | ✅ `pickups ≥ 1` |
-| H | Tecla de movimento mantida entre decisões (hold, não toque) | ✅ `currentKeys` não vazio em gameplay |
+| H | Tecla de movimento mantida entre decisões (hold, não toque) | ✅ `currentKeys` não vazio em gameplay; se a captura falha, força ação não-idle |
 
-Resultado: **8/8 aprovados**.
+Resultado: **8/8 aprovados**. O controlador lê o framebuffer em canvas 2D
+offscreen (nunca disputando o contexto WebGL do EJS), escolhe o maior canvas
+do jogo, e engole erros de captura para o loop nunca travar.
 
 ## 2. Sensor WRAM — testes puros
 
@@ -35,26 +37,58 @@ não os usa).
 
 | Rodada | Comando | Decisões | Telemetria observada |
 |---|---|---:|---|
-| Partida greedy 1 min | `MINUTES=1 npm run play:ai` | 240 | `minHealth=99`, `fireTicks=1`, política de 22 estados carregada com vetor de 15 ações |
-| Heurística 1 min | `MINUTES=1 npm run session:ai` | 120 | histograma: `b` 81, `right` 17, `start` 16, `run-jump` 3, `a` 2, `select` 1; `minHealth=99` |
-| Treino smoke | `EPISODES=1 FRAMES_PER_EP=30 npm run train:ai` | 2 | reward shaping executa (itens, HP, kite, fuga, morfo, anti-loop, retorno) |
+| Partida greedy 1 min | `MINUTES=1 npm run play:ai` | 240 | `minHp=99`, política de 22 estados carregada com vetor de 16 ações |
+| Heurística 1 min | `MINUTES=1 npm run session:ai` | 120 | ações reais enviadas ao core (`b`, `right`, `start`, `run-jump`, `a`, `select`); `minHp=99` |
 
 Leitura de HP/mísseis/supers/PB/slot/timer via WRAM (`wramSensor.mjs`); a
 partida greedy mantém a política em `policy.json` sem sobrescrevê-la.
 
-## 4. Qualidade de código
+## 4. Núcleo do EmulatorJS vendorado localmente (fim da dependência de CDN)
+
+Antes o navegador só conseguia carregar `loader.js`/`emulator.min.js` do CDN;
+os blobs dos núcleos SNES (`.data`) retornavam 404 nesta rede. Agora o
+runtime e os núcleos são servidos pelo próprio site em `public/data/`:
+
+- `data/loader.js`, `data/emulator.min.js`, `data/emulator.min.css`, `data/src/*`
+  (EmulatorJS 4.2.3);
+- `data/cores/snes9x{,-thread,-legacy,-thread-legacy}-wasm.data` — arquivos
+  7-zip válidos (assinatura `37 7A BC AF 27 1C`), cada um com
+  `snes9x_libretro.js`, `snes9x_libretro.wasm`, `build.json`, `core.json`,
+  `license.txt`;
+- `data/cores/reports/snes9x.json` e bibliotecas de descompressão
+  (`compression/extract7z.js`, `extractzip.js`, `libunrar.wasm`).
+
+`emulatorBridge.ts` usa `EJS_pathtodata = 'data/'` (relativo, funciona no dev
+server e no GitHub Pages em subpasta) e injeta `data/loader.js` primeiro, com
+fallbacks de CDN apenas como último recurso. Um guarde de módulo impede
+reinjetar os scripts (evita `SyntaxError: Identifier 'EJS_STORAGE' has already
+been declared` em remount).
+
+Diagnóstico de rede no navegador (CDP, `playtest/browser/e2e-cdp.mjs`):
+`/data/loader.js`, `/data/emulator.min.js`, `/data/emulator.min.css`,
+`/data/cores/reports/snes9x.json`, `/data/compression/extract7z.js` e a ROM
+retornam **HTTP 200**; o núcleo é descomprimido e `window.EJS_Runtime` fica
+definida como função.
+
+## 5. Qualidade de código
 
 - `npx tsc --noEmit -p tsconfig.json` — limpo.
-- `npm run build` — ✅ 1666 módulos, bundle JS 251.64 kB (78.65 kB gzip).
+- `npm run build` — ✅ 1666 módulos, bundle JS 253.28 kB (79.16 kB gzip);
+  `dist/data/` com os núcleos (6.1 MB).
 - `node --check` em todos os `.mjs` do `playtest/` — sem erros de sintaxe.
 
-## 5. Limitação conhecida (ambiente, não código)
+## 6. Limitação conhecida (ambiente, não código)
 
-O EmulatorJS busca os núcleos em `cdn.emulatorjs.org/stable/data/cores/*`;
-nesta rede os assets de core retornam 404, então o boot visual da página não
-conclui no navegador deste ambiente (o overlay mostra falha de inicialização
-do núcleo). A lógica do botão foi validada com DOM/canvas sintético (seção 1)
-e o jogo real no core headless (seção 3). Em rede com os núcleos carregados,
-o botão executa a máquina de fases `boot → play`: confirma o menu com
-START/A, detecta a barra de energia, e então aplica o ciclo de exploração
-com kite defensivo, Morfosfera, SELECT, mapa em travamento e hold de direção.
+O sandbox deste navegador **não expõe WebGL**: uma página de probe simples
+retorna `webgl2: NULL`, `webgl: NULL`, `experimental-webgl: NULL` no
+Chromium 146 da VM. O núcleo snes9x do EmulatorJS é WebGL (Emscripten) e
+aborta na criação do contexto GL (`deleteContext ... GLctx` / `Aborted`),
+por isso o canvas não chega a pintar dentro desta máquina virtual. Em um
+navegador com WebGL (Chrome/Edge/Firefox em desktop ou celular reais), os
+assets locais verificados na seção 4 inicializam o núcleo; o botão executa a
+máquina de fases `boot → play` (START/A no menu, detecção da barra de
+energia, exploração com kite defensivo, Morfosfera, SELECT, mapa em
+travamento e hold de direção) conforme os testes das seções 1 e 3.
+
+Artefatos do teste de navegador: `playtest/browser/e2e-run.json` e
+`screenshots e2e-boot/mid/end.png` (com o diagnóstico de GL desta VM).

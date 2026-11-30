@@ -56,7 +56,25 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     aiControllerRef.current = controller;
     setAiActive(true);
     // Stats iniciais: o indicador aparece imediatamente, antes da primeira decisão.
-    setAiStats({ active: true, decisions: 0, states: 0, captureOk: 0, captureMiss: 0, lastAction: 'iniciando' });
+    setAiStats({
+      active: true,
+      decisions: 0,
+      states: 0,
+      captureOk: 0,
+      captureMiss: 0,
+      lastAction: 'iniciando',
+      phase: 'boot',
+      hpRatio: 1,
+      pickups: 0,
+      lowHpTicks: 0,
+      morphTicks: 0,
+      selectTicks: 0,
+      mapOpens: 0,
+      stagnations: 0,
+      menuAdvances: 0,
+      movementTicks: 0,
+      gameplayTicks: 0,
+    });
     onNotify('IA jogando o jogo.');
   };
 
@@ -353,7 +371,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="flex items-center gap-3">
           {aiStats && (
             <span className="font-mono-data text-[11px] text-[#fbbf24]">
-              IA: dec={aiStats.decisions} capOK={aiStats.captureOk} capMiss={aiStats.captureMiss} · {aiStats.lastAction}
+              IA [{aiStats.phase}] {aiStats.lastAction} · decisões {aiStats.decisions} · itens{' '}
+              {aiStats.pickups} · HP {Math.round(aiStats.hpRatio * 100)}% · movimentos{' '}
+              {aiStats.movementTicks} · morfo {aiStats.morphTicks} · slot {aiStats.selectTicks} · mapas{' '}
+              {aiStats.mapOpens} · capOK {aiStats.captureOk}/miss {aiStats.captureMiss}
             </span>
           )}
           <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
