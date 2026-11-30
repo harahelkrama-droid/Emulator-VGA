@@ -18,3 +18,7 @@ analysis-tmp/
 .analysis-tmp/
 video-analysis/
 image-search/
+
+# Notebook do Google Colab (contém código de IA para treinamento headless).
+# O repo mantém apenas o emulador limpo; o notebook é uploadado manualmente no Colab.
+colab/
