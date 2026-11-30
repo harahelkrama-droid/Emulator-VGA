@@ -51,7 +51,7 @@ globalThis.document = {
 };
 globalThis.KeyboardEvent = class {};
 
-const { AiController } = await import("./.tmp/ai-controller.mjs");
+const { AiController, loadAiQTable, saveAiQTable } = await import("./.tmp/ai-controller.mjs");
 
 function makeController() {
   let snap = null;
@@ -147,6 +147,20 @@ function makeController() {
   for (let i = 0; i < 8; i++) controller.decide();
   assert.ok(snap().movementTicks >= 1, "deve haver decisões com direção segurada");
   assert.ok(controller.currentKeys.length > 0, "deve manter pelo menos uma entrada segurada em gameplay");
+}
+
+// I) Persistência da tabela Q: sem IndexedDB (Node dos testes) degrada sem
+//    quebrar; stop() não falha e a gravação periódica é fire-and-forget.
+{
+  const loaded = await loadAiQTable(16);
+  assert.ok(Array.isArray(loaded) && loaded.length === 0, "sem IndexedDB a carga deve vir vazia");
+  const saved = await saveAiQTable([["estado-teste", new Float32Array(16)]]);
+  assert.equal(saved, false, "sem IndexedDB a gravação deve resolver false");
+  const { controller } = makeController();
+  controller.start(); // stub de setInterval no Node; não deve lançar
+  controller.decide();
+  controller.stop(); // persiste no melhor esforço e solta teclas; sem erro
+  assert.ok(controller.currentKeys.length === 0, "stop() deve soltar todas as teclas");
 }
 
 console.log("aiController: todos os testes comportamentais passaram ✅");
