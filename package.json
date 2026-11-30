@@ -8,13 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit",
-    "check:sensor": "node playtest/wramSensor.test.mjs",
-    "check:controller": "esbuild src/lib/aiController.ts --bundle --format=esm --platform=node --outfile=playtest/.tmp/ai-controller.mjs && node playtest/controllerCheck.mjs",
-    "check:e2e:browser": "node playtest/browser/e2e-cdp.mjs",
-    "train:ai": "node playtest/train-ai.mjs",
-    "play:ai": "node playtest/play-ai.mjs",
-    "session:ai": "node playtest/session-10min.mjs"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
