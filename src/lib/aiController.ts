@@ -166,7 +166,14 @@ export class AiController {
   private runDecision(): void {
     const grid = this.captureGrid();
     if (!grid) {
+      // Captura falhou: NÃO retornar sem ação. A IA sempre pressiona um
+      // botão (não-idle) para garantir que o emulador é de fato conduzido
+      // e não trava indefinidamente.
       this.captureMiss++;
+      const actionIdx = this.randomNonIdle();
+      this.applyAction(ACTIONS[actionIdx].keys);
+      this.lastAction = actionIdx;
+      this.emitStats();
       return;
     }
     this.captureOk++;
