@@ -76,7 +76,23 @@ const TOKEN_TO_ACTION: Record<VisionActionToken, string> = {
   STOP: 'pausa',
 };
 
-const ALL_TOKENS = Object.keys(TOKEN_TO_ACTION) as VisionActionToken[];
+// Tokens compostos primeiro, para que "LEFT SHOOT" não seja capturado como
+// "LEFT" sozinho antes de chegar em "LEFT_SHOOT".
+const ALL_TOKENS: VisionActionToken[] = [
+  'LEFT_SHOOT',
+  'RIGHT_SHOOT',
+  'RUN_LEFT',
+  'RUN_RIGHT',
+  'AIM_UP_SHOOT',
+  'LEFT',
+  'RIGHT',
+  'UP',
+  'DOWN',
+  'JUMP',
+  'SHOOT',
+  'MORPH',
+  'STOP',
+];
 
 /**
  * Converte o texto de resposta da IA em um token de ação. Robustez: compara

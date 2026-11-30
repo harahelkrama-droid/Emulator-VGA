@@ -1,5 +1,5 @@
 import { sendGameInput } from './emulatorBridge';
-import { loadAiQTable, saveAiQTable } from './aiQDb';
+import { saveAiQTable } from './aiQDb';
 import type { GameKey } from '../types/emulator';
 
 // Reexporta os helpers de persistência para o bundle dos testes comportamentais
@@ -148,7 +148,7 @@ export class AiController {
   private mapPending = 0;
   private lastHpRatio = 1;
   private lastState: string | null = null;
-  private lastAction: number | null = null;
+  protected lastAction: number | null = null;
   private qLoaded = false;
 
   // Planificador de rota
@@ -447,12 +447,11 @@ export class AiController {
       this.captureMiss++;
       const actionIdx = this.randomNonIdle();
       this.lastAction = actionIdx;
-      this.applyAction(ACTIONS[actionIdx].keys);
+      this.applyChosenAction(actionIdx);
       this.decisions++;
       return;
     }
     this.captureOk++;
-    const hud = this.captureHud();
     const state = this.gridKey(grid);
     const features = this.analyze(grid);
 
@@ -525,7 +524,6 @@ export class AiController {
     this.lastAction = actionIdx;
     this.applyChosenAction(actionIdx);
     this.decisions++;
-    if (this.phase === 'play') this.gameplayTicks++;
     // Persistência periódica da tabela Q (a cada ~22 s de jogo).
     if (this.decisions % 75 === 0) this.persistQ();
   }
@@ -689,9 +687,6 @@ export class AiController {
       });
     }
   }
-
-  private lastState: string | null = null;
-  protected lastAction: number | null = null;
 }
 
 export type Phase = 'boot' | 'menu' | 'play';
