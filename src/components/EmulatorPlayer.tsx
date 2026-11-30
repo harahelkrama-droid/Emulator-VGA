@@ -55,6 +55,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     controller.start();
     aiControllerRef.current = controller;
     setAiActive(true);
+    // Stats iniciais: o indicador aparece imediatamente, antes da primeira decisão.
+    setAiStats({ active: true, decisions: 0, states: 0, captureOk: 0, captureMiss: 0, lastAction: 'iniciando' });
     onNotify('IA jogando o jogo.');
   };
 
@@ -348,15 +350,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span>{footMessage}</span>
-        {aiActive && aiStats && (
-          <span className="font-mono-data text-[11px] text-[#fbbf24]">
-            IA [{aiStats.phase}]: {aiStats.lastAction} · decisões {aiStats.decisions} · estados{' '}
-            {aiStats.states} · itens {aiStats.pickups} · HP {Math.round(aiStats.hpRatio * 100)}% ·
-            movimentos {aiStats.movementTicks} · morfo {aiStats.morphTicks} · slot{' '}
-            {aiStats.selectTicks} · mapas {aiStats.mapOpens}
-          </span>
-        )}
-        <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
+        <div className="flex items-center gap-3">
+          {aiStats && (
+            <span className="font-mono-data text-[11px] text-[#fbbf24]">
+              IA: dec={aiStats.decisions} capOK={aiStats.captureOk} capMiss={aiStats.captureMiss} · {aiStats.lastAction}
+            </span>
+          )}
+          <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
+        </div>
       </div>
 
       {/* Save States locais + reinício do jogo */}
