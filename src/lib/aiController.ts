@@ -88,6 +88,11 @@ const EXPLORE_EVERY = 10; // inverte a direção a cada N decisões (explora amb
 const JUMP_COOLDOWN = 7; // ciclos entre um pulo e outro (evitar pulo repetido)
 const COLOR_SAT = 0.35; // saturacao minima para considerar "colorido" (porta colorida)
 const COLOR_FOCUS = 0.04; // densidade de cor para focar numa porta colorida
+const BRIGHT_THRESH = 10; // luminance minima para "brilhante" (missile)
+const MOTION_DELTA = 1.0; // deslocamento minimo do centro brilhante p/ direcao
+const BOSS_MOTION = 0.12; // fracao de celulas alteradas = movimento forte (missile)
+const BOSS_MOTION_STOP = 0.05; // abaixo disso o chefe saiu (sem movimento)
+const BOSS_EXIT = 6; // ciclos sem movimento p/ sair do modo chefe
 const MAX_STATES = 4000; // limitador de memoria da tabela Q
 
 interface HudReadout {
@@ -109,6 +114,8 @@ interface Features {
   colorScore: number;
   coloredLeft: number;
   coloredRight: number;
+  motionScore: number;
+  brightCentroidX: number;
 }
 
 export class AiController {
@@ -162,6 +169,14 @@ export class AiController {
   private jumpCooldown = 0;
   private escapeStep = 0;
 
+  // Modo chefe: missile rapido detectado -> foge/segue na direcao do missile
+  // ate o chefe sair (movimento para de).
+  private bossMode = false;
+  private bossDir: 'LEFT' | 'RIGHT' = 'RIGHT';
+  private bossStillTicks = 0;
+  private prevBrightCentroidX: number | null = null;
+  private motionDir: 'LEFT' | 'RIGHT' | null = null;
+
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
     ACTIONS.forEach((a, i) => this.actionIndex.set(a.name, i));
@@ -180,6 +195,11 @@ export class AiController {
     this.routeDir = null;
     this.sameDirTicks = 0;
     this.escapeStep = 0;
+    this.bossMode = false;
+    this.bossDir = 'RIGHT';
+    this.bossStillTicks = 0;
+    this.prevBrightCentroidX = null;
+    this.motionDir = null;
     this.timer = window.setInterval(() => this.decide(), DECISION_MS);
   }
 
@@ -434,6 +454,18 @@ export class AiController {
     colorLeft /= Math.max(1, halfX * H);
     colorRight /= Math.max(1, (W - halfX) * H);
 
+    // Centro do objeto brilhante (missile/projetil): media das posicoes X das
+    // celulas brilhantes. -1 se nenhuma celula brilhante (sem missile visivel).
+    let bxSum = 0;
+    let bxN = 0;
+    for (let i = 0; i < W * H; i++) {
+      if (grid[i] > BRIGHT_THRESH) {
+        bxSum += i % W;
+        bxN++;
+      }
+    }
+    const brightCentroidX = bxN > 0 ? bxSum / bxN : -1;
+
     return {
       openLeft,
       openRight,
@@ -446,6 +478,8 @@ export class AiController {
       colorScore,
       coloredLeft: colorLeft,
       coloredRight: colorRight,
+      motionScore: 0,
+      brightCentroidX,
     };
   }
 
@@ -526,6 +560,7 @@ export class AiController {
     if (this.prevGrid) {
       let diff = 0;
       for (let i = 0; i < grid.length; i++) if (grid[i] !== this.prevGrid[i]) diff++;
+      features.motionScore = diff / grid.length;
       reward = (diff / grid.length) * 10;
       if (diff === 0) {
         reward -= 1;
@@ -552,6 +587,16 @@ export class AiController {
       this.prevHud = hud;
     }
     this.prevGrid = grid;
+
+    // Direção do movimento (missile): deslocamento do centro brilhante
+    // entre dois frames. Null se o objeto brilhante nao se moveu.
+    if (this.prevBrightCentroidX !== null && features.brightCentroidX >= 0) {
+      const delta = features.brightCentroidX - this.prevBrightCentroidX;
+      if (Math.abs(delta) > MOTION_DELTA) {
+        this.motionDir = delta > 0 ? 'RIGHT' : 'LEFT';
+      }
+    }
+    this.prevBrightCentroidX = features.brightCentroidX >= 0 ? features.brightCentroidX : null;
 
     if (this.lastGridKey === state) this.repeatGrid++;
     else this.repeatGrid = 0;
@@ -756,6 +801,32 @@ export class AiController {
     if (this.decisions % 44 === 0) {
       this.selectTicks++;
       return this.act('selecionar-item'); // SELECT troca slot
+    }
+
+    // 7) Planificador de rota com análise de cenário
+    // 6.5) Modo chefe: missile rapido detectado -> foge/segue na direcao
+    // do missile ate o chefe sair (movimento para de).
+    if (this.bossMode) {
+      if (f.motionScore < BOSS_MOTION_STOP) {
+        this.bossStillTicks++;
+        if (this.bossStillTicks >= BOSS_EXIT) {
+          this.bossMode = false;
+          this.bossStillTicks = 0;
+        }
+      } else {
+        this.bossStillTicks = 0;
+      }
+      const bRight = this.bossDir === 'RIGHT';
+      // Foge/segue na direcao do missile e atira no chefe.
+      return bRight ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
+    }
+    // Entra modo chefe se ha missile rapido: movimento forte + centro
+    // brilhante se movendo em uma direcao.
+    if (f.motionScore > BOSS_MOTION && this.motionDir !== null) {
+      this.bossMode = true;
+      this.bossDir = this.motionDir;
+      this.bossStillTicks = 0;
+      return this.bossDir === 'RIGHT' ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
     }
 
     // 7) Planificador de rota com análise de cenário
