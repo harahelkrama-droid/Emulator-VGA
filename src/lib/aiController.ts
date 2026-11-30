@@ -52,9 +52,18 @@ const GRID_W = 12;
 const GRID_H = 10;
 const DECISION_MS = 200; // intervalo entre decisões (~12 frames)
 
+interface HudReadout {
+  green: number;
+  red: number;
+  brightTop: number;
+  greenRatio: number;
+}
+
 export class AiController {
   private q = new Map<string, Float32Array>();
   private prevGrid: Uint8Array | null = null;
+  private lastGridKey: string | null = null;
+  private repeatGrid = 0;
   private timer: number | null = null;
   private currentKeys: Exclude<GameKey, 'NONE'>[] = [];
   private readonly eps = 0.4;
@@ -65,6 +74,20 @@ export class AiController {
   private captureMiss = 0;
   private stuckCount = 0;
   private onStats?: (stats: AiStats) => void;
+
+  // Telemetria humana
+  private prevHud: HudReadout | null = null;
+  private maxGreen = 24;
+  private pickups = 0;
+  private pickupPulse = 0;
+  private lowHpTicks = 0;
+  private morphTicks = 0;
+  private selectTicks = 0;
+  private mapOpens = 0;
+  private stagnations = 0;
+  private defensiveUntil = 0;
+  private defensiveTick = 0;
+  private mapPending = 0;
 
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
@@ -138,6 +161,38 @@ export class AiController {
     return grid;
   }
 
+  /**
+   * Lê o HUD pelo framebuffer: faixa verde da barra de energia, flashes
+   * vermelhos de dano e faixa superior clara (banner de item adquirido).
+   */
+  private captureHud(): HudReadout | null {
+    const canvas = document.querySelector<HTMLCanvasElement>('#emulator canvas');
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    const w = canvas.width;
+    const h = canvas.height;
+    const img = ctx.getImageData(0, 0, w, h);
+    const topRows = Math.max(4, Math.floor(h * 0.1));
+    let green = 0;
+    let red = 0;
+    let brightTop = 0;
+    let totalTop = 0;
+    for (let y = 0; y < topRows; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const r = img.data[i];
+        const g = img.data[i + 1];
+        const b = img.data[i + 2];
+        if (g > 90 && g > r + 25 && g > b + 25) green++;
+        if (r > 120 && r > g + 40 && r > b + 40) red++;
+        if (r + g + b > 520) brightTop++;
+        totalTop++;
+      }
+    }
+    return { green, red, brightTop, greenRatio: green / Math.max(1, totalTop) };
+  }
+
   private gridKey(grid: Uint8Array): string {
     let s = '';
     for (let i = 0; i < grid.length; i++) s += grid[i].toString(16);
@@ -192,8 +247,29 @@ export class AiController {
         this.stuckCount = 0;
       }
     }
-    if (!this.q.has(state)) reward += 5; // incentiva explorar estados novos
+    if (!this.q.has(state)) reward += 5; // explora estados novos
+
+    // Recompensas ligadas ao HUD humano
+    if (hud) {
+      this.maxGreen = Math.max(this.maxGreen, hud.green);
+      if (this.prevHud) {
+        const dh = hud.greenRatio - this.prevHud.greenRatio;
+        if (dh > 0.015) reward += 8; // energia recuperada / tanque
+        if (hud.red > this.prevHud.red * 1.4 && hud.red > 12) reward -= 6; // dano
+        if (hud.brightTop > this.prevHud.brightTop * 1.5 + 8 && this.prevHud.brightTop > 4) {
+          reward += 12; // banner de item (Mísseis/Morfosfera/Energia)
+          this.pickups++;
+          this.pickupPulse = 3;
+        }
+      }
+      this.prevHud = hud;
+    }
     this.prevGrid = grid;
+
+    // Contagem de repetição da imagem (loop travado)
+    if (this.lastGridKey === state) this.repeatGrid++;
+    else this.repeatGrid = 0;
+    this.lastGridKey = state;
 
     // Atualiza Q da decisão anterior
     if (this.lastState !== null && this.lastAction !== null) {
@@ -218,6 +294,59 @@ export class AiController {
     this.lastAction = actionIdx;
     this.applyAction(ACTIONS[actionIdx].keys);
     this.decisions++;
+  }
+
+  /**
+   * Camada humana sobre o Q-learning: prioridade fuga/sobrevivência >
+   * consulta de mapa no loop > uso de Morfosfera/SELECT > política Q.
+   */
+  private chooseHumanAction(hud: HudReadout | null): number {
+    const hpRatio = hud ? Math.min(1, hud.green / this.maxGreen) : 1;
+
+    if (this.defensiveUntil > 0) {
+      // Kite de chefe: pulo, tiro, recuar atirando, corrida-pulo em rotação
+      const pool = [5, 4, 9, 8];
+      const idx = pool[this.defensiveTick % pool.length];
+      this.defensiveTick++;
+      this.defensiveUntil--;
+      this.lowHpTicks++;
+      return idx;
+    }
+
+    if (this.mapPending > 0) {
+      this.mapPending--;
+      this.mapOpens++;
+      return 14; // START: mapa consultado, como no fim do vídeo humano
+    }
+
+    if (hud && hpRatio < 0.25 && hud.green > 0) {
+      this.defensiveUntil = 6;
+      this.lowHpTicks++;
+      return 5;
+    }
+
+    if (this.repeatGrid >= 6) {
+      this.stagnations++;
+      this.repeatGrid = 0;
+      this.mapPending = 2;
+      return 14;
+    }
+
+    if (this.decisions > 0 && this.decisions % 38 === 0) {
+      this.morphTicks++;
+      return 10; // DOWN+B: Morfosfera nos dutos
+    }
+    if (this.decisions % 44 === 0) {
+      this.selectTicks++;
+      return 11; // SELECT: troca de slot de arma
+    }
+
+    let actionIdx = this.chooseAction(this.lastState ?? '');
+    if (this.pickupPulse > 0) {
+      this.pickupPulse--;
+      if (actionIdx === 13) actionIdx = 3; // após coleta, voltar a explorar
+    }
+    return actionIdx;
   }
 
   private chooseAction(state: string): number {
@@ -265,4 +394,11 @@ export interface AiStats {
   captureOk: number;
   captureMiss: number;
   lastAction: string;
+  hpRatio: number;
+  pickups: number;
+  lowHpTicks: number;
+  morphTicks: number;
+  selectTicks: number;
+  mapOpens: number;
+  stagnations: number;
 }
