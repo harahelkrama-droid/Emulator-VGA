@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Bot, Eye, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
   isEmulatorReady,
@@ -9,6 +9,10 @@ import {
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
 import { AiController } from '../lib/aiController';
 import type { AiStats } from '../lib/aiController';
+import { VisionAiController } from '../lib/visionAiController';
+import type { VisionAiStats } from '../lib/visionAiController';
+import { DEFAULT_VISION_CONFIG, loadVisionConfig, saveVisionConfig } from '../lib/visionAi';
+import type { VisionAiConfig } from '../lib/visionAi';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -37,6 +41,12 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [aiActive, setAiActive] = useState(false);
   const [aiStats, setAiStats] = useState<AiStats | null>(null);
   const aiControllerRef = useRef<AiController | null>(null);
+
+  const [visionActive, setVisionActive] = useState(false);
+  const [visionStats, setVisionStats] = useState<VisionAiStats | null>(null);
+  const [visionConfig, setVisionConfig] = useState<VisionAiConfig>(() => loadVisionConfig());
+  const [showVisionSettings, setShowVisionSettings] = useState(false);
+  const visionControllerRef = useRef<VisionAiController | null>(null);
 
   const toggleAi = () => {
     if (aiActive) {
@@ -76,6 +86,64 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       gameplayTicks: 0,
     });
     onNotify('IA jogando o jogo.');
+  };
+
+  const toggleVision = () => {
+    if (visionActive) {
+      visionControllerRef.current?.stop();
+      visionControllerRef.current = null;
+      setVisionActive(false);
+      setVisionStats(null);
+      onNotify('IA de visão pausada.');
+      return;
+    }
+    if (!ready) {
+      onNotify('Aguarde o emulador terminar de iniciar.');
+      return;
+    }
+    if (!visionConfig.apiKey) {
+      setShowVisionSettings(true);
+      onNotify('Configure a IA de visão (endpoint, chave, modelo) para iniciar.');
+      return;
+    }
+    saveVisionConfig(visionConfig);
+    const controller = new VisionAiController(
+      (stats) => setVisionStats(stats),
+      visionConfig,
+    );
+    controller.start();
+    visionControllerRef.current = controller;
+    setVisionActive(true);
+    setVisionStats({
+      active: true,
+      decisions: 0,
+      states: 0,
+      captureOk: 0,
+      captureMiss: 0,
+      lastAction: 'iniciando',
+      phase: 'boot',
+      hpRatio: 1,
+      pickups: 0,
+      lowHpTicks: 0,
+      morphTicks: 0,
+      selectTicks: 0,
+      mapOpens: 0,
+      stagnations: 0,
+      menuAdvances: 0,
+      movementTicks: 0,
+      gameplayTicks: 0,
+      vision: true,
+      visionStatus: 'sending',
+      visionAction: '-',
+      visionLatencyMs: 0,
+    });
+    onNotify('IA de visão ligada — enviando print a cada 1s.');
+  };
+
+  const saveVisionSettings = () => {
+    saveVisionConfig(visionConfig);
+    setShowVisionSettings(false);
+    onNotify('Configuração da IA de visão salva.');
   };
 
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
@@ -201,7 +269,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       disposed = true;
       aiControllerRef.current?.stop();
       aiControllerRef.current = null;
+      visionControllerRef.current?.stop();
+      visionControllerRef.current = null;
       setAiActive(false);
+      setVisionActive(false);
       if (cleanupEmu) cleanupEmu();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -314,6 +385,67 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             {aiActive ? 'Parar IA' : 'IA Jogar'}
           </button>
 
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => (visionActive ? toggleVision() : setShowVisionSettings((v) => !v))}
+              disabled={!ready}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+                visionActive
+                  ? 'border-[#6ee7b7]/70 bg-[#6ee7b7]/15 text-[#6ee7b7]'
+                  : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+              } disabled:cursor-not-allowed disabled:opacity-45`}
+            >
+              <Eye className="h-4 w-4" />
+              {visionActive ? 'Parar Visão' : 'IA Visão'}
+            </button>
+
+            {showVisionSettings && (
+              <div className="absolute right-0 z-20 mt-2 w-72 rounded-lg border border-[#24314a] bg-[#111827] p-3 shadow-xl">
+                <div className="mb-2 text-xs font-semibold text-[#eef3fb]">
+                  IA de visão (OpenAI-compatible)
+                </div>
+                <label className="mb-1 block text-[11px] text-[#94a3bf]">Endpoint</label>
+                <input
+                  type="text"
+                  value={visionConfig.endpoint}
+                  onChange={(e) => setVisionConfig((c) => ({ ...c, endpoint: e.target.value }))}
+                  className="mb-2 w-full rounded-md border border-[#24314a] bg-[#0b1220] px-2 py-1.5 text-xs text-[#eef3fb] outline-none focus:border-[#3c5078]"
+                />
+                <label className="mb-1 block text-[11px] text-[#94a3bf]">Chave API</label>
+                <input
+                  type="password"
+                  value={visionConfig.apiKey}
+                  onChange={(e) => setVisionConfig((c) => ({ ...c, apiKey: e.target.value }))}
+                  className="mb-2 w-full rounded-md border border-[#24314a] bg-[#0b1220] px-2 py-1.5 text-xs text-[#eef3fb] outline-none focus:border-[#3c5078]"
+                />
+                <label className="mb-1 block text-[11px] text-[#94a3bf]">Modelo</label>
+                <input
+                  type="text"
+                  value={visionConfig.model}
+                  onChange={(e) => setVisionConfig((c) => ({ ...c, model: e.target.value }))}
+                  className="mb-2 w-full rounded-md border border-[#24314a] bg-[#0b1220] px-2 py-1.5 text-xs text-[#eef3fb] outline-none focus:border-[#3c5078]"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowVisionSettings(false)}
+                    className="min-h-[32px] rounded-md border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb]"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveVisionSettings}
+                    className="min-h-[32px] rounded-md bg-[#6ee7b7] px-3 text-xs font-bold text-[#07151a]"
+                  >
+                    Salvar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={handleFullscreenToggle}
@@ -372,6 +504,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           {aiStats && (
             <span className="font-mono-data text-[11px] text-[#fbbf24]">
               IA: dec={aiStats.decisions} capOK={aiStats.captureOk} capMiss={aiStats.captureMiss} · {aiStats.lastAction}
+            </span>
+          )}
+          {visionStats && (
+            <span className="font-mono-data text-[11px] text-[#6ee7b7]">
+              VISION: {visionStats.visionStatus} · {visionStats.visionAction} · {visionStats.visionLatencyMs}ms
             </span>
           )}
           <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>

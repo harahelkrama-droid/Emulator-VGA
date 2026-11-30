@@ -37,7 +37,7 @@ import type { GameKey } from '../types/emulator';
 // Direcional (UP/DOWN/LEFT/RIGHT) + START são os controles de navegação padrão.
 type Action = { name: string; keys: Exclude<GameKey, 'NONE'>[] };
 
-const ACTIONS: Action[] = [
+export const ACTIONS: Action[] = [
   // Movimento
   { name: 'mover-cima', keys: ['UP'] },
   { name: 'mover-baixo', keys: ['DOWN'] },
@@ -69,6 +69,10 @@ const ACTIONS: Action[] = [
   { name: 'correr-direita-atirar', keys: ['RIGHT', 'B', 'X'] },
   { name: 'correr-esquerda-atirar', keys: ['LEFT', 'B', 'X'] },
 ];
+
+// Teclas momentâneas: pressionar+liberar no mesmo ciclo (segurar não ajuda).
+// Direção/B/X ficam seguradas; A/START/SELECT/Y são "toque".
+const TAP_KEYS = new Set<GameKey>(['A', 'START', 'SELECT', 'Y']);
 
 const GRID_W = 20;
 const GRID_H = 14;
@@ -176,19 +180,37 @@ export class AiController {
   }
 
   /** Mantém as teclas seguradas entre decisões: só solta o que saiu e
-   *  pressiona o que entrou — assim a direção caminha de verdade. */
-  private applyAction(keys: Exclude<GameKey, 'NONE'>[]): void {
-    const next = new Set(keys);
+   *  pressiona o que entrou — assim a direção caminha de verdade. Teclas
+   *  momentâneas (A/START/SELECT/Y) são tocadas no mesmo ciclo. */
+  protected applyAction(keys: Exclude<GameKey, 'NONE'>[]): void {
+    const hold: Exclude<GameKey, 'NONE'>[] = [];
+    const tap: Exclude<GameKey, 'NONE'>[] = [];
+    for (const k of keys) {
+      if (TAP_KEYS.has(k)) tap.push(k);
+      else hold.push(k);
+    }
+    const next = new Set(hold);
     for (const key of this.currentKeys) {
       if (!next.has(key)) sendGameInput(key, false);
     }
-    for (const key of keys) {
+    for (const key of hold) {
       if (!this.currentKeys.includes(key)) sendGameInput(key, true);
     }
-    this.currentKeys = [...keys];
+    this.currentKeys = hold;
+    // Toque: pressiona e libera no mesmo ciclo.
+    for (const k of tap) {
+      sendGameInput(k, true);
+      sendGameInput(k, false);
+    }
     if (keys.some((k) => k === 'UP' || k === 'DOWN' || k === 'LEFT' || k === 'RIGHT')) {
       this.movementTicks++;
     }
+  }
+
+  /** Hook de aplicação: o controlador base aplica a ação local; subclasses
+   *  (ex.: IA de visão) podem sobrescrever para aplicar a ação da IA externa. */
+  protected applyChosenAction(actionIdx: number): void {
+    this.applyAction(ACTIONS[actionIdx].keys);
   }
 
   private releaseAll(): void {
@@ -197,7 +219,7 @@ export class AiController {
   }
 
   /** Encontra o canvas de jogo: o maior canvas dentro de #emulator. */
-  private findGameCanvas(): HTMLCanvasElement | null {
+  protected findGameCanvas(): HTMLCanvasElement | null {
     const candidates = document.querySelectorAll<HTMLCanvasElement>(
       '#emulator canvas, #emulator video, #emulator [data-canvas] canvas',
     );
@@ -487,7 +509,7 @@ export class AiController {
 
     this.lastState = state;
     this.lastAction = actionIdx;
-    this.applyAction(ACTIONS[actionIdx].keys);
+    this.applyChosenAction(actionIdx);
     this.decisions++;
   }
 
@@ -626,7 +648,7 @@ export class AiController {
     return nonIdle[Math.floor(Math.random() * nonIdle.length)];
   }
 
-  private emitStats(): void {
+  protected emitStats(): void {
     if (this.onStats) {
       const hpRatio = this.prevHud ? Math.min(1, this.prevHud.green / this.maxGreen) : 1;
       this.onStats({
@@ -652,7 +674,7 @@ export class AiController {
   }
 
   private lastState: string | null = null;
-  private lastAction: number | null = null;
+  protected lastAction: number | null = null;
 }
 
 export type Phase = 'boot' | 'menu' | 'play';
