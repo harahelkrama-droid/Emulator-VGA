@@ -1,5 +1,10 @@
 import { sendGameInput } from './emulatorBridge';
+import { loadAiQTable, saveAiQTable } from './aiQDb';
 import type { GameKey } from '../types/emulator';
+
+// Reexporta os helpers de persistência para o bundle dos testes comportamentais
+// (playtest/controllerCheck.mjs) exercitar a degradação sem IndexedDB.
+export { loadAiQTable, saveAiQTable } from './aiQDb';
 
 /**
  * Controlador de IA que joga o jogo no navegador de verdade.
@@ -100,6 +105,7 @@ export class AiController {
   private lastHpRatio = 1;
   private lastState: string | null = null;
   private lastAction: number | null = null;
+  private qLoaded = false;
 
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
@@ -110,6 +116,20 @@ export class AiController {
     this.phase = 'boot';
     this.greenStreak = 0;
     this.decisions = 0;
+    // Restaura a tabela Q de sessões anteriores (IndexedDB). A carga é
+    // assíncrona e não bloqueia o primeiro ciclo; linhas já aprendidas nesta
+    // aba têm precedência. Se não houver armazenamento, a tabela começa vazia.
+    if (!this.qLoaded) {
+      this.qLoaded = true;
+      void loadAiQTable(ACTIONS.length).then((rows) => {
+        for (const [key, values] of rows) {
+          if (this.q.has(key)) continue;
+          this.q.set(key, values);
+        }
+      }).catch(() => {
+        // IndexedDB indisponível: seguir sem memória persistida.
+      });
+    }
     this.timer = window.setInterval(() => this.decide(), DECISION_MS);
   }
 
@@ -118,7 +138,17 @@ export class AiController {
       window.clearInterval(this.timer);
       this.timer = null;
     }
+    this.persistQ();
     this.releaseAll();
+  }
+
+  /** Grava a tabela Q atual no IndexedDB (fire-and-forget, nunca trava o loop). */
+  private persistQ(): void {
+    const rows = Array.from(this.q.entries());
+    if (rows.length === 0) return;
+    void saveAiQTable(rows).catch(() => {
+      // Falha de armazenamento: a IA segue jogando sem persistir.
+    });
   }
 
   /** Mantém as teclas seguradas entre decisões: só solta o que saiu e
@@ -323,6 +353,8 @@ export class AiController {
     this.applyAction(ACTIONS[this.lastAction].keys);
     this.decisions++;
     if (this.phase === 'play') this.gameplayTicks++;
+    // Persistência periódica da tabela Q (a cada ~22 s de jogo).
+    if (this.decisions % 75 === 0) this.persistQ();
   }
 
   /** Boot = título/menu; PLAY = barra de energia sustentada; MENU = voltou

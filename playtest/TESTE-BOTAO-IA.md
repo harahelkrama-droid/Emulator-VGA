@@ -19,10 +19,13 @@ barra verde, HP baixo, banner de item, travamento):
 | F | SELECT troca de slot agendado | ✅ `lastAction=select`, `selectTicks ≥ 1` |
 | G | Banner claro (item) contado como coleta | ✅ `pickups ≥ 1` |
 | H | Tecla de movimento mantida entre decisões (hold, não toque) | ✅ `currentKeys` não vazio em gameplay; se a captura falha, força ação não-idle |
+| I | Persistência da tabela Q sem IndexedDB (Node de teste) | ✅ `loadAiQTable(16)=[]`, `saveAiQTable(...)=false`, `start()/stop()` sem erro e `currentKeys` vazio após `stop()` |
 
-Resultado: **8/8 aprovados**. O controlador lê o framebuffer em canvas 2D
+Resultado: **9/9 aprovados**. O controlador lê o framebuffer em canvas 2D
 offscreen (nunca disputando o contexto WebGL do EJS), escolhe o maior canvas
-do jogo, e engole erros de captura para o loop nunca travar.
+do jogo, e engole erros de captura para o loop nunca travar. A tabela Q é
+gravada no IndexedDB a cada 75 decisões e ao parar a IA; sem armazenamento
+ela degrada em silêncio e a partida segue normal.
 
 ## 2. Sensor WRAM — testes puros
 
@@ -76,6 +79,12 @@ definida como função.
 - `npm run build` — ✅ 1666 módulos, bundle JS 253.28 kB (79.16 kB gzip);
   `dist/data/` com os núcleos (6.1 MB).
 - `node --check` em todos os `.mjs` do `playtest/` — sem erros de sintaxe.
+- `src/lib/aiQDb.ts` — tabela Q persistida no IndexedDB (`RetroPlayAI/qtable`):
+  carga no `start()`, gravação a cada 75 decisões e no `stop()`; sem
+  IndexedDB (Node de teste, navegação anônima) retorna vazio/`false` sem
+  quebrar a partida.
+- `README.md` atualizado: descreve o botão **IA Jogar**, os scripts
+  `check:*`, os artefatos de `playtest/` e o runtime vendorado em `public/data/`.
 
 ## 6. Limitação conhecida (ambiente, não código)
 
