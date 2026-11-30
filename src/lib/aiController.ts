@@ -86,7 +86,9 @@ const PIT_BELOW = 0.5; // buraco/vão profundo abaixo do centro => pode pular
 const OPEN_RUN = 0.55; // abertura acima disso => área aberta (pode correr)
 const EXPLORE_EVERY = 10; // inverte a direção a cada N decisões (explora ambos lados)
 const JUMP_COOLDOWN = 7; // ciclos entre um pulo e outro (evitar pulo repetido)
-const MAX_STATES = 4000; // limitador de memória da tabela Q
+const COLOR_SAT = 0.35; // saturacao minima para considerar "colorido" (porta colorida)
+const COLOR_FOCUS = 0.04; // densidade de cor para focar numa porta colorida
+const MAX_STATES = 4000; // limitador de memoria da tabela Q
 
 interface HudReadout {
   green: number;
@@ -104,6 +106,9 @@ interface Features {
   pitRight: number;
   wallLeft: number;
   wallRight: number;
+  colorScore: number;
+  coloredLeft: number;
+  coloredRight: number;
 }
 
 export class AiController {
@@ -284,6 +289,37 @@ export class AiController {
     return grid;
   }
 
+  /** Mascara de cor: celulas saturadas (portas/objetos coloridos). Celulas
+   *  cinzas tem baixa saturacao e sao ignoradas (1 = colorido, 0 = cinza). */
+  private captureColorMask(): Uint8Array | null {
+    const canvas = this.findGameCanvas();
+    if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+    if (!this.offGrid) {
+      this.offGrid = document.createElement('canvas');
+      this.offGrid.width = GRID_W;
+      this.offGrid.height = GRID_H;
+    }
+    const offCtx = this.offGrid.getContext('2d');
+    if (!offCtx) return null;
+    try {
+      offCtx.drawImage(canvas, 0, 0, GRID_W, GRID_H);
+    } catch {
+      return null;
+    }
+    const img = offCtx.getImageData(0, 0, GRID_W, GRID_H);
+    const mask = new Uint8Array(GRID_W * GRID_H);
+    for (let i = 0; i < mask.length; i++) {
+      const r = img.data[i * 4];
+      const g = img.data[i * 4 + 1];
+      const b = img.data[i * 4 + 2];
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      const sat = mx === 0 ? 0 : (mx - mn) / mx;
+      mask[i] = sat > COLOR_SAT && mx > 60 ? 1 : 0;
+    }
+    return mask;
+  }
+
   /**
    * HUD pelo framebuffer: faixa verde de energia, flash vermelho de dano,
    * faixa superior clara (banner de item adquirido). WebGL-safe: copia a
@@ -332,7 +368,7 @@ export class AiController {
    * - buracos/vãos (regiões escuras) abaixo do centro, à esquerda e à direita,
    * - paredes laterais (alta densidade de borda nas colunas das bordas).
    */
-  private analyze(grid: Uint8Array): Features {
+  private analyze(grid: Uint8Array, colorMask: Uint8Array | null): Features {
     const W = GRID_W;
     const H = GRID_H;
     const edge = new Float32Array(W * H);
@@ -378,6 +414,26 @@ export class AiController {
     const pitLeft = this.meanDarkness(grid, W, H, 0, halfX, Math.floor(H * 0.6), H);
     const pitRight = this.meanDarkness(grid, W, H, halfX, W, Math.floor(H * 0.6), H);
 
+    // Portas/objetos COLORIDOS: densidade de celulas saturadas. Portas muito
+    // cinzas tem baixa saturacao (colorScore baixo) e sao ignoradas.
+    let colorScore = 0;
+    let colorLeft = 0;
+    let colorRight = 0;
+    if (colorMask) {
+      const halfX = W >> 1;
+      for (let i = 0; i < W * H; i++) {
+        if (colorMask[i]) {
+          colorScore++;
+          if (i % W < halfX) colorLeft++;
+          else colorRight++;
+        }
+      }
+    }
+    const nAll = W * H;
+    colorScore /= nAll;
+    colorLeft /= Math.max(1, halfX * H);
+    colorRight /= Math.max(1, (W - halfX) * H);
+
     return {
       openLeft,
       openRight,
@@ -387,6 +443,9 @@ export class AiController {
       pitRight,
       wallLeft,
       wallRight,
+      colorScore,
+      coloredLeft: colorLeft,
+      coloredRight: colorRight,
     };
   }
 
@@ -443,6 +502,7 @@ export class AiController {
   private runDecision(): void {
     const grid = this.captureGrid();
     const hud = this.captureHud();
+    const colorMask = this.captureColorMask();
     if (!grid) {
       // Captura falhou: NÃO retornar sem ação. A IA sempre pressiona um
       // botão (não-idle) para garantir que o emulador é de fato conduzido.
@@ -455,7 +515,7 @@ export class AiController {
     }
     this.captureOk++;
     const state = this.gridKey(grid);
-    const features = this.analyze(grid);
+    const features = this.analyze(grid, colorMask);
 
     // Atualiza a máquina de fases (boot/menu/play) com o HUD.
     this.updatePhase(hud);
@@ -598,12 +658,20 @@ export class AiController {
     const right = this.routeDir === 'RIGHT';
     const now = this.decisions;
 
-    // Pular para atravessar buraco/vão profundo (cooldown + só se profundo).
+    // Pular para atravessar buraco/vão profundo (quando necessario).
     if (f.pitBelow > PIT_BELOW && this.jumpCooldown <= 0 && Math.random() < 0.65) {
       this.jumpCooldown = JUMP_COOLDOWN;
       return right ? this.act('pular-direita') : this.act('pular-esquerda');
     }
     if (this.jumpCooldown > 0) this.jumpCooldown--;
+
+    // FOCO EM PORTA COLORIDA: se ha saturacao significativa (porta colorida),
+    // anda até ela e atira para abrir. Porta muito cinza (colorScore baixo)
+    // e ignorada, segue a logica normal de exploração.
+    if (f.colorScore > COLOR_FOCUS) {
+      const doorRight = f.coloredRight >= f.coloredLeft;
+      return doorRight ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
+    }
 
     // Parede à frente na direção => atira para cima (inimigos/portas altas).
     if ((right && f.wallRight > WALL_AHEAD) || (!right && f.wallLeft > WALL_AHEAD)) {
