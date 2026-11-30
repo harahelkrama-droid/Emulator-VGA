@@ -80,12 +80,11 @@ const GRID_H = 14;
 const DECISION_MS = 120; // cadência rápida de análise/ação (~7 frames)
 
 // Limiares de análise de cenário (normalizados 0..1).
+const OPEN_BIAS = 0.07; // diferença de abertura para trocar a direção
+const WALL_AHEAD = 0.45; // densidade de borda à frente => obstáculo/parede
 const PIT_BELOW = 0.5; // buraco/vão profundo abaixo do centro => pode pular
 const OPEN_RUN = 0.55; // abertura acima disso => área aberta (pode correr)
-const SHOOT_EVERY = 5; // and+atirar a cada N decisões (~0.6s)
-const AIM_EVERY = 14; // mira-cima-atirar a cada N decisões
-const RUN_EVERY = 10; // correr+atirar a cada N decisões em área aberta
-const PLAN_EVERY = 10; // replanejar a rota a cada N decisões (~1.2s)
+const EXPLORE_EVERY = 10; // inverte a direção a cada N decisões (explora ambos lados)
 const JUMP_COOLDOWN = 7; // ciclos entre um pulo e outro (evitar pulo repetido)
 const MAX_STATES = 4000; // limitador de memória da tabela Q
 
@@ -151,10 +150,12 @@ export class AiController {
   protected lastAction: number | null = null;
   private qLoaded = false;
 
-  // Planificador de rota
+  // Planificador de rota (adaptável: reavalia a direção toda decisão, com
+  // pressão de exploração para variar e não ficar repetindo uma rota fixa)
   private routeDir: 'LEFT' | 'RIGHT' | null = null;
-  private planRemaining = 0;
+  private sameDirTicks = 0;
   private jumpCooldown = 0;
+  private escapeStep = 0;
 
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
@@ -172,7 +173,8 @@ export class AiController {
     this.greenStreak = 0;
     this.decisions = 0;
     this.routeDir = null;
-    this.planRemaining = 0;
+    this.sameDirTicks = 0;
+    this.escapeStep = 0;
     this.timer = window.setInterval(() => this.decide(), DECISION_MS);
   }
 
@@ -514,9 +516,10 @@ export class AiController {
       actionIdx = this.randomNonIdle();
     }
 
-    // Travado por vários ciclos: abre mapa/quebra rotina.
+    // Travado por vários ciclos: fuga variada (pulo/inverte/atira) em vez de
+    // ficar repetindo a mesma ação ou abrindo o mapa o tempo todo.
     if (this.stuckCount >= 3) {
-      actionIdx = this.act('iniciar');
+      actionIdx = this.doEscape();
       this.stuckCount = 0;
     }
 
@@ -542,47 +545,86 @@ export class AiController {
     if (this.phase === 'boot' && this.decisions > 48) this.phase = 'play'; // fallback: não travar no menu
   }
 
-  /** Escolhe e compromete a rota: pontua cada direção por abertura, bônus de
-   *  buraco (exploração profissional) e penalidade de parede, com pequena
-   *  variação aleatória para variar a rota e quebrar empates. */
-  private replan(f: Features): void {
-    let sR = f.openRight * 1.0 + f.pitRight * 0.35 - f.wallRight * 0.5;
-    let sL = f.openLeft * 1.0 + f.pitLeft * 0.35 - f.wallLeft * 0.5;
-    sR += (Math.random() - 0.5) * 0.15;
-    sL += (Math.random() - 0.5) * 0.15;
-    this.routeDir = sR >= sL ? 'RIGHT' : 'LEFT';
-    this.planRemaining = PLAN_EVERY;
+  /** Atualiza a direção de forma adaptável: reavalia todo ciclo, troca se o
+   *  lado oposto é claramente mais aberto, e inverte periodicamente
+   *  (pressão de exploração) para varrer os dois lados como um humano —
+   *  evita ficar repetindo a mesma rota fixa. */
+  private updateDir(f: Features): void {
+    const now = this.decisions;
+    // Pressão de exploração: inverte a cada N decisões para explorar o outro lado.
+    if (now % EXPLORE_EVERY === 0 && this.routeDir !== null) {
+      this.routeDir = this.routeDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
+      this.sameDirTicks = 0;
+      return;
+    }
+    // Lado oposto claramente mais aberto => troca.
+    if (f.openRight > f.openLeft + OPEN_BIAS) {
+      if (this.routeDir !== 'RIGHT') {
+        this.routeDir = 'RIGHT';
+        this.sameDirTicks = 0;
+      }
+    } else if (f.openLeft > f.openRight + OPEN_BIAS) {
+      if (this.routeDir !== 'LEFT') {
+        this.routeDir = 'LEFT';
+        this.sameDirTicks = 0;
+      }
+    }
+    // Parede à frente e o outro lado livre => inverte para não bater.
+    if (this.routeDir === 'RIGHT' && f.wallRight > WALL_AHEAD && f.openLeft > f.openRight) {
+      this.routeDir = 'LEFT';
+      this.sameDirTicks = 0;
+    } else if (this.routeDir === 'LEFT' && f.wallLeft > WALL_AHEAD && f.openRight > f.openLeft) {
+      this.routeDir = 'RIGHT';
+      this.sameDirTicks = 0;
+    }
+    if (this.routeDir === null) this.routeDir = 'RIGHT';
+    this.sameDirTicks++;
   }
 
-  /** Explorador-planificador: compromete a rota, anda atirando, mira-cima
-   *  ocasionalmente, pula só em buraco profundo (com cooldown) e corre+atira
+  /** Fuga variada quando travado: pulo, inverte, atira para cima... quebra o
+   *  ciclo repetido sem ficar abrindo o mapa o tempo todo. */
+  private doEscape(): number {
+    const steps = ['pular', 'mover-esquerda', 'mira-cima-atirar', 'mover-direita', 'pular-atirar'];
+    const a = steps[this.escapeStep % steps.length];
+    this.escapeStep++;
+    return this.act(a);
+  }
+
+  /** Explorador-planificador adaptável: direção reavaliada toda decisão,
+   *  tiros variados (frente/cima/baixo), pulo só em buraco profundo, corre
    *  em área aberta. */
   private plannerAction(f: Features): number {
-    if (this.planRemaining <= 0 || this.routeDir === null) this.replan(f);
-    else this.planRemaining--;
+    this.updateDir(f);
     const right = this.routeDir === 'RIGHT';
+    const now = this.decisions;
 
     // Pular para atravessar buraco/vão profundo (cooldown + só se profundo).
-    if (f.pitBelow > PIT_BELOW && this.jumpCooldown <= 0 && Math.random() < 0.6) {
+    if (f.pitBelow > PIT_BELOW && this.jumpCooldown <= 0 && Math.random() < 0.65) {
       this.jumpCooldown = JUMP_COOLDOWN;
       return right ? this.act('pular-direita') : this.act('pular-esquerda');
     }
     if (this.jumpCooldown > 0) this.jumpCooldown--;
 
-    // Anda e atira — comportamento profissional: limpa o caminho ao avançar.
-    if (this.decisions % SHOOT_EVERY === 0) {
-      return right ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
+    // Parede à frente na direção => atira para cima (inimigos/portas altas).
+    if ((right && f.wallRight > WALL_AHEAD) || (!right && f.wallLeft > WALL_AHEAD)) {
+      if (now % 3 === 0) return this.act('mira-cima-atirar');
     }
 
-    // Mira para cima e atira ocasionalmente (inimigos/portas altas).
-    if (this.decisions % AIM_EVERY === 0) return this.act('mira-cima-atirar');
+    // Variação de tiro — não é ciclo fixo: frente / cima / baixo.
+    const r = Math.random();
+    if (r < 0.30) {
+      // Anda e atira (limpa o caminho ao avançar).
+      return right ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
+    }
+    if (r < 0.38) return this.act('mira-cima-atirar'); // mira para cima e atira
+    if (r < 0.42) return this.act('mover-baixo-atirar'); // mira para baixo e atira (scan)
 
-    // Área aberta: corre e atira.
-    if (f.openness > OPEN_RUN && this.decisions % RUN_EVERY === 0) {
+    // Área aberta => corre e atira ocasionalmente.
+    if (f.openness > OPEN_RUN && now % 11 === 0) {
       return right ? this.act('correr-direita-atirar') : this.act('correr-esquerda-atirar');
     }
 
-    // Movimento normal (atirará no próximo ciclo de SHOOT_EVERY).
+    // Movimento normal na direção escolhida.
     return right ? this.act('mover-direita') : this.act('mover-esquerda');
   }
 
@@ -630,13 +672,12 @@ export class AiController {
       return this.act('pular');
     }
 
-    // 5) Loop travado: mapa + quebra de rotina
+    // 5) Loop travado: fuga variada para quebrar a rotina repetida.
     if (this.repeatGrid >= 6) {
       this.stagnations++;
-      this.mapOpens++;
       this.repeatGrid = 0;
-      this.mapPending = 2;
-      return this.act('iniciar');
+      this.escapeStep = 0;
+      return this.doEscape();
     }
 
     // 6) Uso de equipamento como o humano
