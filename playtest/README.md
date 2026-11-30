@@ -32,11 +32,13 @@ npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2
 Depois:
 
 ```bash
-npm run check:sensor          # teste puro do sensor
+npm run check:sensor          # teste puro do sensor WRAM
+npm run check:controller     # testes comportamentais do botão "IA Jogar"
 EPISODES=40 FRAMES_PER_EP=120 npm run train:ai
 MINUTES=3 npm run play:ai
 MINUTES=10 npm run session:ai
 ```
 
 O controlador da aba do navegador (`src/lib/aiController.ts`) usa a mesma
-estratégia por framebuffer/HUD e não depende destes pacotes.
+estratégia por framebuffer/HUD e não depende destes pacotes; seus testes
+comportamentais rodam com `check:controller` (ver `TESTE-BOTAO-IA.md`).

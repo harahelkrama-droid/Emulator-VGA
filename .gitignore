@@ -24,3 +24,6 @@ playtest/out/
 
 # Capturas avulsas dos scripts headless
 playtest/*.png
+
+# Bundle temporário dos testes do controlador
+playtest/.tmp/

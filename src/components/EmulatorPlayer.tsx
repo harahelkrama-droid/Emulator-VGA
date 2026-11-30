@@ -350,8 +350,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <span>{footMessage}</span>
         {aiActive && aiStats && (
           <span className="font-mono-data text-[11px] text-[#fbbf24]">
-            IA: {aiStats.lastAction} · estados {aiStats.states} · itens {aiStats.pickups} · HP{' '}
-            {Math.round(aiStats.hpRatio * 100)}% · morfo {aiStats.morphTicks} · slot{' '}
+            IA [{aiStats.phase}]: {aiStats.lastAction} · decisões {aiStats.decisions} · estados{' '}
+            {aiStats.states} · itens {aiStats.pickups} · HP {Math.round(aiStats.hpRatio * 100)}% ·
+            movimentos {aiStats.movementTicks} · morfo {aiStats.morphTicks} · slot{' '}
             {aiStats.selectTicks} · mapas {aiStats.mapOpens}
           </span>
         )}
