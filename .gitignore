@@ -21,3 +21,6 @@ image-search/
 
 # Jogatina headless + IA: artefatos gerados (screenshots, logs, política)
 playtest/out/
+
+# Capturas avulsas dos scripts headless
+playtest/*.png

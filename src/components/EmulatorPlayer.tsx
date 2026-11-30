@@ -348,6 +348,13 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span>{footMessage}</span>
+        {aiActive && aiStats && (
+          <span className="font-mono-data text-[11px] text-[#fbbf24]">
+            IA: {aiStats.lastAction} · estados {aiStats.states} · itens {aiStats.pickups} · HP{' '}
+            {Math.round(aiStats.hpRatio * 100)}% · morfo {aiStats.morphTicks} · slot{' '}
+            {aiStats.selectTicks} · mapas {aiStats.mapOpens}
+          </span>
+        )}
         <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
       </div>
 
