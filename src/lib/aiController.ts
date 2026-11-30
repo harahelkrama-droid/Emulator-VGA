@@ -5,18 +5,22 @@ import type { GameKey } from '../types/emulator';
  * Controlador de IA que joga o jogo no navegador de verdade.
  *
  * Como o EmulatorJS não expomos a RAM do jogo para o lado cliente, a IA usa
- * **visão por framebuffer**: captura o canvas do emulador e extrai duas coisas:
+ * **visão por framebuffer** e extrai duas coisas do canvas:
  *   1. HUD humano — faixa verde de energia, flash vermelho de dano e banner
  *      superior de item adquirido (detecta HP, dano e coleta).
  *   2. Cenário — grade fina de luminância da qual deriva bordas, abertura por
- *      direção e risco abaixo (vão/obstáculo).
+ *      direção, **buracos/vãos** (regiões escuras) e **paredes** laterais.
  *
  * A decisão é feita por uma **camada de comportamento humano** (máquina de
  * fases boot/menu/play + táticas: defesa com HP baixo, uso de equipamento,
- * quebra de travamento) cujo explorador é guiado pela **análise de cenário**:
- * vai para o lado mais aberto, pula quando há risco abaixo, atira periodicamente
- * e corre em área aberta. A Q-learning online atua apenas como refinamento
- * (recompensa + exploração pequena), rodando em cadência rápida (120ms).
+ * quebra de travamento) cujo explorador é um **planificador de rota**:
+ *   - analisa o cenário e escolhe uma direção, comprometendo a rota por
+ *     vários ciclos (evita o vai-e-vem sem propósito),
+ *   - **anda atirando** como um profissional (limpa o caminho ao avançar),
+ *   - **mira para cima e atira** ocasionalmente (inimigos/portas altas),
+ *   - **pula** só quando há um buraco/vão profundo (com cooldown),
+ *   - **corre e atira** em área aberta,
+ *   - reavalia a rota periodicamente.
  *
  * Robustez:
  * - Captura tenta vários seletores e pega o canvas maior (o de jogo).
@@ -56,23 +60,28 @@ const ACTIONS: Action[] = [
   // Controles auxiliares
   { name: 'iniciar', keys: ['START'] },
   { name: 'pausa', keys: [] },
-  // Combinações adicionadas para o explorador (pulo com direção, Morfosfera)
+  // Combinações adicionadas para o explorador (pulo com direção, Morfosfera,
+  // correr+atirar)
   { name: 'pular-direita', keys: ['A', 'RIGHT'] },
   { name: 'pular-esquerda', keys: ['A', 'LEFT'] },
   { name: 'morpho', keys: ['DOWN', 'B'] },
   { name: 'mover-baixo-atirar', keys: ['DOWN', 'X'] },
+  { name: 'correr-direita-atirar', keys: ['RIGHT', 'B', 'X'] },
+  { name: 'correr-esquerda-atirar', keys: ['LEFT', 'B', 'X'] },
 ];
 
 const GRID_W = 20;
 const GRID_H = 14;
 const DECISION_MS = 120; // cadência rápida de análise/ação (~7 frames)
 
-// Limiares da análise de cenário (normalizados 0..1).
-const OPEN_BIAS = 0.07; // diferença de abertura para trocar a direção preferida
-const HAZARD_BELOW = 0.32; // densidade de borda abaixo do centro => risco de vão/obstáculo
+// Limiares de análise de cenário (normalizados 0..1).
+const PIT_BELOW = 0.5; // buraco/vão profundo abaixo do centro => pode pular
 const OPEN_RUN = 0.55; // abertura acima disso => área aberta (pode correr)
-const SHOOT_EVERY = 7; // atirar a cada N decisões (~0.85s)
-const RUN_EVERY = 9; // correr a cada N decisões em área aberta
+const SHOOT_EVERY = 5; // and+atirar a cada N decisões (~0.6s)
+const AIM_EVERY = 14; // mira-cima-atirar a cada N decisões
+const RUN_EVERY = 10; // correr+atirar a cada N decisões em área aberta
+const PLAN_EVERY = 10; // replanejar a rota a cada N decisões (~1.2s)
+const JUMP_COOLDOWN = 7; // ciclos entre um pulo e outro (evitar pulo repetido)
 const MAX_STATES = 4000; // limitador de memória da tabela Q
 
 interface HudReadout {
@@ -86,7 +95,11 @@ interface Features {
   openLeft: number;
   openRight: number;
   openness: number;
-  hazardBelow: number;
+  pitBelow: number;
+  pitLeft: number;
+  pitRight: number;
+  wallLeft: number;
+  wallRight: number;
 }
 
 export class AiController {
@@ -97,7 +110,7 @@ export class AiController {
   private repeatGrid = 0;
   private timer: number | null = null;
   private currentKeys: Exclude<GameKey, 'NONE'>[] = [];
-  private readonly eps = 0.1; // exploração pequena: o cérebro é o heurístico
+  private readonly eps = 0.1; // exploração pequena: o cérebro é o planificador
   private readonly alpha = 0.25;
   private readonly gamma = 0.9;
   private decisions = 0;
@@ -129,15 +142,17 @@ export class AiController {
   private defensiveTick = 0;
   private mapPending = 0;
 
-  // Direção preferida do explorador (persiste para não oscilar).
-  private preferredDir: 'LEFT' | 'RIGHT' = 'RIGHT';
+  // Planificador de rota
+  private routeDir: 'LEFT' | 'RIGHT' | null = null;
+  private planRemaining = 0;
+  private jumpCooldown = 0;
 
   constructor(onStats?: (stats: AiStats) => void) {
     this.onStats = onStats;
     ACTIONS.forEach((a, i) => this.actionIndex.set(a.name, i));
   }
 
-  /** Indice de uma ação pelo nome (elimina erros de ordem de índices). */
+  /** Índice de uma ação pelo nome (elimina erros de ordem de índices). */
   private act(name: string): number {
     return this.actionIndex.get(name) ?? 0;
   }
@@ -147,6 +162,8 @@ export class AiController {
     this.phase = 'boot';
     this.greenStreak = 0;
     this.decisions = 0;
+    this.routeDir = null;
+    this.planRemaining = 0;
     this.timer = window.setInterval(() => this.decide(), DECISION_MS);
   }
 
@@ -271,26 +288,28 @@ export class AiController {
   }
 
   /**
-   * Análise do cenário: densidade de bordas (obstáculos/complexidade) e
-   * abertura por direção. Quanto maior a borda, mais "fechado/complexo".
+   * Análise do cenário. Calcula:
+   * - borda (obstáculos/complexidade) e abertura geral,
+   * - abertura por metade (esquerda/direita),
+   * - buracos/vãos (regiões escuras) abaixo do centro, à esquerda e à direita,
+   * - paredes laterais (alta densidade de borda nas colunas das bordas).
    */
   private analyze(grid: Uint8Array): Features {
     const W = GRID_W;
     const H = GRID_H;
     const edge = new Float32Array(W * H);
-    let total = 0;
+    let edgeTotal = 0;
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         let e = 0;
         if (x < W - 1) e += Math.abs(grid[y * W + x] - grid[y * W + x + 1]);
         if (y < H - 1) e += Math.abs(grid[y * W + x] - grid[y * W + x + W]);
         edge[y * W + x] = e;
-        total += e;
+        edgeTotal += e;
       }
     }
-    // borda máxima = soma de duas diferenças, cada uma <=15
-    const maxEdge = 30;
-    const openness = Math.max(0, 1 - (total / (W * H)) / maxEdge);
+    const maxEdge = 30; // soma de duas diferenças, cada <=15
+    const openness = Math.max(0, 1 - (edgeTotal / (W * H)) / maxEdge);
 
     // Abertura por metade (esquerda/direita): 1 = totalmente aberto.
     const halfX = W >> 1;
@@ -311,21 +330,51 @@ export class AiController {
     const openLeft = 1 - (leftSum / nL) / maxEdge;
     const openRight = 1 - (rightSum / nR) / maxEdge;
 
-    // Risco abaixo: densidade de borda na faixa inferior central.
-    const bandY0 = Math.floor(H * 0.7);
-    const bx0 = Math.floor(W * 0.3);
-    const bx1 = Math.floor(W * 0.7);
-    let bSum = 0,
-      bN = 0;
-    for (let y = bandY0; y < H; y++) {
-      for (let x = bx0; x < bx1; x++) {
-        bSum += edge[y * W + x];
-        bN++;
+    // Paredes laterais: densidade de borda nas colunas das bordas.
+    const wallLeft = this.meanEdge(edge, W, H, 0, 2, 0, H);
+    const wallRight = this.meanEdge(edge, W, H, W - 2, W, 0, H);
+
+    // Buracos/vãos: região escura (luminância baixa). Quanto menor a
+    // luminância, mais "buraco" (1 = escuro total, 0 = claro).
+    const pitBelow = this.meanDarkness(grid, W, H, Math.floor(W * 0.3), Math.floor(W * 0.7), Math.floor(H * 0.7), H);
+    const pitLeft = this.meanDarkness(grid, W, H, 0, halfX, Math.floor(H * 0.6), H);
+    const pitRight = this.meanDarkness(grid, W, H, halfX, W, Math.floor(H * 0.6), H);
+
+    return {
+      openLeft,
+      openRight,
+      openness,
+      pitBelow,
+      pitLeft,
+      pitRight,
+      wallLeft,
+      wallRight,
+    };
+  }
+
+  private meanEdge(edge: Float32Array, W: number, H: number, x0: number, x1: number, y0: number, y1: number): number {
+    let sum = 0,
+      n = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        sum += edge[y * W + x];
+        n++;
       }
     }
-    const hazardBelow = bN > 0 ? (bSum / bN) / maxEdge : 0;
+    return n > 0 ? sum / n / 30 : 0;
+  }
 
-    return { openLeft, openRight, openness, hazardBelow };
+  private meanDarkness(grid: Uint8Array, W: number, H: number, x0: number, x1: number, y0: number, y1: number): number {
+    let sum = 0,
+      n = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        sum += grid[y * W + x];
+        n++;
+      }
+    }
+    const mean = n > 0 ? sum / n : 0;
+    return Math.max(0, Math.min(1, 1 - mean / 15));
   }
 
   private gridKey(grid: Uint8Array): string {
@@ -422,10 +471,10 @@ export class AiController {
       }
     }
 
-    // Cérebro: camada de comportamento humano guiada pela análise de cenário.
+    // Cérebro: camada de comportamento humano com planificador de rota.
     let actionIdx = this.chooseHumanAction(hud, features);
 
-    // Pequena exploração aleatória (10%) — o heurístico é a regra principal.
+    // Pequena exploração aleatória (10%) — o planificador é a regra principal.
     if (Math.random() < this.eps) {
       actionIdx = this.randomNonIdle();
     }
@@ -456,30 +505,51 @@ export class AiController {
     if (this.phase === 'boot' && this.decisions > 48) this.phase = 'play'; // fallback: não travar no menu
   }
 
-  /** Explorador guiado pela análise de cenário: lado mais aberto, pulo se
-   *  risco abaixo, tiro periódico, corrida em área aberta. */
-  private explorerAction(f: Features): number {
-    if (f.openRight > f.openLeft + OPEN_BIAS) this.preferredDir = 'RIGHT';
-    else if (f.openLeft > f.openRight + OPEN_BIAS) this.preferredDir = 'LEFT';
-    const right = this.preferredDir === 'RIGHT';
+  /** Escolhe e compromete a rota: pontua cada direção por abertura, bônus de
+   *  buraco (exploração profissional) e penalidade de parede, com pequena
+   *  variação aleatória para variar a rota e quebrar empates. */
+  private replan(f: Features): void {
+    let sR = f.openRight * 1.0 + f.pitRight * 0.35 - f.wallRight * 0.5;
+    let sL = f.openLeft * 1.0 + f.pitLeft * 0.35 - f.wallLeft * 0.5;
+    sR += (Math.random() - 0.5) * 0.15;
+    sL += (Math.random() - 0.5) * 0.15;
+    this.routeDir = sR >= sL ? 'RIGHT' : 'LEFT';
+    this.planRemaining = PLAN_EVERY;
+  }
 
-    // Risco abaixo (vão/obstáculo) => pula na direção do movimento.
-    if (f.hazardBelow > HAZARD_BELOW) {
+  /** Explorador-planificador: compromete a rota, anda atirando, mira-cima
+   *  ocasionalmente, pula só em buraco profundo (com cooldown) e corre+atira
+   *  em área aberta. */
+  private plannerAction(f: Features): number {
+    if (this.planRemaining <= 0 || this.routeDir === null) this.replan(f);
+    else this.planRemaining--;
+    const right = this.routeDir === 'RIGHT';
+
+    // Pular para atravessar buraco/vão profundo (cooldown + só se profundo).
+    if (f.pitBelow > PIT_BELOW && this.jumpCooldown <= 0 && Math.random() < 0.6) {
+      this.jumpCooldown = JUMP_COOLDOWN;
       return right ? this.act('pular-direita') : this.act('pular-esquerda');
     }
-    // Atirar periodicamente enquanto avança (limpa inimigos/portas).
+    if (this.jumpCooldown > 0) this.jumpCooldown--;
+
+    // Anda e atira — comportamento profissional: limpa o caminho ao avançar.
     if (this.decisions % SHOOT_EVERY === 0) {
       return right ? this.act('mover-direita-atirar') : this.act('mover-esquerda-atirar');
     }
-    // Área aberta => corre ocasionalmente.
+
+    // Mira para cima e atira ocasionalmente (inimigos/portas altas).
+    if (this.decisions % AIM_EVERY === 0) return this.act('mira-cima-atirar');
+
+    // Área aberta: corre e atira.
     if (f.openness > OPEN_RUN && this.decisions % RUN_EVERY === 0) {
-      return right ? this.act('correr-direita') : this.act('correr-esquerda');
+      return right ? this.act('correr-direita-atirar') : this.act('correr-esquerda-atirar');
     }
-    // Movimento normal para o lado mais aberto.
+
+    // Movimento normal (atirará no próximo ciclo de SHOOT_EVERY).
     return right ? this.act('mover-direita') : this.act('mover-esquerda');
   }
 
-  /** Camada de comportamento humano sobre a análise de cenário. */
+  /** Camada de comportamento humano sobre o planificador de rota. */
   private chooseHumanAction(hud: HudReadout | null, f: Features): number {
     const hpRatio = hud ? Math.min(1, hud.green / this.maxGreen) : 1;
 
@@ -542,8 +612,8 @@ export class AiController {
       return this.act('selecionar-item'); // SELECT troca slot
     }
 
-    // 7) Explorador com análise de cenário
-    return this.explorerAction(f);
+    // 7) Planificador de rota com análise de cenário
+    return this.plannerAction(f);
   }
 
   /** Escolhe uma ação aleatória que não seja 'pausa' (para sair travado). */
