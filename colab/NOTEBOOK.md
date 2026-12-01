@@ -31,7 +31,13 @@ cd /tmp && unzip -o /tmp/xfusion.zip >/dev/null 2>&1
 SFC=$(ls /tmp/*.sfc 2>/dev/null | head -1)
 if [ -z "$SFC" ]; then echo "ERRO: .sfc nao encontrado no ZIP"; ls -la /tmp; exit 1; fi
 cp "$SFC" "/content/public/games/Metroid.sfc"
-echo "ROM X-Fusion -> public/games/Metroid.sfc ($(stat -c%s "/content/public/games/Metroid.sfc") bytes)"
+SFC_SIZE=$(stat -c%s "/content/public/games/Metroid.sfc")
+echo "ROM X-Fusion -> public/games/Metroid.sfc ($SFC_SIZE bytes)"
+if [ "$SFC_SIZE" = "524288" ]; then
+  echo "ROM tamanho esperado (512KB) ✅"
+else
+  echo "Aviso: ROM com $SFC_SIZE bytes (esperado ~512KB = 524288). Pode estar com padding — o emulador usa os primeiros 512KB. Se o jogo nao carregar, procure um ROM JU limpo de 512KB."
+fi
 echo "setup OK"
 ```
 
@@ -504,45 +510,72 @@ function buildCandidates() {
     ["language", "mode", "controller", "special", "start"],
   ];
   const out = [];
+  // langDir nao afeta a verificacao de Super (itemsMask), entao fixa em "down".
   for (const order of orders) {
     for (const modeDir of ["up", "down"]) {
-      for (const langDir of ["down", "up"]) {
-        out.push(buildSequence({ order, modeDir, langDir, confirm: "start" }));
-      }
+      out.push(buildSequence({ order, modeDir, langDir: "down", confirm: "start" }));
     }
   }
+  // Fallback: apenas Start (inicia o jogo direto, sem navegar o menu). Garante
+  // que o jogo saia da tela de titulo mesmo se a sequencia do menu estiver errada.
+  out.push([TAP(START_BTN, 8)]);
   return out;
 }
 
-/** Runs the menu-configuration routine. Returns { ok, candidate, res }.
- *  Super (NG+) is confirmed when maxMissiles/itemsMask are high after start. */
+/** Runs the menu-configuration routine. Returns { ok, candidate, res, started }.
+ *  - Tier 1: confirma Mode=Super (NG+) quando maxMissiles >= threshold (Samus
+ *    carregada com todos os upgrades). Exige passar da cutscene de intro.
+ *  - Tier 2: fallback — confirma que o jogo SAIU da tela de titulo (gameState
+ *    ou roomId nao-zero), mesmo sem confirmar Super (cutscene ainda rodando).
+ */
 export function configureMenu(env, log = console.log) {
   const SUPER_MISSILE_THRESHOLD = 20;
   const candidates = buildCandidates();
   log(`Configurando menu do X-Fusion (PT-BR + Super) — ${candidates.length} candidatos…`);
 
-  for (let i = 0; i < candidates.length; i++) {
-    // Back to title screen for each attempt.
+  const runCandidate = (taps) => {
     env.host.hardReset();
-    env.host.stepFrames(200);
-    for (const [action, hold] of candidates[i]) env.tap(action, hold);
-    // Let the game boot into play (skip past intro if it advances automatically).
-    env.idle(240);
+    env.host.stepFrames(500); // chega a tela de titulo / "PRESS START"
+    for (const [action, hold] of taps) env.tap(action, hold);
+    // Tenta pular a cutscene de intro (A/Start) e espera o jogo carregar.
+    env.tap(A_BTN, 5);
+    env.tap(START_BTN, 5);
+    env.idle(500);
+    return env.readResources();
+  };
 
-    const res = env.readResources();
+  // Tier 1: procura um candidato que confirme Super.
+  for (let i = 0; i < candidates.length; i++) {
+    const res = runCandidate(candidates[i]);
     const superOk = res.maxMissiles >= SUPER_MISSILE_THRESHOLD;
     log(
       `  candidato ${i + 1}/${candidates.length}: maxMissiles=${res.maxMissiles} ` +
         `itemsMask=0x${(res.itemsMask >>> 0).toString(16)} room=0x${(res.roomId >>> 0).toString(16)} ` +
-        `-> ${superOk ? "SUPER ✅" : "não"}`,
+        `gameState=0x${(res.gameState >>> 0).toString(16)} -> ${superOk ? "SUPER ✅" : "não"}`,
     );
     if (superOk) {
       log(`Menu configurado (candidato ${i + 1}): Language=PT-BR, Mode=Super (NG+).`);
-      return { ok: true, candidate: i, res };
+      return { ok: true, candidate: i, res, started: true };
     }
   }
-  log("Nenhum candidato confirmou Mode=Super. Revisar o menu manualmente / ajustar ORDERS.");
-  return { ok: false };
+
+  // Tier 2: nenhum confirmou Super. Pega o primeiro que pelo menos iniciou o jogo.
+  log("Nenhum candidato confirmou Super (possivel cutscene). Tentando detectar inicio do jogo…");
+  for (let i = 0; i < candidates.length; i++) {
+    const res = runCandidate(candidates[i]);
+    const started = res.gameState !== 0 || res.roomId !== 0;
+    log(
+      `  candidato ${i + 1}/${candidates.length} (tier2): gameState=0x${(res.gameState >>> 0).toString(16)} ` +
+        `room=0x${(res.roomId >>> 0).toString(16)} -> ${started ? "INICIADO ✅" : "titulo"}`,
+    );
+    if (started) {
+      log(`Jogo iniciado (candidato ${i + 1}). Super nao confirmado por WRAM — verifique o menu.`);
+      return { ok: false, candidate: i, res, started: true };
+    }
+  }
+
+  log("Nenhum candidato iniciou o jogo. Revisar o menu manualmente / ajustar ORDERS.");
+  return { ok: false, started: false };
 }
 
 AIEOF
@@ -563,14 +596,20 @@ const BOUNDARY = 'retroplayframe';
 const env = new GameEnv();
 await env.boot();
 
+const agent = loadPolicy(path.join(__dirname, 'policy.json'));
+
+// O servidor começa a ouvir IMEDIATAMENTE (antes do configureMenu), para que
+// /health e /state respondam logo. O loop da IA só inicia depois do menu.
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando configuração do menu...`);
+});
+
 // Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
 // antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
 const menuResult = configureMenu(env);
 if (!menuResult.ok) {
   console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
 }
-
-const agent = loadPolicy(path.join(__dirname, 'policy.json'));
 
 let running = false;
 let actionIdx = 13;
@@ -712,11 +751,10 @@ const server = http.createServer((req, res) => {
   sendJSON(res, { ok: false, error: 'not found' }, 404);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Core carregado; servidor em http://0.0.0.0:${PORT}; skip=${SKIP}`);
-  running = true;
-  runLoop().catch((e) => console.error('loop error', e));
-});
+// Após o menu estar configurado, inicia o loop da IA.
+running = true;
+console.log(`Menu: ${menuResult.ok ? 'configurado (PT-BR + Super)' : 'não confirmado'}. Iniciando loop da IA.`);
+runLoop().catch((e) => console.error('loop error', e));
 
 SERVEREOF
 
@@ -753,8 +791,15 @@ const t0 = Date.now();
 
 const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
+// Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
+if (!menuRes.started) {
+  env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  env.idle(500);
+}
+
 for (let ep = 1; ep <= EPISODES; ep++) {
-  await env.resetEpisode();
+  // NAO reseta para o título: o reset volta para a tela de título e a IA
+  // treinaria sem jogar. Cada episódio é uma fatia de tempo de jogo contínuo.
   const visited = new Set();
   let prevPos = null;
   let prevRes = env.readResources();

@@ -47,7 +47,13 @@ cd /tmp && unzip -o /tmp/xfusion.zip >/dev/null 2>&1
 SFC=$(ls /tmp/*.sfc 2>/dev/null | head -1)
 if [ -z "$SFC" ]; then echo "ERRO: .sfc nao encontrado no ZIP"; ls -la /tmp; exit 1; fi
 cp "$SFC" "/content/public/games/Metroid.sfc"
-echo "ROM X-Fusion -> public/games/Metroid.sfc ($(stat -c%s "/content/public/games/Metroid.sfc") bytes)"
+SFC_SIZE=$(stat -c%s "/content/public/games/Metroid.sfc")
+echo "ROM X-Fusion -> public/games/Metroid.sfc ($SFC_SIZE bytes)"
+if [ "$SFC_SIZE" = "524288" ]; then
+  echo "ROM tamanho esperado (512KB) ✅"
+else
+  echo "Aviso: ROM com $SFC_SIZE bytes (esperado ~512KB = 524288). Pode estar com padding — o emulador usa os primeiros 512KB. Se o jogo nao carregar, procure um ROM JU limpo de 512KB."
+fi
 echo "setup OK"
 \`\`\``);
 

@@ -13,14 +13,20 @@ const BOUNDARY = 'retroplayframe';
 const env = new GameEnv();
 await env.boot();
 
+const agent = loadPolicy(path.join(__dirname, 'policy.json'));
+
+// O servidor começa a ouvir IMEDIATAMENTE (antes do configureMenu), para que
+// /health e /state respondam logo. O loop da IA só inicia depois do menu.
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando configuração do menu...`);
+});
+
 // Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
 // antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
 const menuResult = configureMenu(env);
 if (!menuResult.ok) {
   console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
 }
-
-const agent = loadPolicy(path.join(__dirname, 'policy.json'));
 
 let running = false;
 let actionIdx = 13;
@@ -162,8 +168,7 @@ const server = http.createServer((req, res) => {
   sendJSON(res, { ok: false, error: 'not found' }, 404);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Core carregado; servidor em http://0.0.0.0:${PORT}; skip=${SKIP}`);
-  running = true;
-  runLoop().catch((e) => console.error('loop error', e));
-});
+// Após o menu estar configurado, inicia o loop da IA.
+running = true;
+console.log(`Menu: ${menuResult.ok ? 'configurado (PT-BR + Super)' : 'não confirmado'}. Iniciando loop da IA.`);
+runLoop().catch((e) => console.error('loop error', e));
