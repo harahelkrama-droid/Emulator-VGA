@@ -390,7 +390,26 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }`}
           />
-          {aiMode && <ColabAiPlayer url={aiUrl.trim()} onNotify={onNotify} fullscreen={isFullscreen} />}
+          {aiMode && (
+            <ColabAiPlayer
+              url={aiUrl.trim()}
+              onNotify={onNotify}
+              fullscreen={isFullscreen}
+              onStatus={(s) => {
+                if (s === 'connecting') {
+                  setFootMessage('IA Colab conectando… (o emulador local está pausado)');
+                } else if (s === 'live') {
+                  setFootMessage('IA Colab jogando… (o emulador local está pausado)');
+                } else if (s === 'idle') {
+                  setFootMessage('IA Colab inativo — o emulador local ainda está pausado.');
+                } else {
+                  setFootMessage(
+                    'Não conseguiu conectar à IA Colab — verifique se o notebook está ativo e a URL do túnel está correta.',
+                  );
+                }
+              }}
+            />
+          )}
         </div>
       </div>
 
