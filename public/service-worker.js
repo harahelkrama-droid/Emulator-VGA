@@ -1,13 +1,26 @@
-// v6: shell enxuto do emulador manual (sem cópia standalone de IA). Cache antigo é descartado
-// na ativação para quem vinha de versões anteriores.
-const CACHE_NAME = 'retroplay-offline-v6';
+// v7: runtime/núcleos/fontes/idioma servidos 100% pelo próprio site (sem CDN).
+// O service worker guarda esses arquivos na primeira visita, então o emulador
+// abre mesmo com a rede filtrada, lenta ou offline.
+const CACHE_NAME = 'retroplay-offline-v7';
 const APP_SHELL = [
   './',
   './index.html',
   './games.json',
   './manifest.webmanifest',
   './app-icon.svg',
+  './fonts/plus-jakarta-sans-latin-variable.woff2',
+  './fonts/jetbrains-mono-latin-400.woff2',
+  './fonts/jetbrains-mono-latin-600.woff2',
+  './data/loader.js',
+  './data/emulator.min.js',
+  './data/emulator.min.css',
+  './data/localization/pt-BR.json',
+  './data/localization/en-US.json',
 ];
+
+// Núcleos são grandes (~1 MB cada). Não entram no pré-cache para não pesar a
+// primeira visita; são guardados sob demanda (cache-first) no primeiro jogo.
+const CORE_PATH = /\/data\/cores\//;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -74,9 +87,10 @@ self.addEventListener('fetch', (event) => {
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  const isEmulatorCDN = url.hostname === 'cdn.emulatorjs.org';
+  // Só o próprio site é interceptado. Nada de CDNs externos: o app não depende
+  // deles e assim nenhuma requisição vaza para domínios bloqueados.
   const isSameOrigin = url.origin === self.location.origin;
-  if (!isSameOrigin && !isEmulatorCDN) return;
+  if (!isSameOrigin) return;
 
   // Nunca intercepta endpoints internos do Vite dev ou arquivos temporários de anexo
   if (
@@ -94,14 +108,17 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(req);
+      // O HTML/JSON sempre tenta a rede primeiro (para pegar versões novas);
+      // núcleos e fontes são imutáveis e vão direto do cache.
       const networkFirst =
-        isSameOrigin &&
-        (req.mode === 'navigate' || url.pathname.endsWith('/games.json') || url.pathname.endsWith('/index.html'));
+        req.mode === 'navigate' || url.pathname.endsWith('/games.json') || url.pathname.endsWith('/index.html');
 
       if (cached && !networkFirst) return cached;
 
       try {
         const response = await fetch(req);
+        // Só guarda respostas boas; 404 de núcleo não deve virar cache permanente.
+        if (CORE_PATH.test(url.pathname) && !(response && response.ok)) return response;
         return await saveResponse(cache, req, response);
       } catch (_) {
         if (cached) return cached;

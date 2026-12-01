@@ -7,10 +7,13 @@ save states guardados no próprio navegador e controles de toque. Inclui também
 
 ## Funcionalidades
 
-- 🎮 **Joga no navegador** — núcleo SNES/GBA executado localmente no cliente.
-- 🤖 **IA autônoma interna** — MLP Q-Network + Q-table por tile + viés tático; joga e treina
-  em cima do EmulatorJS, com visão 64×48, radar de tilemap e auto-menu determinístico PT-BR.
-  Sem backend, sem API externa.
+- 🎮 **Joga no navegador** — núcleo SNES (snes9x) e GBA (mgba) executado localmente no cliente.
+- 🔒 **100% auto-hospedado / sem CDN** — runtime, núcleos, traduções e fontes vêm do próprio site.
+  Nenhuma requisição a domínios externos: funciona em redes com webfilter, offline (service worker)
+  e no GitHub Pages.
+- 🤖 **IA autônoma interna** — DQN (Double DQN + replay priorizado) + Q-table por tile + viés
+  tático; treina e joga em cima do EmulatorJS, com visão 64×48, radar de tilemap, auto-menu de
+  boot e aprendizado persistido no navegador. Sem backend, sem API externa.
 - 🕹️ **Tele-controle completo** — teclas de direção, A/B/X/Y, Start/Select.
 - 💾 **Save States** — salva/carrega dois slots de estado do jogo, guardados no navegador (IndexedDB).
 - 📱 **Controles de toque** — controle virtual com setas, A, B, X, Y, Start e Select.
@@ -55,20 +58,42 @@ A lista de jogos é definida em `src/data/games.ts`. Um jogo já incluso serve c
 ## IA autônoma interna
 
 A IA roda **100% no navegador**, sobre o EmulatorJS — não há backend nem chamada a API externa. Ela é
-disponivelizada no player pelo botão **"Jogar com IA (Tela Cheia)"** (o jogo manual com teclado e
+disponibilizada no player pelo botão **"Jogar com IA (Tela Cheia)"** (o jogo manual com teclado e
 Controle Visual continua funcionando normalmente).
 
-- **Visão** (`visionSensor.ts`): captura o canvas em 64×48 (ignora o HUD), com luminância, movimento,
-  bordas, ameaças e hash visual.
+- **Visão** (`visionSensor.ts`): captura o canvas em 64×48 na proporção real do núcleo (4:3 no SNES,
+  3:2 no GBA), ignorando o HUD. Calcula luminância, movimento, bordas, ameaças, **mapa de sólidos,
+  piso, espaço de pulo, obstáculo à frente e saliências laterais** — é o que permite a navegação
+  sem WRAM (GBA).
 - **Cena** (`sceneAnalyzer.ts`): lê o tilemap da WRAM, BFS para portas/passagens secretas e um radar 15×11.
-- **Memória** (`wramReader.ts`): decodifica a WRAM do save state (SNES) para estado do jogo, itens,
-  vida, inimigos/chefes e identificadores de sala/área.
-- **Agente** (`neuralAgent.ts`): MLP 28→36→17 (Experience Replay) + Q-table por tile + `computeTacticalBias`
-  (jogatina fluida, passagens secretas, fraqueza de chefes). Pesos persistidos no IndexedDB `RetroPlayBrains`.
-- **Controlador** (`aiController.ts`): loop ~30 Hz, auto-menu PT-BR determinístico (Modo 1/2, nunca Hard),
-  turbo 4×, arcos de pulo/corrida e telemetria.
+- **Memória** (`wramReader.ts`): decodifica a WRAM real do save-state do snes9x com parser binário por
+  tamanho de bloco (`RAM:131072:`), com fallback para base64/gzip. Entrega estado do jogo, posição,
+  itens, vida, inimigos/chefes e identificadores de sala/área.
+- **Agente** (`neuralAgent.ts`): MLP **32→48→17** com **Double DQN**, **replay priorizado** e
+  **rede-alvo com atualização Polyak** (gradiente real em toda a camada de saída, não só num peso),
+  Q-table por tile, bônus de novidade por sala e `computeTacticalBias` (combate, passagens secretas,
+  fraqueza de chefes). Pesos + Q-table persistidos no IndexedDB `RetroPlayBrains`, com autosave.
+- **Controlador** (`aiController.ts`): loop ~30 Hz, auto-menu de boot com pulsos de tecla sincronizados
+  aos frames do núcleo, retomada automática do loop (o core nasce "pausado"), turbo 4×, arcos de
+  pulo/corrida, anti-travamento e telemetria. Modo **Treino** é o padrão (aprende enquanto joga).
 - **Painel** (`InternalAiPanel.tsx`): status, modos (Treino/Jogo), turbo, menu automático, reset,
-  canvas de visão, radar, telemetria, sliders e export/import de pesos.
+  canvas de visão, radar, telemetria (movimento, ticks travado, memória, tiles, salas, treinos),
+  sliders e export/import de pesos.
+
+## Funcionamento sem internet / em rede filtrada
+
+O app foi feito para não depender de nenhum domínio externo:
+
+| Recurso | Antes | Agora |
+| ------- | ----- | ----- |
+| Runtime do EmulatorJS | CDN + espelhos | `public/data/loader.js` |
+| Núcleos SNES/GBA | só snes9x | `public/data/cores/` (snes9x + mgba, 4 variantes cada) |
+| Tradução pt-BR | faltava (caía em inglês) | `public/data/localization/pt-BR.json` |
+| Fontes (Jakarta/Mono) | Google Fonts | `public/fonts/*.woff2` |
+| Áudio/webgl bloqueios | — | sem threads (não exige COOP/COEP) |
+
+O `service-worker.js` guarda runtime, núcleos, traduções e fontes no primeiro acesso, então depois
+disso o emulador abre mesmo offline.
 
 ## Estrutura do projeto
 
@@ -94,13 +119,15 @@ src/
 └── types/emulator.ts        # Tipos compartilhados
 public/
 ├── games/                   # Roms incluídas
-└── data/                    # Núcleos (snes9x) e runtime EmulatorJS
+├── fonts/                   # Fontes self-hosted (sem Google Fonts)
+└── data/                    # Runtime EmulatorJS + núcleos snes9x/mgba + traduções
 ```
 
 ## Detalhes técnicos
 
 - **Stack:** React 19 + Vite 8 + Tailwind CSS v4.
-- **Runtime:** EmulatorJS emcaixando os núcleos **snes9x** (SNES) e **vba_mjs** (GBA), 100% on-client.
+- **Runtime:** EmulatorJS 4.2.3 com os núcleos **snes9x** (SNES) e **mgba** (GBA), 100% on-client,
+  servidos localmente a partir de `public/data/cores`.
 - **Input:** a ponte `emulatorBridge` converte teclas e botões (teclado, gamepad e toque) em
   `gameInput` e envia para o núcleo ativo.
 - **Save States:** o estado do jogo é codificado em bytes (`Uint8Array`) via `EmulatorJS.getState()`

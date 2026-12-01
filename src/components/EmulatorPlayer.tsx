@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
+  getEmulatorFailureMessage,
+  hasEmulatorFailed,
   isEmulatorReady,
   mountEmulator,
+  refreshEmulatorLayout,
   restartEmulatorGame,
   detectRomFormat,
 } from '../lib/emulatorBridge';
@@ -81,6 +84,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     };
   }, []);
 
+  // O canvas do EmulatorJS só é criado quando o núcleo inicia e o runtime
+  // calcula o tamanho no momento do `start`. Sem um "empurrão" de resize ao
+  // entrar/sair de tela cheia e ao girar o celular, o jogo pode ficar
+  // desenhado num quadro pequeno até o próximo evento de janela.
+  useEffect(() => {
+    const bump = window.setTimeout(() => refreshEmulatorLayout(), 250);
+    return () => window.clearTimeout(bump);
+  }, [isFullscreen, isPortraitViewport, ready]);
+
   // Inicializa o controlador da IA uma vez (100% interna, no navegador).
   useEffect(() => {
     const controller = new AiController();
@@ -147,6 +159,19 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     let cleanupEmu: (() => void) | null = null;
     const targetUrl = game.isLocalBlob ? game.file : encodeURI(game.file);
 
+    // Watchdog: se em 45s o núcleo não ficar pronto, mostramos o motivo real
+    // (ROM ausente, núcleo faltando, WebGL bloqueado…) em vez de deixar o
+    // jogador olhando "Inicializando…" para sempre.
+    const watchdog = window.setTimeout(() => {
+      if (disposed || isEmulatorReady()) return;
+      const msg = hasEmulatorFailed()
+        ? getEmulatorFailureMessage('O emulador não conseguiu iniciar este jogo.')
+        : 'O emulador está demorando para iniciar. Verifique a conexão (o núcleo é baixado do próprio site) e tente Reiniciar jogo.';
+      setReady(false);
+      setFootMessage(msg);
+      notifyRef.current(msg);
+    }, 45000);
+
     const boot = async () => {
       if (!game.isLocalBlob) {
         try {
@@ -171,10 +196,12 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         gameUrl: targetUrl,
         fileName,
         onReady: () => {
+          window.clearTimeout(watchdog);
           setReady(true);
           setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Enter(Start), V(Select)');
         },
         onError: (msg) => {
+          window.clearTimeout(watchdog);
           setReady(false);
           setFootMessage(msg);
           onNotify(msg);
@@ -186,6 +213,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
     return () => {
       disposed = true;
+      window.clearTimeout(watchdog);
       if (cleanupEmu) cleanupEmu();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,10 +289,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       onNotify('Aguarde o emulador terminar de iniciar.');
       return;
     }
-    // Entra em tela cheia paisagem e inicia a IA interna.
+    // Entra em tela cheia paisagem e inicia a IA interna. A rede salva é
+    // carregada antes de começar, para a IA continuar de onde parou.
     await enterFullscreen();
     setShowAiPanel(true);
-    aiControllerRef.current?.start();
+    const controller = aiControllerRef.current;
+    if (controller) {
+      await controller.loadBrain();
+      controller.start();
+    }
     setAiActive(true);
     onNotify('IA interna iniciada em tela cheia.');
   };

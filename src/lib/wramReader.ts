@@ -103,44 +103,78 @@ function u16(ram: Uint8Array, off: number): number {
   return (ram[off] | (ram[off + 1] << 8)) >>> 0;
 }
 
-const RAM_MARKER = 'RAM:131072:';
+// Marcador do bloco de WRAM dentro do save-state do snes9x:
+//   ... "RAM:131072:" + 131072 bytes crus ...
+// Cada bloco tem o formato `TAG:NNNNNNNN:` seguido de N bytes. O parser abaixo
+// usa o TAMANHO declarado no cabeçalho (e não regex/linha), que era o defeito
+// antigo: qualquer "ab:" nos dados cortava a RAM no meio e a leitura devolvia
+// null, derrubando a IA para o modo "só visão".
+const RAM_TAG = 'RAM';
+let cachedRamDataOffset = -1;
+let cachedRamSize = 0;
 
-// Cache do offset do bloco RAM no save-state (evitando re-scan a cada leitura).
-let cachedRamOffset = -1;
-
-function findRamOffset(state: Uint8Array): number {
-  if (cachedRamOffset >= 0) return cachedRamOffset;
-  // Busca o marcador ASCII no buffer.
-  const marker = new TextEncoder().encode(RAM_MARKER);
-  outer: for (let i = 0; i + marker.length <= state.length; i++) {
-    for (let j = 0; j < marker.length; j++) {
-      if (state[i + j] !== marker[j]) continue outer;
-    }
-    cachedRamOffset = i + marker.length;
-    return cachedRamOffset;
-  }
-  return -1;
+function asciiBytes(text: string): Uint8Array {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
 }
 
-function isBase64Chars(s: string): boolean {
-  if (s.length === 0) return false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    const ok =
-      (c >= 48 && c <= 57) || // 0-9
-      (c >= 65 && c <= 90) || // A-Z
-      (c >= 97 && c <= 122) || // a-z
-      c === 43 || c === 47 || c === 61; // + / =
-    if (!ok) return false;
+function matchesAt(state: Uint8Array, offset: number, needle: Uint8Array): boolean {
+  if (offset < 0 || offset + needle.length > state.length) return false;
+  for (let i = 0; i < needle.length; i++) {
+    if (state[offset + i] !== needle[i]) return false;
   }
   return true;
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+/** Lê o cabeçalho `TAG:NNNNNNNN:` em `offset`. */
+function readBlockHeader(state: Uint8Array, offset: number): { tag: string; size: number; headerLen: number } | null {
+  // Formato real do snes9x: `TAG:` + tamanho decimal + `:`.
+  // Ex.: `NAM:000008:` (zero-padded) e `RAM:131072:` (sem padding), por isso o
+  // tamanho é lido com 1..10 dígitos em vez de exigir 8.
+  let p = offset;
+  let tag = '';
+  while (p < state.length && tag.length < 4 && state[p] >= 0x41 && state[p] <= 0x5a) {
+    tag += String.fromCharCode(state[p]);
+    p++;
+  }
+  if (tag.length < 3 || state[p] !== 0x3a) return null;
+  p++;
+  let digits = '';
+  while (p < state.length && digits.length < 10 && state[p] >= 0x30 && state[p] <= 0x39) {
+    digits += String.fromCharCode(state[p]);
+    p++;
+  }
+  if (digits.length < 1 || state[p] !== 0x3a) return null;
+  return { tag, size: parseInt(digits, 10), headerLen: p + 1 - offset };
+}
+
+function findRamBlock(state: Uint8Array): Uint8Array | null {
+  // 1) Offset já conhecido (a ordem dos blocos é estável entre leituras).
+  if (cachedRamDataOffset > 0 && cachedRamSize > 0) {
+    if (cachedRamDataOffset + cachedRamSize <= state.length) {
+      return state.subarray(cachedRamDataOffset, cachedRamDataOffset + cachedRamSize);
+    }
+  }
+
+  // 2) Varredura binária pelos cabeçalhos reais, sem interpretar o conteúdo.
+  const needle = asciiBytes('RAM:');
+  let idx = -1;
+  for (let i = 0; i + needle.length <= state.length; i++) {
+    if (state[i] === needle[0] && matchesAt(state, i, needle)) {
+      // Cabeçalho precisa começar em início de linha/registro.
+      if (i === 0 || state[i - 1] < 0x20 || state[i - 1] === 0x0a || state[i - 1] === 0x0d) {
+        const hdr = readBlockHeader(state, i);
+        if (hdr && hdr.tag === RAM_TAG && hdr.size > 0x2000) {
+          idx = i;
+          cachedRamDataOffset = i + hdr.headerLen;
+          cachedRamSize = hdr.size;
+          return state.subarray(cachedRamDataOffset, cachedRamDataOffset + cachedRamSize);
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function isGzip(b: Uint8Array): boolean {
@@ -148,7 +182,7 @@ function isGzip(b: Uint8Array): boolean {
 }
 
 function isZlib(b: Uint8Array): boolean {
-  return b.length >= 1 && b[0] === 0x78;
+  return b.length >= 2 && (b[0] & 0x0f) === 0x08 && ((b[0] << 8) | b[1]) % 31 === 0;
 }
 
 function toBlobPart(b: Uint8Array): BlobPart {
@@ -158,22 +192,49 @@ function toBlobPart(b: Uint8Array): BlobPart {
 
 async function maybeDecompress(b: Uint8Array): Promise<Uint8Array> {
   try {
-    if (isGzip(b) && typeof DecompressionStream !== 'undefined') {
-      const ds = new DecompressionStream('gzip');
-      const stream = new Blob([toBlobPart(b)]).stream().pipeThrough(ds);
-      const buf = await new Response(stream).arrayBuffer();
-      return new Uint8Array(buf);
-    }
-    if (isZlib(b) && typeof DecompressionStream !== 'undefined') {
-      const ds = new DecompressionStream('deflate');
-      const stream = new Blob([toBlobPart(b)]).stream().pipeThrough(ds);
-      const buf = await new Response(stream).arrayBuffer();
-      return new Uint8Array(buf);
-    }
+    if (typeof DecompressionStream === 'undefined') return b;
+    const kind = isGzip(b) ? 'gzip' : isZlib(b) ? 'deflate' : null;
+    if (!kind) return b;
+    const ds = new DecompressionStream(kind);
+    const stream = new Blob([toBlobPart(b)]).stream().pipeThrough(ds);
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
   } catch {
-    // Sem decompressão ou falha: usa os bytes crus.
+    return b;
   }
-  return b;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Fallback para save-states que guardam a RAM em base64 (runtime antigo). */
+async function findRamBase64(state: Uint8Array): Promise<Uint8Array | null> {
+  const marker = asciiBytes('RAM:');
+  for (let i = 0; i + marker.length < state.length; i++) {
+    if (state[i] !== marker[0] || !matchesAt(state, i, marker)) continue;
+    const hdr = readBlockHeader(state, i);
+    if (!hdr || hdr.tag !== RAM_TAG) continue;
+    const dataStart = i + hdr.headerLen;
+    const latin = new TextDecoder('latin1').decode(state.subarray(dataStart, dataStart + Math.min(hdr.size, 200000)));
+    // Corta no primeiro caractere que não seja base64.
+    let end = latin.length;
+    for (let k = 0; k < latin.length; k++) {
+      const c = latin.charCodeAt(k);
+      const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 43 || c === 47 || c === 61;
+      if (!ok) {
+        end = k;
+        break;
+      }
+    }
+    if (end < 64) continue;
+    const bytes = base64ToBytes(latin.slice(0, end));
+    return await maybeDecompress(bytes);
+  }
+  return null;
 }
 
 function readEnemies(ram: Uint8Array): Enemy[] {
@@ -231,26 +292,22 @@ export async function readWram(gm: {
     const stateRaw = await Promise.resolve(gm.getState());
     if (!stateRaw) return null;
     const state = stateRaw instanceof Uint8Array ? stateRaw : new Uint8Array(stateRaw);
-    const off = findRamOffset(state);
-    if (off < 0) return null;
 
-    // Extrai os bytes do bloco RAM (até o fim ou nova linha/marcador).
-    const latin = new TextDecoder('latin1').decode(state.subarray(off));
-    // Corta na próxima linha ou no próximo marcador `XXXX:`.
-    const lineEnd = latin.search(/[\r\n]|[A-Za-z0-9]{2,}:/);
-    const dataStr = lineEnd >= 0 ? latin.slice(0, lineEnd) : latin;
-
-    let ram: Uint8Array;
-    if (isBase64Chars(dataStr)) {
-      ram = base64ToBytes(dataStr);
-    } else {
-      // Bytes crus (latin1).
-      ram = new Uint8Array(dataStr.length);
-      for (let i = 0; i < dataStr.length; i++) ram[i] = dataStr.charCodeAt(i) & 0xff;
+    let ram = findRamBlock(state);
+    if (!ram) {
+      // Estado inteiro comprimido (gzip/zlib): descomprime e tenta de novo.
+      const whole = await maybeDecompress(state);
+      if (whole !== state) {
+        ram = findRamBlock(whole);
+      } else {
+        // Último recurso: bloco RAM em base64 (formatos antigos do runtime).
+        ram = await findRamBase64(state);
+      }
     }
-
-    ram = await maybeDecompress(ram);
-    if (ram.length < 0x0fff) return null;
+    if (!ram || ram.length < 0x0fff) {
+      cachedRamDataOffset = -1;
+      return null;
+    }
 
     const enemies = readEnemies(ram);
     const samusX = u16(ram, OFF.samusX);
@@ -317,5 +374,6 @@ export function diffWramSnapshots(prev: WramSnapshot | null, cur: WramSnapshot |
 
 /** Reset do cache de offset (usar ao trocar de jogo/núcleo). */
 export function resetWramCache(): void {
-  cachedRamOffset = -1;
+  cachedRamDataOffset = -1;
+  cachedRamSize = 0;
 }

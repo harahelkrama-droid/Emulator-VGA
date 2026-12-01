@@ -143,8 +143,16 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
           <Metric label="Estado" value={String(status.gameState)} />
           <Metric label="Missiles" value={String(status.missiles)} />
           <Metric label="Recompensa" value={String(Math.round(stats.reward))} />
+          <Metric label="Movimento" value={`${status.momentum}px`} />
+          <Metric label="Parado" value={`${status.stuckTicks}t`} />
+          <Metric label="Memória" value={String(status.memory)} />
+          <Metric label="Tiles" value={String(status.learnedTiles)} />
+          <Metric label="Salas" value={String(status.roomsSeen)} />
         </div>
-        <p className="mt-2 text-[11px] text-[#94a3bf]">{status.summary}</p>
+        <p className="mt-2 text-[11px] text-[#94a3bf]">
+          {status.summary}
+          {status.visionOnly && status.running ? ' · modo visão (sem WRAM)' : ''}
+        </p>
       </div>
 
       {/* Controles: modos + turbo + menu automático */}
@@ -238,6 +246,14 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             <div className="flex justify-between">
               <span className="text-[#94a3bf]">Agressividade</span>
               <span className="font-mono-data text-[#eef3fb]">{status.aggression.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#94a3bf]">Treinos</span>
+              <span className="font-mono-data text-[#eef3fb]">{status.trainSteps}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#94a3bf]">Melhor episódio</span>
+              <span className="font-mono-data text-[#eef3fb]">{status.bestReward}</span>
             </div>
           </div>
         </div>

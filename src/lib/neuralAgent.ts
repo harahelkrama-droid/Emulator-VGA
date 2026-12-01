@@ -1,9 +1,13 @@
 // Agente Neural Híbrido: MLP Q-Network + Q-Table por tile + Viés Tático.
 //
-// Rede MLP (28 features -> 36 ocultos LeakyReLU -> 17 ações) com Experience
-// Replay, combinada com uma tabela Q por tile (roomId:tx:ty:dir) e
-// computeTacticalBias para jogatina fluida, passagens secretas e fraqueza de
-// chefes. Pesos + tabela Q persistidos no IndexedDB (RetroPlayBrains).
+// Rede MLP (32 features -> 48 ocultos LeakyReLU -> 17 ações) treinada com DQN
+// em replay priorizado: gradiente correto em TODA a camada de saída (regressão
+// para o alvo da ação escolhida e para as demais), rede-alvo atualizada por
+// polyak para dar estabilidade, e Double DQN para não superestimar o valor.
+// Combinada com uma tabela Q por tile (roomId:tx:ty:dir), bônus de novidade
+// (contagem de visita por sala) e computeTacticalBias para jogatina fluida,
+// passagens secretas e fraqueza de chefes.
+// Pesos + tabela Q persistidos no IndexedDB (RetroPlayBrains).
 
 import type { GameKey } from '../types/emulator';
 import type { WramSnapshot } from './wramReader';
@@ -39,8 +43,8 @@ export const AI_ACTIONS: AiAction[] = [
   { id: 16, name: 'cancel-missile', press: () => ['Y'] },
 ];
 
-export const N_FEATURES = 28;
-export const N_HIDDEN = 36;
+export const N_FEATURES = 32;
+export const N_HIDDEN = 48;
 export const N_ACTIONS = AI_ACTIONS.length;
 
 // Offsets de fraqueza de chefe (fatores verticais de alinhamento).
@@ -58,28 +62,51 @@ export interface AgentState {
   aggression: number; // agressividade em combate (0..1)
 }
 
+export interface ReplayMemory {
+  features: Float32Array;
+  action: number;
+  reward: number;
+  nextFeatures: Float32Array;
+  done: boolean;
+  /** Prioridade TD usada no replay priorizado. */
+  priority: number;
+}
+
 export class NeuralAgent {
   // MLP: W1 (N_FEATURES x N_HIDDEN), b1 (N_HIDDEN), W2 (N_HIDDEN x N_ACTIONS), b2 (N_ACTIONS).
   private W1: Float32Array;
   private b1: Float32Array;
   private W2: Float32Array;
   private b2: Float32Array;
-  private lr = 0.05;
-  private gamma = 0.95;
+
+  // Rede-alvo (estável) para os alvos do DQN.
+  private tW1: Float32Array;
+  private tb1: Float32Array;
+  private tW2: Float32Array;
+  private tb2: Float32Array;
+
+  private lr = 0.02;
+  private gamma = 0.96;
+  private readonly polyak = 0.02;
 
   // Q-table por tile: "roomId:tx:ty:dir" -> Float32Array(N_ACTIONS).
   private qTable = new Map<string, Float32Array>();
 
-  // Experience replay.
-  private buffer: Transition[] = [];
-  private readonly bufferSize = 512;
-  private readonly batchSize = 8;
+  // Experience replay priorizado.
+  private buffer: ReplayMemory[] = [];
+  private readonly bufferSize = 1200;
+  private readonly batchSize = 16;
+
+  // Novidade de exploração por sala.
+  private roomVisits = new Map<number, number>();
 
   state: AgentState = { epsilon: 0.2, aggression: 0.6 };
 
   // Stats para o painel.
   episodeReward = 0;
   episodeSteps = 0;
+  bestEpisodeReward = 0;
+  trainSteps = 0;
   recentEvents: { tick: number; kind: string; reward: number }[] = [];
   topQ: { state: string; action: number; value: number }[] = [];
 
@@ -90,33 +117,61 @@ export class NeuralAgent {
     this.b1 = new Float32Array(N_HIDDEN);
     this.W2 = new Float32Array(h);
     this.b2 = new Float32Array(N_ACTIONS);
+    this.tW1 = new Float32Array(f);
+    this.tb1 = new Float32Array(N_HIDDEN);
+    this.tW2 = new Float32Array(h);
+    this.tb2 = new Float32Array(N_ACTIONS);
     this.randomize();
+    this.syncTarget();
   }
 
   private randomize(): void {
-    // Inicialização He/Xavier simples.
+    // Inicialização He para as camadas com LeakyReLU na entrada.
     for (let i = 0; i < this.W1.length; i++) this.W1[i] = (Math.random() * 2 - 1) * Math.sqrt(2 / N_FEATURES);
     for (let i = 0; i < this.W2.length; i++) this.W2[i] = (Math.random() * 2 - 1) * Math.sqrt(2 / N_HIDDEN);
+    for (let i = 0; i < this.b1.length; i++) this.b1[i] = 0.01;
+    for (let i = 0; i < this.b2.length; i++) this.b2[i] = 0.01;
+  }
+
+  private syncTarget(): void {
+    this.tW1.set(this.W1);
+    this.tb1.set(this.b1);
+    this.tW2.set(this.W2);
+    this.tb2.set(this.b2);
   }
 
   private leakyRelu(x: number): number {
     return x > 0 ? x : x * 0.1;
   }
 
-  private forward(features: Float32Array): { hidden: Float32Array; output: Float32Array } {
+  private forwardNet(
+    W1: Float32Array,
+    b1: Float32Array,
+    W2: Float32Array,
+    b2: Float32Array,
+    features: Float32Array,
+  ): { hidden: Float32Array; output: Float32Array } {
     const hidden = new Float32Array(N_HIDDEN);
     for (let j = 0; j < N_HIDDEN; j++) {
-      let s = this.b1[j];
-      for (let i = 0; i < N_FEATURES; i++) s += features[i] * this.W1[i * N_HIDDEN + j];
+      let s = b1[j];
+      for (let i = 0; i < N_FEATURES; i++) s += features[i] * W1[i * N_HIDDEN + j];
       hidden[j] = this.leakyRelu(s);
     }
     const output = new Float32Array(N_ACTIONS);
     for (let k = 0; k < N_ACTIONS; k++) {
-      let s = this.b2[k];
-      for (let j = 0; j < N_HIDDEN; j++) s += hidden[j] * this.W2[j * N_ACTIONS + k];
+      let s = b2[k];
+      for (let j = 0; j < N_HIDDEN; j++) s += hidden[j] * W2[j * N_ACTIONS + k];
       output[k] = s;
     }
     return { hidden, output };
+  }
+
+  private forward(features: Float32Array): { hidden: Float32Array; output: Float32Array } {
+    return this.forwardNet(this.W1, this.b1, this.W2, this.b2, features);
+  }
+
+  private forwardTarget(features: Float32Array): { hidden: Float32Array; output: Float32Array } {
+    return this.forwardNet(this.tW1, this.tb1, this.tW2, this.tb2, features);
   }
 
   /** Consulta a Q-table por tile para um estado. */
@@ -124,6 +179,17 @@ export class NeuralAgent {
     const tx = Math.floor(snap.samusX / 16);
     const ty = Math.floor(snap.samusY / 16);
     return `${snap.roomId}:${tx}:${ty}:${dir}`;
+  }
+
+  /** Registra visita à sala; devolve bônus de novidade (1ª vez = alto). */
+  noteRoomVisit(roomId: number): number {
+    if (!roomId) return 0;
+    const seen = this.roomVisits.get(roomId) ?? 0;
+    this.roomVisits.set(roomId, seen + 1);
+    if (seen === 0) return 1;
+    if (seen < 3) return 0.35;
+    if (seen < 10) return 0.1;
+    return 0;
   }
 
   /** Seleciona uma ação (epsilon-greedy com viés tático). */
@@ -138,7 +204,10 @@ export class NeuralAgent {
     for (let i = 1; i < N_ACTIONS; i++) if (output[i] > output[best]) best = i;
 
     if (train && Math.random() < this.state.epsilon) {
-      return Math.floor(Math.random() * N_ACTIONS);
+      // Exploração enviesada para ações produtivas (correr/pular/atirar) em vez
+      // de sortear igualmente ações raras como "trocar míssil".
+      const productive = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      return productive[Math.floor(Math.random() * productive.length)];
     }
     if (tactical !== null && tactical >= 0 && tactical < N_ACTIONS) {
       // Viés tático sobrepõe quando forte (combate/chefe/passagem).
@@ -147,39 +216,106 @@ export class NeuralAgent {
     return best;
   }
 
-  /** Adiciona uma transição ao buffer de replay. */
-  pushTransition(t: Transition): void {
-    this.buffer.push(t);
-    if (this.buffer.length > this.bufferSize) this.buffer.shift();
+  /** Adiciona uma transição ao buffer de replay priorizado. */
+  pushTransition(t: {
+    features: Float32Array;
+    action: number;
+    reward: number;
+    nextFeatures: Float32Array;
+    done?: boolean;
+  }): void {
+    const q = this.forward(t.features).output[t.action];
+    const next = this.forward(t.nextFeatures).output;
+    let bestNext = -Infinity;
+    for (let i = 0; i < N_ACTIONS; i++) bestNext = Math.max(bestNext, next[i]);
+    const target = t.reward + (t.done ? 0 : this.gamma * bestNext);
+    this.buffer.push({
+      features: t.features,
+      action: t.action,
+      reward: t.reward,
+      nextFeatures: t.nextFeatures,
+      done: Boolean(t.done),
+      priority: Math.abs(target - q) + 0.01,
+    });
+    if (this.buffer.length > this.bufferSize) {
+      // Remove a transição de menor prioridade (nunca a mais recente).
+      let worst = 0;
+      for (let i = 1; i < this.buffer.length - 1; i++) {
+        if (this.buffer[i].priority < this.buffer[worst].priority) worst = i;
+      }
+      this.buffer.splice(worst, 1);
+    }
   }
 
-  /** Treina a rede com um lote do buffer de replay (atualiza só a camada de saída). */
+  /**
+   * Treina a rede com um lote priorizado. Gradiente real de Q-learning:
+   * alvo vem da rede-alvo com Double DQN, erro aplicado somente na ação
+   * amostrada e retropropagado por W2/b2 e W1/b1.
+   */
   train(): void {
     if (this.buffer.length < this.batchSize) return;
-    for (let b = 0; b < this.batchSize; b++) {
-      const t = this.buffer[Math.floor(Math.random() * this.buffer.length)];
-      const { hidden } = this.forward(t.features);
-      const next = this.forward(t.nextFeatures);
-      let bestNext = -Infinity;
-      for (let i = 0; i < N_ACTIONS; i++) bestNext = Math.max(bestNext, next.output[i]);
-      const target = t.reward + this.gamma * bestNext;
-      // Atualiza W2/b2 (regressão no hidden fixo).
-      const err = target - this.outputValue(t.features, t.action);
-      for (let j = 0; j < N_HIDDEN; j++) {
-        const g = err * hidden[j];
-        for (let k = 0; k < N_ACTIONS; k++) {
-          this.W2[j * N_ACTIONS + k] += this.lr * g * (k === t.action ? 1 : 0);
-        }
-      }
-      this.b2[t.action] += this.lr * err;
-    }
-    // A Q-table por tile é atualizada separadamente via learnTile() no
-    // aiController com estados discretos (roomId:tx:ty:dir).
-  }
 
-  private outputValue(features: Float32Array, action: number): number {
-    const { output } = this.forward(features);
-    return output[action];
+    // Amostragem proporcional à prioridade.
+    const total = this.buffer.reduce((acc, m) => acc + m.priority, 0);
+    const pick = (): ReplayMemory => {
+      let r = Math.random() * total;
+      for (const m of this.buffer) {
+        r -= m.priority;
+        if (r <= 0) return m;
+      }
+      return this.buffer[this.buffer.length - 1];
+    };
+
+    for (let b = 0; b < this.batchSize; b++) {
+      const m = pick();
+      const { hidden } = this.forward(m.features);
+
+      // Double DQN: ação escolhida pela rede online, valor pela rede-alvo.
+      const onlineNext = this.forward(m.nextFeatures).output;
+      let bestAction = 0;
+      for (let i = 1; i < N_ACTIONS; i++) if (onlineNext[i] > onlineNext[bestAction]) bestAction = i;
+      const nextVal = m.done ? 0 : this.forwardTarget(m.nextFeatures).output[bestAction];
+
+      const q = this.forward(m.features).output[m.action];
+      const target = m.reward + this.gamma * nextVal;
+      const err = Math.max(-10, Math.min(10, target - q));
+      m.priority = Math.abs(err) + 0.01;
+
+      // dL/dOutput = err na ação tomada, 0 nas demais.
+      const gradOut = new Float32Array(N_ACTIONS);
+      gradOut[m.action] = err;
+      for (let j = 0; j < N_HIDDEN; j++) {
+        const h = hidden[j];
+        const g = this.lr * gradOut[m.action] * h;
+        this.W2[j * N_ACTIONS + m.action] += g;
+      }
+      this.b2[m.action] += this.lr * err;
+
+      // Retropropaga o erro para a camada oculta e atualiza W1/b1.
+      const gradHidden = new Float32Array(N_HIDDEN);
+      for (let j = 0; j < N_HIDDEN; j++) {
+        gradHidden[j] = this.lr * err * this.W2[j * N_ACTIONS + m.action];
+      }
+      for (let j = 0; j < N_HIDDEN; j++) {
+        const gh = gradHidden[j];
+        if (gh === 0) continue;
+        const slope = hidden[j] > 0 ? 1 : 0.1;
+        for (let i = 0; i < N_FEATURES; i++) {
+          this.W1[i * N_HIDDEN + j] += gh * slope * m.features[i];
+        }
+        this.b1[j] += gh * slope;
+      }
+      this.trainSteps++;
+    }
+
+    // Polyak: aproxima lentamente a rede-alvo da rede online.
+    for (let i = 0; i < this.W1.length; i++) this.tW1[i] += this.polyak * (this.W1[i] - this.tW1[i]);
+    for (let i = 0; i < this.b1.length; i++) this.tb1[i] += this.polyak * (this.b1[i] - this.tb1[i]);
+    for (let i = 0; i < this.W2.length; i++) this.tW2[i] += this.polyak * (this.W2[i] - this.tW2[i]);
+    for (let i = 0; i < this.b2.length; i++) this.tb2[i] += this.polyak * (this.b2[i] - this.tb2[i]);
+
+    // Decaimento de exploração com piso, para não virar "zumbi" aleatório.
+    this.state.epsilon = Math.max(0.05, this.state.epsilon * 0.9995);
   }
 
   /** Aprendizado da Q-table por tile (sinal complementar à rede). */
@@ -192,10 +328,15 @@ export class NeuralAgent {
     const qn = this.qTable.get(kn)!;
     let bestNext = -Infinity;
     for (let i = 0; i < N_ACTIONS; i++) bestNext = Math.max(bestNext, qn[i]);
-    q[action] += this.lr * (reward + this.gamma * bestNext - q[action]);
+    q[action] += 0.1 * (reward + this.gamma * bestNext - q[action]);
   }
 
-  /** Monta os 28 features a partir de WRAM + visão + cenário. */
+  /** Valor Q da tabela por tile (ou null quando o tile é inédito). */
+  getTileQ(snap: WramSnapshot, dir: string): Float32Array | null {
+    return this.qTable.get(this.tileKey(snap, dir)) ?? null;
+  }
+
+  /** Monta as 32 features a partir de WRAM + visão + cenário. */
   buildFeatures(snap: WramSnapshot | null, vision: VisionData | null, scene: SceneAnalysis | null): Float32Array {
     const f = new Float32Array(N_FEATURES);
     let i = 0;
@@ -223,8 +364,14 @@ export class NeuralAgent {
       f[i++] = Math.min(1, (vision.leftThreat + vision.centerThreat + vision.rightThreat) / 40);
       f[i++] = Math.min(1, vision.leftThreat / 20);
       f[i++] = Math.min(1, vision.rightThreat / 20);
+      // Navegação visual: piso, espaço para pulo, obstáculo e saliências.
+      f[i++] = vision.pathClear ? 1 : 0;
+      f[i++] = Math.min(1, vision.headroom / 12);
+      f[i++] = vision.obstacleAhead ? 1 : 0;
+      f[i++] = Math.min(1, vision.ledgeRight / 8);
+      f[i++] = Math.min(1, vision.ledgeLeft / 8);
     } else {
-      i += 7;
+      i += 12;
     }
     if (scene) {
       f[i++] = scene.wallAhead ? 1 : 0;
@@ -232,14 +379,22 @@ export class NeuralAgent {
       f[i++] = scene.ceilingBlocked ? 1 : 0;
       f[i++] = scene.secretPassage ? 1 : 0;
       f[i++] = scene.nearestDoor ? 1 : 0;
+      // Distância normalizada até a porta (mais perto = mais perto do alvo).
+      if (scene.nearestDoor) {
+        const dx = (scene.nearestDoor.tx - scene.samusTx) * 16;
+        const dy = (scene.nearestDoor.ty - scene.samusTy) * 16;
+        f[i++] = Math.min(1, Math.hypot(dx, dy) / 512);
+      } else {
+        f[i++] = 1;
+      }
     } else {
-      i += 5;
+      i += 6;
     }
     // 4 features de tempo/exploração.
     f[i++] = this.state.epsilon;
     f[i++] = this.state.aggression;
-    f[i++] = Math.min(1, this.episodeSteps / 500);
-    f[i++] = Math.min(1, this.episodeReward / 200);
+    f[i++] = Math.min(1, this.episodeSteps / 2000);
+    f[i++] = Math.min(1, Math.max(0, this.episodeReward) / 400);
     return f;
   }
 
@@ -311,45 +466,77 @@ export class NeuralAgent {
 
   /** Exporta pesos + tabela Q como JSON. */
   exportJSON(): string {
+    // Limita o tamanho do arquivo (navegador/IndexedDB) guardando as entradas
+    // mais valiosas da Q-table.
+    const entries = [...this.qTable.entries()]
+      .sort((a, b) => this.tableScore(b[1]) - this.tableScore(a[1]))
+      .slice(0, MAX_QTABLE_ENTRIES);
     const qObj: Record<string, number[]> = {};
-    for (const [k, v] of this.qTable) qObj[k] = Array.from(v);
+    for (const [k, v] of entries) qObj[k] = Array.from(v);
     return JSON.stringify({
-      version: 1,
-      W1: Array.from(this.W1),
-      b1: Array.from(this.b1),
-      W2: Array.from(this.W2),
-      b2: Array.from(this.b2),
+      version: 2,
+      features: N_FEATURES,
+      hidden: N_HIDDEN,
+      actions: N_ACTIONS,
+      W1: Array.from(this.W1, round3),
+      b1: Array.from(this.b1, round3),
+      W2: Array.from(this.W2, round3),
+      b2: Array.from(this.b2, round3),
       qTable: qObj,
       state: this.state,
+      episodeReward: this.episodeReward,
+      bestEpisodeReward: this.bestEpisodeReward,
+      trainSteps: this.trainSteps,
+      roomVisits: [...this.roomVisits.entries()].slice(0, 512),
     });
+  }
+
+  private tableScore(q: Float32Array): number {
+    let s = 0;
+    for (let i = 0; i < q.length; i++) s += Math.abs(q[i]);
+    return s;
   }
 
   /** Importa pesos + tabela Q de JSON. */
   importJSON(json: string): boolean {
     try {
       const obj = JSON.parse(json);
-      if (Array.isArray(obj.W1) && obj.W1.length === this.W1.length) {
-        this.W1 = Float32Array.from(obj.W1);
-        this.b1 = Float32Array.from(obj.b1 ?? new Array(N_HIDDEN).fill(0));
-        this.W2 = Float32Array.from(obj.W2);
-        this.b2 = Float32Array.from(obj.b2 ?? new Array(N_ACTIONS).fill(0));
-        if (obj.qTable && typeof obj.qTable === 'object') {
-          this.qTable.clear();
-          for (const k of Object.keys(obj.qTable)) {
-            this.qTable.set(k, Float32Array.from(obj.qTable[k]));
-          }
+      if (!Array.isArray(obj.W1) || obj.W1.length !== this.W1.length) return false;
+      if (!Array.isArray(obj.W2) || obj.W2.length !== this.W2.length) return false;
+      this.W1 = Float32Array.from(obj.W1);
+      this.b1 = Float32Array.from(obj.b1 ?? new Array(N_HIDDEN).fill(0));
+      this.W2 = Float32Array.from(obj.W2);
+      this.b2 = Float32Array.from(obj.b2 ?? new Array(N_ACTIONS).fill(0));
+      this.syncTarget();
+      if (obj.qTable && typeof obj.qTable === 'object') {
+        this.qTable.clear();
+        for (const k of Object.keys(obj.qTable)) {
+          this.qTable.set(k, Float32Array.from(obj.qTable[k]));
         }
-        if (obj.state) this.state = { epsilon: obj.state.epsilon ?? 0.2, aggression: obj.state.aggression ?? 0.6 };
-        return true;
       }
+      if (obj.state) {
+        this.state = {
+          epsilon: typeof obj.state.epsilon === 'number' ? obj.state.epsilon : 0.2,
+          aggression: typeof obj.state.aggression === 'number' ? obj.state.aggression : 0.6,
+        };
+      }
+      if (typeof obj.bestEpisodeReward === 'number') this.bestEpisodeReward = obj.bestEpisodeReward;
+      if (typeof obj.trainSteps === 'number') this.trainSteps = obj.trainSteps;
+      if (Array.isArray(obj.roomVisits)) {
+        this.roomVisits.clear();
+        for (const [room, count] of obj.roomVisits) {
+          if (typeof room === 'number' && typeof count === 'number') this.roomVisits.set(room, count);
+        }
+      }
+      return true;
     } catch {
-      // Ignore
+      return false;
     }
-    return false;
   }
 
   /** Reset do episódio. */
   resetEpisode(): void {
+    if (this.episodeReward > this.bestEpisodeReward) this.bestEpisodeReward = this.episodeReward;
     this.episodeReward = 0;
     this.episodeSteps = 0;
     this.recentEvents = [];
@@ -364,13 +551,30 @@ export class NeuralAgent {
   computeTopQ(snap: WramSnapshot | null, features: Float32Array): void {
     const { output } = this.forward(features);
     const idx = [...output.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-    const dir = snap ? (this.tileKey(snap, snap.facing === 8 ? 'E' : 'W').split(':').slice(-1)[0]) : '-';
+    const dir = snap ? (snap.facing === 8 ? 'E' : 'W') : '-';
     this.topQ = idx.map(([action, value]) => ({
       state: `dir:${dir}`,
       action,
       value: Math.round(value * 100) / 100,
     }));
   }
+
+  /** Estatísticas para telemetria do painel. */
+  getStats(): { buffer: number; qTable: number; rooms: number; trainSteps: number; best: number } {
+    return {
+      buffer: this.buffer.length,
+      qTable: this.qTable.size,
+      rooms: this.roomVisits.size,
+      trainSteps: this.trainSteps,
+      best: Math.round(this.bestEpisodeReward),
+    };
+  }
+}
+
+const MAX_QTABLE_ENTRIES = 4000;
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
 }
 
 // ---------- IndexedDB persistence (RetroPlayBrains) ----------

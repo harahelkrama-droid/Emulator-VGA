@@ -15,9 +15,10 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./app-icon.svg" />
     <link rel="apple-touch-icon" href="./app-icon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <!-- Fontes servidas pelo próprio app (public/fonts). Nenhuma requisição a
+         fonts.googleapis.com: funciona em redes com webfilter e offline. -->
+    <link rel="preload" href="./fonts/plus-jakarta-sans-latin-variable.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/jetbrains-mono-latin-400.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body style="background:#090e1a;color:#eef3fb">
     <div id="root"></div>

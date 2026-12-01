@@ -5,6 +5,8 @@ interface EJSGameManager {
   loadState?: (data: Uint8Array) => void | Promise<void>;
   simulateInput?: (player: number, index: number, value: number) => void;
   toggleMainLoop?: (running: number) => void;
+  toggleFastForward?: (on: number) => void;
+  setFastForwardRatio?: (ratio: number) => void;
   restart?: () => void;
   getFrameNum?: () => number;
 }
@@ -24,6 +26,7 @@ declare global {
     EJS_pathtodata?: string;
     EJS_startOnLoaded?: boolean;
     EJS_language?: string;
+    EJS_threads?: boolean;
     EJS_color?: string;
     EJS_defaultOptions?: Record<string, unknown>;
     EJS_defaultControls?: Record<number, Record<number, { value: string; value2: string }>>;
@@ -205,15 +208,113 @@ export function getEmulatorCanvas(): HTMLCanvasElement | null {
   return canvas instanceof HTMLCanvasElement ? canvas : null;
 }
 
-/** Controla o avanço rápido do núcleo (se o gameManager suporta). */
+/**
+ * Resolução real do jogo (ex.: 256×224 no SNES, 240×160 no GBA) informada pelo
+ * núcleo. É diferente da resolução de apresentação do canvas (que muda com o
+ * tamanho da tela), então a visão da IA precisa usar esta proporção para não
+ * distorcer o quadro.
+ */
+export function getCoreVideoSize(): { width: number; height: number } | null {
+  const gm = getEmulatorGameManager() as (EJSGameManager & {
+    getVideoDimensions?: (what: string) => number;
+  }) | null;
+  if (!gm || typeof gm.getVideoDimensions !== 'function') return null;
+  try {
+    const width = Number(gm.getVideoDimensions('width'));
+    const height = Number(gm.getVideoDimensions('height'));
+    const aspect = Number(gm.getVideoDimensions('aspect'));
+    if (width > 0 && height > 0) return { width, height };
+    if (width > 0 && aspect > 0) return { width, height: Math.round(width / aspect) };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Controla o avanço rápido (Turbo) do núcleo.
+ *
+ * IMPORTANTE: `toggleMainLoop(0)` PAUSA o núcleo — era o que a versão anterior
+ * chamava aqui, então o "Turbo" na verdade congelava o jogo. O caminho correto
+ * é a opção `fastForward` do EmulatorJS (que ajusta o ratio e alterna o
+ * fast-forward no core), com fallback direto no gameManager.
+ */
 export function setFastForward(on: boolean): void {
-  const gm = getEmulatorGameManager();
-  if (gm && typeof gm.toggleMainLoop === 'function') {
+  const emu = window.EJS_emulator as (EJSEmulatorInstance & {
+    settings?: Record<string, unknown>;
+    changeSettingOption?: (k: string, v: string) => void;
+    handleSpecialOptions?: (k: string, v: string) => void;
+    isFastForward?: boolean;
+    getSettingValue?: (k: string) => unknown;
+  }) | undefined;
+  if (emu && typeof emu.changeSettingOption === 'function') {
     try {
-      gm.toggleMainLoop(on ? 0 : 1);
+      const cur = emu.settings?.fastForward ?? 'disabled';
+      if ((cur === 'enabled') === on) return;
+      emu.changeSettingOption('fastForward', on ? 'enabled' : 'disabled');
+      emu.handleSpecialOptions?.('fastForward', on ? 'enabled' : 'disabled');
+      return;
+    } catch {
+      // Cai no fallback abaixo
+    }
+  }
+  const gm = getEmulatorGameManager();
+  if (gm && typeof gm.toggleFastForward === 'function') {
+    try {
+      if (typeof gm.setFastForwardRatio === 'function') gm.setFastForwardRatio(4);
+      gm.toggleFastForward(on ? 1 : 0);
     } catch {
       // Ignore
     }
+  }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Agendador próprio (requestAnimationFrame)
+ *
+ * O core desenha o quadro no canvas a cada iteração, mas a apresentação do
+ * canvas WebGL acontece no compositor. Como o loop da IA dorme com
+ * setTimeout/setInterval, em vários navegadores a tela "engasga" ou fica
+ * parada enquanto a IA joga. Este agendador mantém um rAF vivo e executa todos
+ * os passos registrados, garantindo que o frame seja apresentado.
+ * ------------------------------------------------------------------------- */
+type FrameTask = () => void;
+const frameTasks = new Set<FrameTask>();
+let rafHandle = 0;
+
+function runFrameTasks(): void {
+  for (const task of frameTasks) {
+    try {
+      task();
+    } catch {
+      // Um passo com erro não pode derrubar o agendador.
+    }
+  }
+  rafHandle = frameTasks.size > 0 ? window.requestAnimationFrame(runFrameTasks) : 0;
+}
+
+/** Registra um passo por frame. Retorna a função de cancelamento. */
+export function addFrameTask(task: FrameTask): () => void {
+  frameTasks.add(task);
+  if (!rafHandle) rafHandle = window.requestAnimationFrame(runFrameTasks);
+  return () => {
+    frameTasks.delete(task);
+    if (frameTasks.size === 0 && rafHandle) {
+      window.cancelAnimationFrame(rafHandle);
+      rafHandle = 0;
+    }
+  };
+}
+
+/**
+ * "Empurrão" de layout para o runtime recalcular o tamanho do canvas.
+ * Chamado ao entrar/sair de tela cheia, girar o aparelho e trocar de jogo.
+ */
+export function refreshEmulatorLayout(): void {
+  try {
+    window.dispatchEvent(new Event('resize'));
+  } catch {
+    // Ignore
   }
 }
 
@@ -246,9 +347,57 @@ export function getEmulatorGameManager(): EJSGameManager | null {
   return window.EJS_emulator?.gameManager ?? null;
 }
 
+/**
+ * Garante que o núcleo está rodando.
+ *
+ * O EmulatorJS nasce com a opção "Pause on load" ativa (`paused = true`) e, com
+ * ela, o core NÃO amostra o joypad: `simulateInput` é chamado, mas o jogo nunca
+ * vê a tecla. Isso fazia o menu automático da IA "apertar START" para sempre
+ * sem nada acontecer. Aqui retomamos o loop antes de a IA começar a jogar.
+ */
+export function ensureEmulatorRunning(): void {
+  const emu = window.EJS_emulator as (EJSEmulatorInstance & {
+    play?: (dontUpdate?: boolean) => void;
+    paused?: boolean;
+  }) | undefined;
+  if (!emu) return;
+  try {
+    if (typeof emu.play === 'function') {
+      emu.play(true);
+    }
+    const gm = emu.gameManager;
+    if (emu.paused && gm && typeof gm.toggleMainLoop === 'function') {
+      gm.toggleMainLoop(1);
+    }
+  } catch {
+    // Ignore: o core pode estar inicializando; a próxima chamada tenta de novo.
+  }
+}
+
 export function isEmulatorReady(): boolean {
   const gm = getEmulatorGameManager();
   return Boolean(gm && typeof gm.getState === 'function' && window.EJS_emulator?.started);
+}
+
+/**
+ * Mensagem legível do porquê o núcleo não subiu. O EmulatorJS pinta o motivo
+ * em `#emulator` (classe `ejs_error_text`) e marca `failedToStart`; quando nem
+ * isso acontece (ex.: 404 da ROM, rede bloqueada), devolvemos um texto guia.
+ */
+export function getEmulatorFailureMessage(fallback: string): string {
+  const emu = window.EJS_emulator as (EJSEmulatorInstance & { failedToStart?: boolean }) | undefined;
+  const mount = document.getElementById('emulator');
+  const errorEl = mount?.querySelector('.ejs_error_text');
+  const text = errorEl?.textContent?.trim();
+  if (text) return `${fallback} (${text})`;
+  if (emu?.failedToStart) return fallback;
+  return fallback;
+}
+
+export function hasEmulatorFailed(): boolean {
+  const emu = window.EJS_emulator as (EJSEmulatorInstance & { failedToStart?: boolean }) | undefined;
+  const mount = document.getElementById('emulator');
+  return Boolean(emu?.failedToStart || mount?.querySelector('.ejs_error_text'));
 }
 
 export function restartEmulatorGame(): boolean {
@@ -314,6 +463,9 @@ export function mountEmulator(options: {
   window.EJS_startOnLoaded = true;
   window.EJS_language = 'pt-BR';
   window.EJS_color = '#6ee7b7';
+  // Sem threads: SharedArrayBuffer exige COOP/COEP (inviável no GitHub Pages) e
+  // o núcleo -thread falharia. O snes9x/mgba "puro" roda em qualquer host.
+  window.EJS_threads = false;
   window.EJS_defaultOptions = {
     'save-state-location': 'browser',
     'save-state-slot': 1,
@@ -359,48 +511,41 @@ export function mountEmulator(options: {
     }
   }, 350);
 
-  const EJS_MIRRORS = [
-    'data/loader.js',
-    'https://cdn.emulatorjs.org/stable/data/loader.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/emulatorjs/3.1.0/loader.js',
-    'https://cdn.jsdelivr.net/npm/emulatorjs@3.1.0/dist/loader.js',
-  ];
+  // Runtime 100% local (public/data). Nada de CDN: redes com webfilter,
+  // bloqueio de terceiros ou offline (GitHub Pages + service worker) continuam
+  // funcionando, e o carregamento fica determinístico.
+  const LOCAL_RUNTIME = 'data/loader.js';
 
-  let mirrorIndex = 0;
-  const tryLoadMirror = () => {
+  const loadLocalRuntime = () => {
     if (cancelled) return;
     if (ejsRuntimeInjected) {
-      // Runtime já carregado nesta página: não reinjetar scripts. Se houver
-      // um núcleo vivo, reinicia o jogo e sinaliza pronto; senão o poll de
-      // prontos acompanha a inicialização em andamento.
+      // Runtime já carregado nesta página: não reinjetar scripts (o loader
+      // declara classes no escopo global e reinjetar aborta o núcleo). Se
+      // houver um núcleo vivo, reinicia o jogo; senão o poll de prontidão
+      // acompanha a inicialização em andamento.
       const gm = getEmulatorGameManager();
       if (gm && typeof gm.restart === 'function') gm.restart();
       if (isEmulatorReady()) options.onReady();
       return;
     }
-    const src = EJS_MIRRORS[mirrorIndex];
     const script = document.createElement('script');
     script.id = 'ejs-script';
-    script.src = src;
+    script.src = LOCAL_RUNTIME;
+    script.onload = () => {
+      ejsRuntimeInjected = true;
+    };
     script.onerror = () => {
       window.clearInterval(pollId);
       if (cancelled) return;
-      mirrorIndex++;
-      if (mirrorIndex < EJS_MIRRORS.length) {
-        // Tenta o próximo espelho automaticamente
-        tryLoadMirror();
-        return;
-      }
-      options.onError('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão.');
-    };
-    script.onload = () => {
-      ejsRuntimeInjected = true;
-      // script carregado com sucesso; o poll de isEmulatorReady já está rodando
+      options.onError(
+        'Não foi possível carregar o runtime do emulador (data/loader.js). ' +
+          'Verifique se a pasta public/data está publicada e recarregue a página.',
+      );
     };
     document.body.appendChild(script);
   };
 
-  tryLoadMirror();
+  loadLocalRuntime();
 
   return () => {
     cancelled = true;
@@ -420,8 +565,12 @@ export function sendGameInput(key: GameKey, pressed: boolean): void {
 
   const gm = getEmulatorGameManager();
   if (gm && typeof gm.simulateInput === 'function') {
-    gm.simulateInput(0, mapping.ejsIndex, pressed ? 1 : 0);
-    return;
+    try {
+      gm.simulateInput(0, mapping.ejsIndex, pressed ? 1 : 0);
+      return;
+    } catch {
+      // Core ainda inicializando: cai no caminho de evento de teclado.
+    }
   }
 
   const event = new KeyboardEvent(pressed ? 'keydown' : 'keyup', {
