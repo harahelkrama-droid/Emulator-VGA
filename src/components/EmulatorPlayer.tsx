@@ -390,7 +390,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }`}
           />
-          {aiMode && <ColabAiPlayer url={aiUrl.trim()} onNotify={onNotify} />}
+          {aiMode && <ColabAiPlayer url={aiUrl.trim()} onNotify={onNotify} fullscreen={isFullscreen} />}
         </div>
       </div>
 
