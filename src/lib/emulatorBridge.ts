@@ -100,6 +100,38 @@ export function restartEmulatorGame(): boolean {
   return false;
 }
 
+/**
+ * Pausa o loop principal do núcleo local (mantém o runtime EmulatorJS montado
+ * e o estado do jogo, só interrompe a renderização). Usado para embargar o
+ * emulador local enquanto a IA Colab roda, liberando CPU sem perder o jogo.
+ */
+export function pauseEmulatorLoop(): boolean {
+  const gm = getEmulatorGameManager();
+  if (gm && typeof gm.toggleMainLoop === 'function') {
+    try {
+      gm.toggleMainLoop(0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Retoma o loop principal do núcleo local após um pauseEmulatorLoop(). */
+export function resumeEmulatorLoop(): boolean {
+  const gm = getEmulatorGameManager();
+  if (gm && typeof gm.toggleMainLoop === 'function') {
+    try {
+      gm.toggleMainLoop(1);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function destroyEmulator(): void {
   releaseAllGameInputs();
   try {

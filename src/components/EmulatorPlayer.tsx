@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
   isEmulatorReady,
   mountEmulator,
+  pauseEmulatorLoop,
+  resumeEmulatorLoop,
   restartEmulatorGame,
 } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
+import { loadColabUrl, saveColabUrl } from '../lib/colabUrlStore';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
 import { TouchControls } from './TouchControls';
+import { ColabAiPlayer } from './ColabAiPlayer';
 
 interface EmulatorPlayerProps {
   game: GameItem;
@@ -32,9 +36,43 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   ]);
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [aiMode, setAiMode] = useState(false);
+  const [aiUrl, setAiUrl] = useState<string>(() => loadColabUrl());
 
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
+
+  const toggleAiMode = (on: boolean) => {
+    if (on) {
+      const trimmed = aiUrl.trim();
+      if (!trimmed) {
+        onNotify('Informe a URL pública do Colab (túnel ngrok/cloudflared) no campo abaixo.');
+        setFootMessage('Informe a URL do Colab para ativar a IA.');
+        return;
+      }
+      // Embarga o núcleo local (mantém o estado, só pausa a renderização).
+      if (ready) pauseEmulatorLoop();
+      // Persiste a URL para não precisar colar de novo na próxima visita.
+      saveColabUrl(trimmed);
+      setAiMode(true);
+      setFootMessage('IA Colab conectando… (o emulador local está pausado)');
+    } else {
+      resumeEmulatorLoop();
+      setAiMode(false);
+      setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Enter(Start), V(Select)');
+    }
+  };
+
+  const handleSaveUrl = () => {
+    const trimmed = aiUrl.trim();
+    if (!trimmed) {
+      onNotify('Coloque a URL do Colab antes de salvar.');
+      return;
+    }
+    saveColabUrl(trimmed);
+    onNotify('URL do Colab salva neste navegador.');
+    setFootMessage('URL do Colab salva — será lembrada na próxima visita.');
+  };
 
   const refreshSlots = async () => {
     try {
@@ -234,7 +272,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
           <p className="text-xs text-[#94a3bf]">
-            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} · {ready ? 'Núcleo ativo' : 'Carregando núcleo'}
+            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
+            {aiMode ? 'IA Colab · emulador local pausado' : ready ? 'Núcleo ativo' : 'Carregando núcleo'}
           </p>
         </div>
 
@@ -242,14 +281,28 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             onClick={() => setShowTouchPad((v) => !v)}
+            disabled={aiMode}
             className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
               showTouchPad
                 ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15 text-[#6ee7b7]'
                 : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
-            }`}
+            } ${aiMode ? 'opacity-45 cursor-not-allowed' : ''}`}
           >
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
+          </button>
+
+          <button
+            type="button"
+            onClick={() => toggleAiMode(!aiMode)}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+              aiMode
+                ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15 text-[#6ee7b7]'
+                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+            }`}
+          >
+            <Bot className="h-4 w-4" />
+            {aiMode ? 'Voltar ao modo humano' : 'IA Jogar (Colab)'}
           </button>
 
           <button
@@ -290,23 +343,42 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <div
             id="emulator-mount"
             ref={mountRef}
-            className={
+            className={`${aiMode ? 'hidden' : ''} ${
               isFullscreen
                 ? isPortraitViewport
                   ? 'fs-landscape-rotated shrink-0'
                   : 'h-full w-full max-w-[133.33vh]'
                 : ''
-            }
+            }`}
           />
+          {aiMode && <ColabAiPlayer url={aiUrl.trim()} onNotify={onNotify} />}
         </div>
       </div>
 
-      {showTouchPad && !isFullscreen && <TouchControls />}
+      {showTouchPad && !isFullscreen && !aiMode && <TouchControls />}
 
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span>{footMessage}</span>
-        <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
+        <div className="flex items-center gap-2">
+          <input
+            type="url"
+            value={aiUrl}
+            onChange={(e) => setAiUrl(e.target.value)}
+            placeholder="URL pública do Colab (túnel)"
+            disabled={aiMode}
+            className="w-40 min-w-0 rounded-md border border-[#24314a] bg-[#0c1322] px-2 py-1 text-[11px] text-[#eef3fb] placeholder:text-[#6b7a99] focus:border-[#6ee7b7] focus:outline-none disabled:opacity-45"
+          />
+          <button
+            type="button"
+            onClick={handleSaveUrl}
+            disabled={aiMode}
+            className="min-h-[30px] rounded-md border border-[#24314a] bg-[#172033] px-2.5 text-[11px] font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            Salvar URL
+          </button>
+          <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
+        </div>
       </div>
 
       {/* Save States locais + reinício do jogo */}
@@ -326,7 +398,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`save-${slot}`}
               type="button"
-              disabled={!ready}
+              disabled={!ready || aiMode}
               onClick={() => performSaveSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -337,7 +409,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`load-${slot}`}
               type="button"
-              disabled={!ready || !slots[slot - 1].savedAt}
+              disabled={!ready || aiMode || !slots[slot - 1].savedAt}
               onClick={() => performLoadSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -346,7 +418,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           ))}
           <button
             type="button"
-            disabled={!ready}
+            disabled={!ready || aiMode}
             onClick={handleRestartGame}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
           >

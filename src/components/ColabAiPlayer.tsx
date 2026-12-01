@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Bot, Play, Square, RotateCcw, SignalHigh, Cpu, HardDrive, Clock } from 'lucide-react';
+import { MultipartStreamParser } from '../lib/multipartStream';
+
+interface ColabAiPlayerProps {
+  url: string;
+  onNotify: (msg: string) => void;
+}
+
+type Status = 'connecting' | 'live' | 'idle' | 'error';
+
+interface ServerState {
+  fps?: number;
+  health?: number;
+  maxHealth?: number;
+  missiles?: number;
+  itemsMask?: number;
+  [key: string]: unknown;
+}
+
+interface ServerHealth {
+  cpu?: number;
+  rss?: number;
+  heap?: number;
+  [key: string]: unknown;
+}
+
+const CANVAS_W = 480;
+const CANVAS_H = 360;
+const FPS_CAP_MS = 1000 / 30; // ~30 FPS de renderização
+const MAX_BLOB_AGE_MS = 2500; // descarta frames muito velhos
+
+function baseUrl(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+export function ColabAiPlayer({ url, onNotify }: ColabAiPlayerProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  // Frame pendente para desenhar (blob URL ou data URL base64).
+  const pendingRef = useRef<{ src: string; ts: number; isBlob: boolean } | null>(null);
+  const pendingBlobRef = useRef<string | null>(null);
+  const lastDrawRef = useRef(0);
+  const drawTokenRef = useRef(0);
+
+  const fpsCounterRef = useRef({ count: 0, last: performance.now() });
+  const frameTsRef = useRef<number | null>(null);
+
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+
+  const [status, setStatus] = useState<Status>('connecting');
+  const [fps, setFps] = useState(0);
+  const [frameAge, setFrameAge] = useState<number | null>(null);
+  const [state, setState] = useState<ServerState>({});
+  const [health, setHealth] = useState<ServerHealth>({});
+  const [lastError, setLastError] = useState<string | null>(null);
+
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+  const base = baseUrl(url);
+
+  // Loop de renderização por rAF: desenha o frame pendente no máximo a 30 FPS.
+  // Nunca chama setState aqui — evita re-render por frame e não bloqueia a UI.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    canvas.width = CANVAS_W;
+    canvas.height = CANVAS_H;
+
+    let raf = 0;
+    const tick = (now: number) => {
+      const pending = pendingRef.current;
+      const sinceLast = now - lastDrawRef.current;
+      if (pending) {
+        const age = now - pending.ts;
+        // Descarta frames muito velhos para não empilhar atraso.
+        if (age <= MAX_BLOB_AGE_MS && sinceLast >= FPS_CAP_MS) {
+          const token = ++drawTokenRef.current;
+          const img = imgRef.current ?? new Image();
+          imgRef.current = img;
+          img.onload = () => {
+            if (token !== drawTokenRef.current) return; // frame já superado
+            ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
+            lastDrawRef.current = performance.now();
+            fpsCounterRef.current.count++;
+            frameTsRef.current = performance.now();
+          };
+          img.onerror = () => {
+            if (pending.isBlob && pendingBlobRef.current) {
+              URL.revokeObjectURL(pendingBlobRef.current);
+              pendingBlobRef.current = null;
+            }
+            pendingRef.current = null;
+          };
+          img.src = pending.src;
+          pendingRef.current = null;
+        }
+      } else {
+        // Sem frame novo: reinicia o relógio para o próximo frame desenhar logo.
+        lastDrawRef.current = now;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  // Medição de FPS e idade do frame (atualiza a DOM a uma taxa baixa).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const fc = fpsCounterRef.current;
+      const dt = now - fc.last;
+      if (dt >= 500) {
+        setFps(Math.round((fc.count * 1000) / dt));
+        fc.count = 0;
+        fc.last = now;
+      }
+      if (frameTsRef.current !== null) {
+        setFrameAge(Math.max(0, Math.round(now - frameTsRef.current)));
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const enqueueFrame = useCallback((src: string, isBlob: boolean) => {
+    // Substitui o frame pendente, revoking o blob anterior.
+    if (pendingRef.current?.isBlob && pendingBlobRef.current) {
+      URL.revokeObjectURL(pendingBlobRef.current);
+    }
+    if (isBlob) {
+      pendingBlobRef.current = src;
+    }
+    pendingRef.current = { src, ts: performance.now(), isBlob };
+  }, []);
+
+  // Conexão via stream multipart /stream.png (primary).
+  const connectStream = useCallback(async () => {
+    const ac = new AbortController();
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = ac;
+    setStatus('connecting');
+    setLastError(null);
+    try {
+      const res = await fetch(`${base}/stream.png`, { signal: ac.signal, cache: 'no-store' });
+      if (!res.ok || !res.body) {
+        throw new Error(`stream HTTP ${res.status}`);
+      }
+      const ct = res.headers.get('content-type') || '';
+      const m = ct.match(/boundary=([^;]+)/i);
+      if (!m) throw new Error('sem boundary no Content-Type');
+      const parser = new MultipartStreamParser(m[1].trim());
+      const reader = res.body.getReader();
+      while (!ac.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        for (const part of parser.push(value)) {
+          const ctype = part.headers['content-type'] || '';
+          if (ctype && !ctype.includes('image/png')) continue;
+          const blob = new Blob([part.data.slice()], { type: 'image/png' });
+          const src = URL.createObjectURL(blob);
+          enqueueFrame(src, true);
+          setStatus('live');
+        }
+      }
+      if (!ac.signal.aborted) {
+        setStatus('idle');
+        notifyRef.current('Stream do Colab encerrado pelo servidor.');
+      }
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setLastError(msg);
+      notifyRef.current(`Stream indisponível (${msg}); usando polling de /frame.`);
+      // Fallback: polling de /frame.
+      void connectPolling();
+    }
+  }, [base, enqueueFrame]);
+
+  // Fallback: polling de /frame (base64 JSON) a ~30 FPS.
+  const connectPolling = useCallback(async () => {
+    const ac = new AbortController();
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = ac;
+    setStatus('connecting');
+    try {
+      while (!ac.signal.aborted) {
+        try {
+          const res = await fetch(`${base}/frame`, { signal: ac.signal, cache: 'no-store' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = (await res.json()) as { frame?: string; image?: string; data?: string };
+          const b64 = json.frame || json.image || json.data || '';
+          if (b64) {
+            enqueueFrame(`data:image/png;base64,${b64}`, false);
+            setStatus('live');
+          }
+        } catch (err) {
+          if (ac.signal.aborted) break;
+          setLastError(err instanceof Error ? err.message : String(err));
+        }
+        await new Promise((r) => window.setTimeout(r, FPS_CAP_MS));
+      }
+      setStatus('idle');
+    } catch {
+      if (!ac.signal.aborted) setStatus('error');
+    }
+  }, [base, enqueueFrame]);
+
+  // Inicia a conexão quando o URL é definido.
+  useEffect(() => {
+    if (!base) return;
+    void connectStream();
+    return () => {
+      streamAbortRef.current?.abort();
+      pollAbortRef.current?.abort();
+      if (pendingRef.current?.isBlob && pendingBlobRef.current) {
+        URL.revokeObjectURL(pendingBlobRef.current);
+        pendingBlobRef.current = null;
+      }
+      pendingRef.current = null;
+    };
+  }, [base, connectStream]);
+
+  // Telemetria /state e /health (taxa baixa, 1s).
+  useEffect(() => {
+    if (!base) return;
+    const ac = new AbortController();
+    let alive = true;
+    const poll = async () => {
+      while (alive) {
+        try {
+          const [s, h] = await Promise.all([
+            fetch(`${base}/state`, { signal: ac.signal, cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : {}))
+              .catch(() => ({})),
+            fetch(`${base}/health`, { signal: ac.signal, cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : {}))
+              .catch(() => ({})),
+          ]);
+          if (alive) {
+            setState(s as ServerState);
+            const hh = h as ServerHealth;
+            if (hh.cpu !== undefined || hh.rss !== undefined || hh.heap !== undefined) {
+              setHealth(hh);
+            }
+          }
+        } catch {
+          // Ignore transient errors.
+        }
+        await new Promise((r) => window.setTimeout(r, 1000));
+      }
+    };
+    void poll();
+    return () => {
+      alive = false;
+      ac.abort();
+    };
+  }, [base]);
+
+  const control = useCallback(
+    async (action: 'start' | 'stop' | 'reset') => {
+      try {
+        const res = await fetch(`${base}/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        notifyRef.current(`IA: ${action === 'start' ? 'iniciada' : action === 'stop' ? 'pausada' : 'reiniciada'}.`);
+      } catch (err) {
+        notifyRef.current(`Erro ao enviar controle (${err instanceof Error ? err.message : err}).`);
+      }
+    },
+    [base],
+  );
+
+  const statusLabel = {
+    connecting: 'Conectando',
+    live: 'IA jogando',
+    idle: 'Inativo',
+    error: 'Erro',
+  }[status];
+
+  const hp = typeof state.health === 'number' ? state.health : null;
+  const maxHp = typeof state.maxHealth === 'number' ? state.maxHealth : null;
+  const hpPct = hp !== null && maxHp ? Math.round((hp / maxHp) * 100) : null;
+
+  return (
+    <div className="flex h-full w-full flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#24314a] px-3 py-2">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[#eef3fb]">
+          <Bot className="h-4 w-4 text-[#6ee7b7]" />
+          IA Colab
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              status === 'live'
+                ? 'bg-[#6ee7b7]/15 text-[#6ee7b7]'
+                : status === 'error'
+                  ? 'bg-[#f87171]/15 text-[#f87171]'
+                  : 'bg-[#24314a] text-[#94a3bf]'
+            }`}
+          >
+            {statusLabel}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => control('start')}
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#6ee7b7] px-2.5 text-xs font-bold text-[#07151a] transition-colors hover:brightness-110"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Iniciar
+          </button>
+          <button
+            type="button"
+            onClick={() => control('stop')}
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#24314a] bg-[#172033] px-2.5 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078]"
+          >
+            <Square className="h-3.5 w-3.5" />
+            Parar
+          </button>
+          <button
+            type="button"
+            onClick={() => control('reset')}
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#24314a] bg-[#172033] px-2.5 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reiniciar
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-1 items-center justify-center bg-black p-2">
+        <canvas
+          ref={canvasRef}
+          className="max-h-full max-w-full rounded-md bg-black object-contain"
+          style={{ aspectRatio: `${CANVAS_W} / ${CANVAS_H}` }}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-t border-[#24314a] px-3 py-2 text-[11px] text-[#94a3bf] sm:grid-cols-4">
+        <Metric icon={<SignalHigh className="h-3 w-3" />} label="FPS canvas" value={`${fps}`} />
+        <Metric icon={<Clock className="h-3 w-3" />} label="Idade frame" value={frameAge !== null ? `${frameAge} ms` : '—'} />
+        <Metric
+          icon={<Cpu className="h-3 w-3" />}
+          label="CPU srv"
+          value={typeof health.cpu === 'number' ? `${health.cpu.toFixed(0)}%` : '—'}
+        />
+        <Metric
+          icon={<HardDrive className="h-3 w-3" />}
+          label="RSS srv"
+          value={typeof health.rss === 'number' ? `${(health.rss / 1048576).toFixed(0)} MB` : '—'}
+        />
+        <Metric icon={<Bot className="h-3 w-3" />} label="FPS IA" value={typeof state.fps === 'number' ? `${state.fps}` : '—'} />
+        <Metric
+          icon={<SignalHigh className="h-3 w-3" />}
+          label="HP"
+          value={hp !== null ? `${hp}${maxHp ? `/${maxHp}` : ''}${hpPct !== null ? ` (${hpPct}%)` : ''}` : '—'}
+        />
+        <Metric icon={<Cpu className="h-3 w-3" />} label="Mísseis" value={typeof state.missiles === 'number' ? `${state.missiles}` : '—'} />
+        <Metric icon={<Clock className="h-3 w-3" />} label="URL" value={base} />
+      </div>
+
+      {lastError && (
+        <div className="border-t border-[#24314a] bg-[#172033] px-3 py-1.5 text-[11px] text-[#f87171]">
+          {lastError}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Metric({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-1.5 min-w-0">
+      <span className="text-[#6ee7b7]/80 shrink-0">{icon}</span>
+      <span className="shrink-0 text-[#94a3bf]">{label}:</span>
+      <span className="truncate font-mono-data text-[#eef3fb]">{value}</span>
+    </div>
+  );
+}
