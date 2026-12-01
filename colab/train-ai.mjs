@@ -30,8 +30,15 @@ const t0 = Date.now();
 
 const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
+// Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
+if (!menuRes.started) {
+  env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  env.idle(500);
+}
+
 for (let ep = 1; ep <= EPISODES; ep++) {
-  await env.resetEpisode();
+  // NAO reseta para o título: o reset volta para a tela de título e a IA
+  // treinaria sem jogar. Cada episódio é uma fatia de tempo de jogo contínuo.
   const visited = new Set();
   let prevPos = null;
   let prevRes = env.readResources();
