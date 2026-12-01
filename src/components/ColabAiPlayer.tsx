@@ -46,19 +46,26 @@ function baseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
+// Decodifica base64 PNG para um Blob (para createImageBitmap).
+function b64ToBlob(b64: string): Blob {
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: 'image/png' });
+}
+
 export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRotated = false, onStatus }: ColabAiPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
 
   // Controle flutuante em tela cheia: esconder por padrão para o jogo ficar
   // limpo, mostrar só quando o usuário tocar no botão.
   const [showControls, setShowControls] = useState(false);
 
-  // Frame pendente para desenhar (blob URL ou data URL base64).
-  const pendingRef = useRef<{ src: string; ts: number; isBlob: boolean } | null>(null);
-  const pendingBlobRef = useRef<string | null>(null);
+  // Frame pendente para desenhar (Blob PNG bruto).
+  const pendingRef = useRef<{ blob: Blob; ts: number } | null>(null);
   const lastDrawRef = useRef(0);
   const drawTokenRef = useRef(0);
+  const bitmapRef = useRef<ImageBitmap | null>(null);
 
   const fpsCounterRef = useRef({ count: 0, last: performance.now() });
   const frameTsRef = useRef<number | null>(null);
@@ -85,8 +92,10 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
   }, []);
   const base = baseUrl(url);
 
-  // Loop de renderização por rAF: desenha o frame pendente no máximo a 30 FPS.
-  // Nunca chama setState aqui — evita re-render por frame e não bloqueia a UI.
+  // Loop de renderização por rAF: desenha o frame pendente no máximo a 60 FPS.
+  // Decode via createImageBitmap (fora da thread principal) — muito mais rápido
+  // que Image+onload (que decodifica na thread principal e fica lento a 60fps
+  // em dispositivos de entrada). Nunca chama setState aqui — evita re-render.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -97,40 +106,51 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
 
     let raf = 0;
     const tick = (now: number) => {
-      const pending = pendingRef.current;
-      const sinceLast = now - lastDrawRef.current;
-      if (pending) {
-        const age = now - pending.ts;
-        // Descarta frames muito velhos para não empilhar atraso.
-        if (age <= MAX_BLOB_AGE_MS && sinceLast >= FPS_CAP_MS) {
-          const token = ++drawTokenRef.current;
-          const img = imgRef.current ?? new Image();
-          imgRef.current = img;
-          img.onload = () => {
-            if (token !== drawTokenRef.current) return; // frame já superado
-            ctx.drawImage(img, 0, 0, CANVAS_W, CANVAS_H);
-            lastDrawRef.current = performance.now();
-            fpsCounterRef.current.count++;
-            frameTsRef.current = performance.now();
-          };
-          img.onerror = () => {
-            if (pending.isBlob && pendingBlobRef.current) {
-              URL.revokeObjectURL(pendingBlobRef.current);
-              pendingBlobRef.current = null;
-            }
-            pendingRef.current = null;
-          };
-          img.src = pending.src;
-          pendingRef.current = null;
-        }
-      } else {
-        // Sem frame novo: reinicia o relógio para o próximo frame desenhar logo.
-        lastDrawRef.current = now;
-      }
       raf = requestAnimationFrame(tick);
+      const pending = pendingRef.current;
+      if (!pending) {
+        lastDrawRef.current = now;
+        return;
+      }
+      const sinceLast = now - lastDrawRef.current;
+      if (sinceLast < FPS_CAP_MS) return; // limita a 60 fps de desenho
+      const age = now - pending.ts;
+      // Descarta frames muito velhos para não empilhar atraso.
+      if (age > MAX_BLOB_AGE_MS) {
+        pendingRef.current = null;
+        lastDrawRef.current = now;
+        return;
+      }
+      const token = ++drawTokenRef.current;
+      const blob = pending.blob;
+      pendingRef.current = null;
+      // Decode fora da thread principal; redimensiona para o canvas.
+      createImageBitmap(blob, { resizeWidth: CANVAS_W, resizeHeight: CANVAS_H })
+        .then((bmp) => {
+          if (token !== drawTokenRef.current) {
+            // Frame já superado por um novoer: descarta.
+            bmp.close();
+            return;
+          }
+          if (bitmapRef.current) bitmapRef.current.close();
+          bitmapRef.current = bmp;
+          ctx.drawImage(bmp, 0, 0, CANVAS_W, CANVAS_H);
+          lastDrawRef.current = performance.now();
+          fpsCounterRef.current.count++;
+          frameTsRef.current = performance.now();
+        })
+        .catch(() => {
+          // Decode falhou (frame corrompido): ignora.
+        });
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (bitmapRef.current) {
+        bitmapRef.current.close();
+        bitmapRef.current = null;
+      }
+    };
   }, []);
 
   // Medição de FPS e idade do frame (atualiza a DOM a uma taxa baixa).
@@ -151,15 +171,9 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
     return () => window.clearInterval(id);
   }, []);
 
-  const enqueueFrame = useCallback((src: string, isBlob: boolean) => {
-    // Substitui o frame pendente, revoking o blob anterior.
-    if (pendingRef.current?.isBlob && pendingBlobRef.current) {
-      URL.revokeObjectURL(pendingBlobRef.current);
-    }
-    if (isBlob) {
-      pendingBlobRef.current = src;
-    }
-    pendingRef.current = { src, ts: performance.now(), isBlob };
+  const enqueueFrame = useCallback((blob: Blob) => {
+    // Substitui o frame pendente (apenas o mais novo é mantido).
+    pendingRef.current = { blob, ts: performance.now() };
   }, []);
 
   // Verifica se o servidor está vivo (/health). Usada para não errar cedo
@@ -222,8 +236,7 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
           const ctype = part.headers['content-type'] || '';
           if (ctype && !ctype.includes('image/png')) continue;
           const blob = new Blob([part.data.slice()], { type: 'image/png' });
-          const src = URL.createObjectURL(blob);
-          enqueueFrame(src, true);
+          enqueueFrame(blob);
           setSt('live');
         }
       }
@@ -287,7 +300,7 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
           const b64 = json.frame || json.image || json.data || '';
           if (b64) {
             lastFrameTs = performance.now();
-            enqueueFrame(`data:image/png;base64,${b64}`, false);
+            enqueueFrame(b64ToBlob(b64));
             setSt('live');
           }
         } catch (err) {
@@ -318,10 +331,6 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
     return () => {
       streamAbortRef.current?.abort();
       pollAbortRef.current?.abort();
-      if (pendingRef.current?.isBlob && pendingBlobRef.current) {
-        URL.revokeObjectURL(pendingBlobRef.current);
-        pendingBlobRef.current = null;
-      }
       pendingRef.current = null;
     };
   }, [base, connectStream]);
