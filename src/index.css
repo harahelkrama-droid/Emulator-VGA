@@ -66,6 +66,14 @@
   pointer-events: none !important;
 }
 
+/* Em tela cheia: fundo preto total, sem scroll/overscroll da página. */
+.fs-clean-controls {
+  background: #000 !important;
+  overscroll-behavior: none !important;
+}
+
+/* Rotação para paisagem quando o visor está em retrato (celular em
+   portrait): o jogo vira 90° e preenche a tela na horizontal. */
 .fs-landscape-rotated {
   position: fixed !important;
   top: 50% !important;
@@ -76,6 +84,16 @@
   max-height: none !important;
   transform: translate(-50%, -50%) rotate(90deg) !important;
   transform-origin: center center !important;
+  background: #000 !important;
+}
+
+/* Visor já em paisagem (landscape): o jogo preenche a tela sem rotação. */
+.fs-landscape-fill {
+  height: 100% !important;
+  width: 100% !important;
+  max-width: 133.33vh !important;
+  max-height: 100dvh !important;
+  margin: 0 auto !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
