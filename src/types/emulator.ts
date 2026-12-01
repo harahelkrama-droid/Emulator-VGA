@@ -1,6 +1,9 @@
 export interface GameItem {
   title: string;
   file: string;
+  /** Nome original do arquivo (com extensão). Usado para detectar o formato
+   *  quando `file` é um URL `blob:` (o URL não preserva a extensão). */
+  fileName?: string;
   cover?: string;
   description?: string;
   isLocalBlob?: boolean;

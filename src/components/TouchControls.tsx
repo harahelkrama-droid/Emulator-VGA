@@ -13,10 +13,21 @@ function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
       type="button"
       onPointerDown={(e) => {
         e.preventDefault();
+        // Captura o ponteiro para que o botão não perca o toque ao deslizar.
+        try {
+          (e.currentTarget as Element).setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture failures
+        }
         sendGameInput(controlKey, true);
       }}
       onPointerUp={(e) => {
         e.preventDefault();
+        try {
+          (e.currentTarget as Element).releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture failures
+        }
         sendGameInput(controlKey, false);
       }}
       onPointerCancel={() => sendGameInput(controlKey, false)}

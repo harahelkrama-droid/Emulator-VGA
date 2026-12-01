@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
   isEmulatorReady,
   mountEmulator,
   restartEmulatorGame,
+  detectRomFormat,
 } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
+import { AiController, type AiControllerStatus } from '../lib/aiController';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
 import { TouchControls } from './TouchControls';
+import { InternalAiPanel } from './InternalAiPanel';
 
 interface EmulatorPlayerProps {
   game: GameItem;
@@ -32,9 +35,19 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   ]);
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [aiActive, setAiActive] = useState(false);
+  const [showAiPanel, setShowAiPanel] = useState(true);
+  const [aiStatus, setAiStatus] = useState<AiControllerStatus | null>(null);
 
-  const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
-  const isGba = /\.gba$/i.test(game.file);
+  const aiControllerRef = useRef<AiController | null>(null);
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+
+  // Nome original do arquivo (com extensão) — não o URL blob:, que não preserva
+  // a extensão. Usado para detectar o formato/núcleo.
+  const romName = game.fileName ?? game.file;
+  const fileName = romName;
+  const isGba = detectRomFormat(romName) === 'gba';
 
   const refreshSlots = async () => {
     try {
@@ -65,6 +78,18 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       document.removeEventListener('fullscreenchange', syncLayout);
       window.removeEventListener('resize', syncLayout);
       window.removeEventListener('orientationchange', syncLayout);
+    };
+  }, []);
+
+  // Inicializa o controlador da IA uma vez (100% interna, no navegador).
+  useEffect(() => {
+    const controller = new AiController();
+    controller.onStatus = (s) => setAiStatus(s);
+    controller.onNotify = (m) => notifyRef.current(m);
+    aiControllerRef.current = controller;
+    return () => {
+      controller.stop();
+      aiControllerRef.current = null;
     };
   }, []);
 
@@ -231,6 +256,27 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     );
   };
 
+  const handleAiPlay = async () => {
+    if (!ready) {
+      onNotify('Aguarde o emulador terminar de iniciar.');
+      return;
+    }
+    // Entra em tela cheia paisagem e inicia a IA interna.
+    await enterFullscreen();
+    setShowAiPanel(true);
+    aiControllerRef.current?.start();
+    setAiActive(true);
+    onNotify('IA interna iniciada em tela cheia.');
+  };
+
+  const handleManualPlay = () => {
+    aiControllerRef.current?.stop();
+    setAiActive(false);
+    setShowAiPanel(true);
+    void exitFullscreen();
+    onNotify('Voltando ao controle manual.');
+  };
+
   return (
     <section
       id="active-player"
@@ -254,6 +300,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           >
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAiPlay}
+            disabled={!ready}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7] bg-[#0d2420] px-3 text-xs font-bold whitespace-nowrap text-[#6ee7b7] transition-colors hover:bg-[#103029] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Bot className="h-4 w-4" />
+            Jogar com IA (Tela Cheia)
           </button>
 
           <button
@@ -302,6 +358,42 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }`}
           />
+
+          {/* Gaveta flutuante da IA (sobre a tela cheia) */}
+          {aiActive && showAiPanel && (
+            <div className="absolute right-2 top-2 z-30 w-[300px] max-w-[86vw] overflow-hidden rounded-2xl border border-[#24314a] bg-[#111827]/95 p-3 shadow-2xl backdrop-blur-md sm:right-3 sm:top-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-[#6ee7b7]">
+                  <Bot className="h-3.5 w-3.5" />
+                  IA Interna
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAiPanel((v) => !v)}
+                  className="rounded-md bg-[#172033] px-2 py-0.5 text-[10px] font-semibold text-[#eef3fb]"
+                >
+                  {showAiPanel ? 'Recolher' : 'Expandir'}
+                </button>
+              </div>
+              <InternalAiPanel
+                controller={aiControllerRef.current!}
+                onNotify={onNotify}
+                onStop={handleManualPlay}
+              />
+            </div>
+          )}
+
+          {/* Botão flutuante para reexpandir o painel */}
+          {aiActive && !showAiPanel && (
+            <button
+              type="button"
+              onClick={() => setShowAiPanel(true)}
+              className="absolute right-3 top-3 z-30 rounded-full border border-[#24314a] bg-[#111827]/90 p-2 text-[#6ee7b7] shadow-xl backdrop-blur-md"
+              aria-label="Mostrar painel da IA"
+            >
+              <Bot className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
