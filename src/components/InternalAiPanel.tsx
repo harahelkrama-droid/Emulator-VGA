@@ -19,6 +19,24 @@ interface InternalAiPanelProps {
   onStop: () => void;
 }
 
+const SCREEN_LABEL: Record<string, string> = {
+  boot: 'Boot',
+  title: 'Título',
+  'menu-list': 'Menu',
+  cutscene: 'Cutscene',
+  game: 'Jogo',
+  inativo: '—',
+};
+
+const PHASE_LABEL: Record<string, string> = {
+  slot: 'slot',
+  language: 'idioma',
+  option: 'opções',
+  start: 'iniciar',
+  sweep: 'varredura',
+  inativo: '—',
+};
+
 const RADAR_LEGEND: Record<string, string> = {
   '#': 'solido',
   D: 'porta',
@@ -148,6 +166,15 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
           <Metric label="Memória" value={String(status.memory)} />
           <Metric label="Tiles" value={String(status.learnedTiles)} />
           <Metric label="Salas" value={String(status.roomsSeen)} />
+          <Metric label="Tela" value={SCREEN_LABEL[status.screen] ?? status.screen} />
+          <Metric
+            label="Auto-menu"
+            value={status.menuPhase === 'inativo' ? '—' : PHASE_LABEL[status.menuPhase]}
+          />
+          <Metric
+            label="Item"
+            value={status.menuSelected >= 0 ? `${status.menuSelected + 1}${status.menuItems ? `/${status.menuItems}` : ''}` : '—'}
+          />
         </div>
         <p className="mt-2 text-[11px] text-[#94a3bf]">
           {status.summary}

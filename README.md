@@ -12,8 +12,9 @@ save states guardados no próprio navegador e controles de toque. Inclui também
   Nenhuma requisição a domínios externos: funciona em redes com webfilter, offline (service worker)
   e no GitHub Pages.
 - 🤖 **IA autônoma interna** — DQN (Double DQN + replay priorizado) + Q-table por tile + viés
-  tático; treina e joga em cima do EmulatorJS, com visão 64×48, radar de tilemap, auto-menu de
-  boot e aprendizado persistido no navegador. Sem backend, sem API externa.
+  tático; treina e joga em cima do EmulatorJS, com visão 64×48, radar de tilemap, **reconhecimento
+  de tela** no auto-menu (não é roteiro fixo de teclas) e aprendizado persistido no navegador.
+  Sem backend, sem API externa.
 - 🕹️ **Tele-controle completo** — teclas de direção, A/B/X/Y, Start/Select.
 - 💾 **Save States** — salva/carrega dois slots de estado do jogo, guardados no navegador (IndexedDB).
 - 📱 **Controles de toque** — controle virtual com setas, A, B, X, Y, Start e Select.
@@ -73,9 +74,15 @@ Controle Visual continua funcionando normalmente).
   **rede-alvo com atualização Polyak** (gradiente real em toda a camada de saída, não só num peso),
   Q-table por tile, bônus de novidade por sala e `computeTacticalBias` (combate, passagens secretas,
   fraqueza de chefes). Pesos + Q-table persistidos no IndexedDB `RetroPlayBrains`, com autosave.
-- **Controlador** (`aiController.ts`): loop ~30 Hz, auto-menu de boot com pulsos de tecla sincronizados
-  aos frames do núcleo, retomada automática do loop (o core nasce "pausado"), turbo 4×, arcos de
-  pulo/corrida, anti-travamento e telemetria. Modo **Treino** é o padrão (aprende enquanto joga).
+- **Controlador** (`aiController.ts`): loop ~30 Hz, pulsos de tecla sincronizados aos frames do
+  núcleo, retomada automática do loop (o core nasce "pausado"), turbo 4×, arcos de pulo/corrida,
+  anti-travamento e telemetria. Modo **Treino** é o padrão (aprende enquanto joga).
+- **Auto-menu por reconhecimento** (`menuNavigator.ts`): a cada tick a tela é classificada
+  (boot, título, menu, cutscene, jogo) e o layout do menu é medido em alta resolução
+  (`visionSensor.ts`) para decidir *o que fazer*: tela de título → START; cutscene/intro → alternar
+  A/START; lista de menus → agenda de teclas da fase (slot → idioma → opções → iniciar), com
+  varredura de resgate se o menu não responder. Funciona no Metroid X-Fusion como em outros
+  hacks, porque não depende de nomes de itens nem de um roteiro fixo.
 - **Painel** (`InternalAiPanel.tsx`): status, modos (Treino/Jogo), turbo, menu automático, reset,
   canvas de visão, radar, telemetria (movimento, ticks travado, memória, tiles, salas, treinos),
   sliders e export/import de pesos.
@@ -111,9 +118,10 @@ src/
 │   ├── emulatorBridge.ts    # Ponte: monta o EmulatorJS, input de teclas, reinício, FF
 │   ├── wramReader.ts        # Leitura da WRAM SNES (save state) para a IA
 │   ├── sceneAnalyzer.ts     # Tilemap, BFS e radar para navegação da IA
-│   ├── visionSensor.ts      # Visão 64×48 do canvas
+│   ├── visionSensor.ts      # Visão 64×48 do canvas + layout de menu em alta resolução
 │   ├── neuralAgent.ts       # MLP + Q-table + viés tático + persistência
-│   ├── aiController.ts      # Loop da IA + auto-menu PT-BR
+│   ├── menuNavigator.ts     # Classificação de tela + agenda do auto-menu
+│   ├── aiController.ts      # Loop da IA + auto-menu adaptativo
 │   └── saveDb.ts            # CRUD dos save states no IndexedDB
 ├── data/games.ts            # Catálogo de jogos da biblioteca
 └── types/emulator.ts        # Tipos compartilhados

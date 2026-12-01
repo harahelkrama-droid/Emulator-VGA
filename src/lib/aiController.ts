@@ -20,6 +20,19 @@ import { readWram, diffWramSnapshots, resetWramCache, type WramSnapshot, type Wr
 import { analyzeScene, type SceneAnalysis } from './sceneAnalyzer';
 import { VisionSensor, type VisionData } from './visionSensor';
 import { NeuralAgent, AI_ACTIONS, saveBrain, loadBrain, type NavDir } from './neuralAgent';
+import {
+  observe,
+  decideMenuStep,
+  emptyProgress,
+  nextPhase,
+  LANGUAGE_PT_INDEX,
+  type ScreenKind,
+  type ScreenObservation,
+  type MenuIntent,
+  type MenuKey,
+  type MenuPhase,
+  type MenuProgress,
+} from './menuNavigator';
 
 export type AiMode = 'train' | 'play';
 
@@ -53,42 +66,25 @@ export interface AiControllerStatus {
   bestReward: number;
   /** Está usando só visão (sem WRAM, ex.: GBA). */
   visionOnly: boolean;
+  /** Tela reconhecida pelo auto-menu. */
+  screen: ScreenKind | 'inativo';
+  /** Fase atual do auto-menu (dificuldade → idioma → iniciar). */
+  menuPhase: MenuPhase | 'inativo';
+  /** Item destacado estimado na lista de menu (-1 = desconhecido). */
+  menuSelected: number;
+  /** Itens detectados na lista (0 = desconhecido). */
+  menuItems: number;
 }
 
 /** Folga entre teclas do auto-menu (ms). Menus do SNES ignoram auto-repeat. */
 const MENU_STEP_GAP_MS = 220;
 
-interface MenuStep {
-  press: GameKey | null; // null = só esperar
-  holdFrames: number;
-  waitFrames: number;
-}
 
 // Script determinístico do menu X-Fusion (PT-BR, Modo 1/2 — nunca Hard).
 // ATENÇÃO: cada linha/coluna é um passo separado, com espera própria, para que
 // o auto-repeat do controle não pule opções (era o que fazia o jogo iniciar em
 // inglês/Hard). O script é repetido em blocos de 2 DOWN + 1 RIGHT para descer
 // a lista e confirmar; a repetição é limitada e reiniciada se o menu não sair.
-const MENU_SCRIPT: MenuStep[] = [
-  // 1) Tela "SAMUS DATA" (nome/dificuldade): desce 2 posições para pegar o
-  //    modo mais fácil disponível (nunca Hard) e confirma com A.
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'A', holdFrames: 4, waitFrames: 40 },
-  // 2) Tela "LANGUAGE SETTING" (lista igual em todas as cópias):
-  //    English, Français, 日本語, Deutsch, Italiano, Español, Português,
-  //    Русский, 简体中文, 繁體中文. São 6 DOWNs até Português, depois A.
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 14 },
-  { press: 'DOWN', holdFrames: 4, waitFrames: 20 },
-  { press: 'A', holdFrames: 4, waitFrames: 45 },
-  // 3) Pulo de cutscenes/intro até a primeira sala.
-  { press: 'START', holdFrames: 4, waitFrames: 40 },
-  { press: 'A', holdFrames: 4, waitFrames: 60 },
-];
 
 export class AiController {
   private running = false;
@@ -127,13 +123,31 @@ export class AiController {
     dir: string;
   } | null = null;
 
-  // Menu state machine.
+  // Menu state machine (navegação por reconhecimento de tela).
   private menuActive = false;
-  private menuStepIdx = 0;
   private menuPressed: GameKey | null = null;
-  private menuPhase: 'wait' | 'hold' = 'wait';
+  private menuIntent: MenuIntent = 'auto';
+  /** Progresso do plano de menu (agenda da fase atual). */
+  private menuProgress: MenuProgress = emptyProgress();
+  /**
+   * gameState em que o plano atual foi montado. Cada valor de estado abre um
+   * conjunto diferente de telas (gs 2 = título, gs 3 = slots/idioma/opções),
+   * então mudar de estado reinicia a agenda — sem isso a IA gastava a fase de
+   * idioma no título e chegava desalinhada nos menus de verdade.
+   */
+  private menuPlanState = -1;
+  /** Cronômetro do plano de boot (sobrevive a gs 2 → gs 3). */
+  private menuPlanStart = 0;
+  /** Última assinatura de tela vista (para saber se o menu mudou de página). */
+  private menuSignature = 0;
+  /** Atrasos: quando desistir da fase atual e ir para a varredura. */
   private menuPhaseStart = 0;
   private menuIntroToggle = false;
+  private lastScreen: ScreenObservation | null = null;
+  /** Alvo do idioma (ordem da lista de Metroid/X-Fusion: PT-BR = 6). */
+  private languageTarget = LANGUAGE_PT_INDEX;
+  /** Alvo de dificuldade: 1 = segunda opção (nunca a última/Hard). */
+  private difficultyTarget = 1;
   private pulseCurrent: GameKey | null = null;
   private pulseStartFrame = 0;
   private pulseStartTime = 0;
@@ -170,6 +184,10 @@ export class AiController {
     trainSteps: 0,
     bestReward: 0,
     visionOnly: false,
+    screen: 'inativo',
+    menuPhase: 'inativo',
+    menuSelected: -1,
+    menuItems: 0,
   };
 
   onStatus: (s: AiControllerStatus) => void = () => {};
@@ -225,7 +243,6 @@ export class AiController {
     this.vision.reset();
     resetWramCache();
     this.menuActive = false;
-    this.menuStepIdx = 0;
     this.stuckTicks = 0;
     this.lastMovedPos = null;
     // Mantém uma cadência de requestAnimationFrame ativa enquanto a IA joga:
@@ -266,7 +283,6 @@ export class AiController {
     this.jumpArcTicks = 0;
     this.runArcTicks = 0;
     this.menuActive = false;
-    this.menuStepIdx = 0;
     this.agent.resetEpisode();
     this.onNotify('IA reiniciada (Save State local preservado).');
   }
@@ -340,6 +356,7 @@ export class AiController {
       this.menuActive = false;
       this.releaseMenuPress();
       setFastForward(this.turbo);
+      if (snap && !this.isMenuState(snap.gameState) && this.menuProgress.presses > 0) this.finishMenu();
       await this.runGameplay(snap, vision, scene, gm, pollMs);
     }
 
@@ -361,6 +378,24 @@ export class AiController {
     }
     this.lastStatus = this.buildStatus(snap);
     this.onStatus(this.lastStatus);
+
+    // Depuração de campo (painel + console): o que a visão está vendo agora.
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __aiDebug?: unknown }).__aiDebug = {
+        gameState: snap?.gameState ?? -1,
+        rows: vision.menuRows.length,
+        highlights: vision.menuHighlights,
+        selected: vision.menuSelectedIndex,
+        items: vision.menuItemCount,
+        textRows: vision.textRowCount,
+        barTop: vision.menuBarTop,
+        layout: vision.menuLayout,
+        delta: +vision.frameDelta.toFixed(4),
+        likely: vision.menuLikely,
+        screen: this.lastScreen?.kind ?? '-',
+        progress: { ...this.menuProgress },
+      };
+    }
   }
 
   /**
@@ -376,112 +411,159 @@ export class AiController {
     return gameState <= 0x04 || (gameState >= 0x1a && gameState <= 0x27);
   }
 
-  // --- Menu determinístico ---
+  // --- Auto-menu por reconhecimento de tela ---
+
   /**
-   * Conduz o boot sem travar. Comportamento medido no X-Fusion:
-   *   - 0x00-0x02 (título): o logo IGNORA A; START espaçado abre o menu de
-   *     arquivo. Pulsar a cada tick reiniciava a intro e prendia o jogo em loop.
-   *   - 0x03 (menu de arquivo): script curto com folga entre teclas.
-   *   - 0x04-0x27 (intro/transição/name-entry): START/A espaçados.
-   * Todas as teclas passam por `pulseKey`, que segura o botão por alguns frames
-   * do núcleo — sem isso o emulador nunca "vê" a tecla.
+   * Planeja a sequência de telas do boot e navega por feedback.
+   *
+   * O auto-menu NÃO usa mais um roteiro fixo de teclas (que só funcionava numa
+   * ROM/ordem de itens). A cada tick:
+   *   1. classifica a tela (título, lista de menu, cutscene) pela WRAM + layout;
+   *   2. estima o item destacado pela faixa de seleção;
+   *   3. escolhe o alvo conforme a fase (dificuldade → idioma → iniciar);
+   *   4. confirma que a tecla mudou a tela; se nada mudou, insiste/troca de lado.
+   *
+   * Fases possíveis em Metroid/X-Fusion e em outros hacks; se uma fase não
+   * existir, a máquina avança sozinha quando percebe a mudança de tela.
    */
-  private runMenu(snap: WramSnapshot, _vision: VisionData, _scene: SceneAnalysis): void {
+  private runMenu(snap: WramSnapshot, vision: VisionData, _scene: SceneAnalysis): void {
     ensureEmulatorRunning();
-    const gs = snap.gameState;
     const now = performance.now();
+    const obs = observe(vision, snap.gameState);
+    this.lastScreen = obs;
 
-    // --- Título / menu de arquivo ---
-    if (gs <= 0x03) {
-      if (gs <= 0x02) {
-        // Título: acelera e dá um START a cada 700 ms.
-        setFastForward(true);
-        this.menuActive = false;
-        this.menuStepIdx = 0;
-        this.menuPhase = 'wait';
-        if (this.pulseCurrent) {
-          this.pulseKey(this.pulseCurrent, 4);
-          return;
-        }
-        if (now - this.pulseCooldownTime >= 700) this.pulseKey('START', 4);
-        else syncGameInputs([]);
-        return;
-      }
-
-      // Menu de arquivo (0x03): 1× e script com esperas maiores.
-      setFastForward(false);
-      this.menuActive = true;
-
-      // Continua o pulso em andamento.
-      if (this.pulseCurrent) {
-        this.pulseKey(this.pulseCurrent, 5);
-        return;
-      }
-
-      if (this.menuStepIdx >= MENU_SCRIPT.length) {
-        // Script concluído mas ainda no menu: se ficou tempo demais, recomeça.
-        if (now - this.menuPhaseStart > 4000) {
-          this.menuStepIdx = 0;
-          this.menuPhase = 'wait';
-          this.menuPhaseStart = now;
-        }
+    // --- Título / boot ---
+    if (obs.kind === 'boot' || obs.kind === 'title') {
+      setFastForward(true);
+      this.menuActive = false;
+      if (this.menuPulseActive(now)) return;
+      if (now - this.pulseCooldownTime >= 700) {
+        this.menuPress('START', 'start-game', vision);
+      } else {
         syncGameInputs([]);
-        return;
-      }
-
-      if (this.menuPhase === 'wait') {
-        // Espera entre passos (dá tempo do menu redesenhar o cursor).
-        if (now - this.menuPhaseStart < MENU_STEP_GAP_MS) {
-          syncGameInputs([]);
-          return;
-        }
-        const step = MENU_SCRIPT[this.menuStepIdx];
-        if (!step.press) {
-          // Passo de "só esperar" (fade/cutscene do menu).
-          this.menuStepIdx++;
-          this.menuPhaseStart = now;
-          return;
-        }
-        this.menuPressed = step.press;
-        this.pulseKey(step.press, 5);
-        this.menuPhase = 'hold';
-        return;
-      }
-
-      // Fase 'hold': o pulso terminou; espera o intervalo e avança o passo.
-      if (now - this.menuPhaseStart >= MENU_STEP_GAP_MS) {
-        this.menuPressed = null;
-        this.menuStepIdx++;
-        this.menuPhase = 'wait';
-        this.menuPhaseStart = now;
       }
       return;
     }
 
-    // --- Intro / transição de sala / name entry (0x04-0x27) ---
-    setFastForward(true);
-    this.menuActive = false;
-    this.menuStepIdx = 0;
-    if (this.pulseCurrent) {
-      this.pulseKey(this.pulseCurrent, 4);
+    // --- Cutscene / transição ---
+    if (obs.kind === 'cutscene') {
+      setFastForward(true);
+      this.menuActive = false;
+      if (this.menuPulseActive(now)) return;
+      if (now - this.pulseCooldownTime >= 450) {
+        this.menuPress(this.menuIntroToggle ? 'START' : 'A', 'advance', vision);
+        this.menuIntroToggle = !this.menuIntroToggle;
+      } else {
+        syncGameInputs([]);
+      }
       return;
     }
-    if (now - this.pulseCooldownTime >= 600) {
-      this.pulseKey(this.menuIntroToggle ? 'START' : 'A', 4);
-      this.menuIntroToggle = !this.menuIntroToggle;
-    } else {
+
+    // --- Lista de menu ---
+    setFastForward(false);
+    this.menuActive = true;
+    if (this.menuPhaseStart === 0) this.menuPhaseStart = now;
+    if (this.menuPlanStart === 0) this.menuPlanStart = now;
+
+    // O plano de boot atravessa os estados de menu (gs 3 → gs 3): ele só é
+    // reiniciado quando o jogo volta para um título/boot ou começa outro plano.
+    if (this.menuPlanState !== snap.gameState && snap.gameState <= 0x02) {
+      this.menuPlanState = snap.gameState;
+      this.menuProgress = emptyProgress(snap.gameState);
+      this.menuPlanStart = now;
+      this.menuPhaseStart = now;
+    }
+
+    if (this.menuPulseActive(now)) return;
+
+    // A tela mudou de página (novo letreiro/lista): dá nova folga para o passo
+    // seguinte, sem perder a fase em que estamos.
+    if (obs.signature !== this.menuSignature) {
+      this.menuSignature = obs.signature;
+      this.menuPhaseStart = Math.min(this.menuPhaseStart, now - MENU_STEP_GAP_MS);
+    }
+
+    // Rede de segurança: se o plano inteiro não terminou no tempo previsto,
+    // entra a varredura ampla (mais lenta, mas nunca travada).
+    if (now - this.menuPlanStart > 18000 && this.menuProgress.phase !== 'sweep') {
+      this.enterPhase('sweep', now);
+      this.menuPlanStart = now;
+    }
+
+    const decision = decideMenuStep(
+      obs,
+      { languageTarget: this.languageTarget, difficultyTarget: this.difficultyTarget },
+      this.menuProgress,
+    );
+
+    // Folga entre teclas: menus de SNES ignoram auto-repeat.
+    if (now - this.menuPhaseStart < MENU_STEP_GAP_MS) {
       syncGameInputs([]);
+      return;
+    }
+
+    if (!decision.key) {
+      syncGameInputs([]);
+      return;
+    }
+
+    this.menuIntent = decision.intent;
+    this.menuPress(decision.key, decision.intent, vision);
+
+    // Executa um passo da agenda; ao esgotar a agenda, começa a próxima fase.
+    if (decision.advance) {
+      this.enterPhase(nextPhase(this.menuProgress.phase), now);
+    } else {
+      const nextStep = this.menuProgress.step + 1;
+      this.menuProgress = { ...this.menuProgress, step: nextStep, presses: nextStep };
     }
   }
 
+  /** Troca de fase reiniciando agenda e cronômetro. */
+  private enterPhase(phase: MenuPhase, now: number): void {
+    this.menuProgress = {
+      phase,
+      step: 0,
+      presses: 0,
+    };
+    this.menuPhaseStart = now;
+  }
+
+  /** True enquanto um pulso de tecla do menu está em andamento. */
+  private menuPulseActive(now: number): boolean {
+    if (!this.pulseCurrent) return false;
+    this.pulseKey(this.pulseCurrent, 5);
+    if (this.pulseCurrent) return true;
+    this.menuPhaseStart = Math.max(this.menuPhaseStart, now - MENU_STEP_GAP_MS);
+    return false;
+  }
+
+  private menuPress(key: MenuKey, intent: MenuIntent, _vision: VisionData): void {
+    this.menuPressed = key;
+    this.menuIntent = intent;
+    this.pulseKey(key, 5);
+  }
+
+  /**
+   * Solta a tecla do menu. O progresso **não** é zerado aqui: uma cutscene no
+   * meio do boot não deve mandar a IA de volta ao começo da navegação.
+   */
   private releaseMenuPress(): void {
     if (this.menuPressed) {
       syncGameInputs([]);
       this.menuPressed = null;
     }
-    this.menuStepIdx = 0;
-    this.menuPhase = 'wait';
     this.menuPhaseStart = performance.now();
+  }
+
+  /** Zera o plano de menu ao entrar em jogatina de verdade. */
+  private finishMenu(): void {
+    this.releaseMenuPress();
+    this.menuProgress = emptyProgress();
+    this.menuPlanState = -1;
+    this.menuPlanStart = 0;
+    this.menuPhaseStart = 0;
+    this.lastScreen = null;
   }
 
   /**
@@ -785,6 +867,10 @@ export class AiController {
       trainSteps: stats.trainSteps,
       bestReward: stats.best,
       visionOnly: !snap,
+      screen: this.lastScreen?.kind ?? 'inativo',
+      menuPhase: this.running && this.menuActive ? this.menuProgress.phase : 'inativo',
+      menuSelected: this.menuActive ? this.menuProgress.step : -1,
+      menuItems: this.lastScreen?.itemCount ?? 0,
     };
   }
 }
