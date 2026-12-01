@@ -262,22 +262,41 @@ export function ColabAiPlayer({ url, onNotify }: ColabAiPlayerProps) {
     };
   }, [base]);
 
-  const control = useCallback(
+  // POST com retry automático: um blip de rede ou túnel reabrindo não derruba o
+  // envio do controle. Só falha se todas as tentativas falhar.
+  const postControl = useCallback(
     async (action: 'start' | 'stop' | 'reset') => {
-      try {
+      const attempt = async () => {
         const res = await fetch(`${base}/control`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        notifyRef.current(`IA: ${action === 'start' ? 'iniciada' : action === 'stop' ? 'pausada' : 'reiniciada'}.`);
-      } catch (err) {
-        notifyRef.current(`Erro ao enviar controle (${err instanceof Error ? err.message : err}).`);
+        return res;
+      };
+      let lastErr: unknown;
+      for (let i = 0; i < 3; i++) {
+        try {
+          await attempt();
+          notifyRef.current(`IA: ${action === 'start' ? 'iniciada' : action === 'stop' ? 'pausada' : 'reiniciada'}.`);
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (i < 2) await new Promise((r) => window.setTimeout(r, 600 * (i + 1)));
+        }
       }
+      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+      notifyRef.current(
+        msg.includes('Failed to fetch') || msg.includes('NetworkError')
+          ? 'Não conectou ao servidor da IA no Colab. Verifique se o Colab está ativo e a URL do túnel está correta (o túnel pode ter reiniciado e mudado a URL).'
+          : `Erro ao enviar controle (${msg}).`,
+      );
     },
     [base],
   );
+
+  const control = postControl;
 
   const statusLabel = {
     connecting: 'Conectando',
