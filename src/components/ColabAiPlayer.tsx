@@ -7,6 +7,8 @@ interface ColabAiPlayerProps {
   onNotify: (msg: string) => void;
   /** Tela cheia: mostra somente o jogo, com controle flutuante mínimo. */
   fullscreen?: boolean;
+  /** Tela cheia em retrato: rotaciona o stream da IA para paisagem cheia. */
+  landscapeRotated?: boolean;
   /** Callback de status para o player pai atualizar a mensagem de rodapé. */
   onStatus?: (s: Status) => void;
 }
@@ -31,7 +33,7 @@ interface ServerHealth {
 
 const CANVAS_W = 480;
 const CANVAS_H = 360;
-const FPS_CAP_MS = 1000 / 30; // ~30 FPS de renderização
+const FPS_CAP_MS = 1000 / 60; // ~60 FPS de renderização
 const MAX_BLOB_AGE_MS = 2500; // descarta frames muito velhos
 
 // Tempos de espera para não travar em "conectando" sem explicar o que falhou.
@@ -44,7 +46,7 @@ function baseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
-export function ColabAiPlayer({ url, onNotify, fullscreen = false, onStatus }: ColabAiPlayerProps) {
+export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRotated = false, onStatus }: ColabAiPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
@@ -408,7 +410,7 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, onStatus }: C
   const hpPct = hp !== null && maxHp ? Math.round((hp / maxHp) * 100) : null;
 
   return (
-    <div className="flex h-full w-full flex-col">
+    <div className={`flex h-full w-full flex-col ${landscapeRotated ? 'fs-landscape-rotated' : ''}`}>
       {/* Área do jogo: limpa, preenche o espaço disponível. Nenhum botão/mensagem sobreposto. */}
       <div className="relative flex flex-1 items-center justify-center bg-black p-2">
         <canvas

@@ -8,6 +8,10 @@ const PORT = Number(process.env.PORT || 8000);
 const SKIP = Number(process.env.SKIP || 15);
 const TICK_MS = Number(process.env.TICK_MS || 33);
 const FRAMES_PER_TICK = Number(process.env.FRAMES_PER_TICK || 2);
+// Taxa de envio do stream para o cliente (60 fps). O loop interno já rodaa
+// 60 fps (2 frames por tick de 33ms); enviamos um screenshot por frame para
+// o cliente mostrar 60 fps. STREAM_MS ajusta a frequência de envio.
+const STREAM_MS = Number(process.env.STREAM_MS || Math.round(1000 / 60));
 const BOUNDARY = 'retroplayframe';
 
 const env = new GameEnv();
@@ -50,9 +54,10 @@ async function runLoop() {
       env.host.setInput({ ports: [ACTIONS[actionIdx]] });
       env.stepFrames(1);
       frameCount++;
+      // Captura screenshot por frame (2 por tick) → o stream vai a 60 fps.
+      lastShot = pngBuf(env.screenshot());
+      lastShotTs = Date.now();
     }
-    lastShot = pngBuf(env.screenshot());
-    lastShotTs = Date.now();
     fps = frameCount / Math.max(0.001, (Date.now() - startedAt) / 1000);
     const elapsed = Date.now() - t0;
     if (elapsed < TICK_MS) await new Promise((r) => setTimeout(r, TICK_MS - elapsed));
@@ -142,7 +147,7 @@ const server = http.createServer((req, res) => {
         res.write(shot);
         res.write(Buffer.from('\r\n'));
       }
-      setTimeout(send, TICK_MS);
+      setTimeout(send, STREAM_MS);
     };
     send();
     return;
