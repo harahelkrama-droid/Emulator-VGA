@@ -17,7 +17,7 @@ await env.boot();
 
 // Configurar menu (Language=PT-BR, Mode=Super NG+) antes de treinar. As
 // opções sao salvas pelo jogo, entao persistem nos resets de treino.
-const menuRes = configureMenu(env);
+const menuRes = await configureMenu(env);
 console.log(`Menu: ${menuRes.ok ? "PT-BR + Super configurado" : "nao confirmado (continuando)"}`);
 console.log(`Core carregado — treino (skip=${SKIP})`);
 
@@ -32,8 +32,8 @@ const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
 // Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
 if (!menuRes.started) {
-  env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
-  env.idle(500);
+  await env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  await env.idle(500);
 }
 
 for (let ep = 1; ep <= EPISODES; ep++) {

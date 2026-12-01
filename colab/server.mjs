@@ -144,13 +144,13 @@ const server = http.createServer((req, res) => {
   if (p === '/control' && req.method === 'POST') {
     let body = '';
     req.on('data', (c) => (body += c));
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const { action } = JSON.parse(body || '{}');
         if (action === 'start') running = true;
         else if (action === 'stop') running = false;
         else if (action === 'reset') {
-          env.resetEpisode();
+          await env.resetEpisode();
           prevPos = null;
           frameCount = 0;
         }
@@ -174,7 +174,9 @@ server.listen(PORT, '0.0.0.0', () => {
 
 // Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
 // antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
-const menuResult = configureMenu(env);
+// Assíncrono: yield o loop de eventos, para o servidor continuar atendendo
+// /health, /frame, /control e /stream.png durante a configuração do menu.
+const menuResult = await configureMenu(env);
 if (!menuResult.ok) {
   console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
 }
