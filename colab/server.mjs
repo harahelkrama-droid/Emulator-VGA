@@ -109,12 +109,15 @@ const server = http.createServer((req, res) => {
   if (p === '/state') return sendJSON(res, state());
 
   if (p === '/frame') {
-    if (!lastShot) {
+    // Envia o último frame; se o loop da IA ainda não rodou (menu configurando),
+    // captura um frame sob demanda para o cliente nunca ficar sem imagem.
+    const shot = lastShot || pngBuf(env.screenshot());
+    if (!shot) {
       res.writeHead(503);
       res.end('no frame');
       return;
     }
-    return sendJSON(res, { frame: lastShot.toString('base64'), ts: lastShotTs, bytes: lastShot.length });
+    return sendJSON(res, { frame: shot.toString('base64'), ts: Date.now(), bytes: shot.length });
   }
 
   if (p === '/stream.png') {
@@ -123,10 +126,13 @@ const server = http.createServer((req, res) => {
       'Cache-Control': 'no-store',
     });
     const send = () => {
-      if (!running || res.writableEnded) return;
-      if (lastShot) {
+      if (res.writableEnded) return;
+      // Envia frames mesmo durante a configuração do menu (loop ainda não rodou),
+      // capturando sob demanda quando não há último frame disponível.
+      const shot = lastShot || pngBuf(env.screenshot());
+      if (shot) {
         res.write(Buffer.from(`--${BOUNDARY}\r\nContent-Type: image/png\r\n\r\n`));
-        res.write(lastShot);
+        res.write(shot);
         res.write(Buffer.from('\r\n'));
       }
       setTimeout(send, TICK_MS);

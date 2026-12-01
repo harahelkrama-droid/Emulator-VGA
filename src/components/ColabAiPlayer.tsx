@@ -38,6 +38,7 @@ const MAX_BLOB_AGE_MS = 2500; // descarta frames muito velhos
 const STREAM_TIMEOUT_MS = 15000; // estreia: espera máximo pela primeira resposta do stream
 const POLL_TIMEOUT_MS = 8000; // timeout de cada fetch no polling
 const LIVE_FAILURE_MS = 20000; // sem frame novo por este tempo = servidor inativo
+const MAX_STREAM_RETRIES = 5; // reconexões ao stream enquanto o Colab inicializa
 
 function baseUrl(url: string): string {
   return url.replace(/\/+$/, '');
@@ -159,8 +160,31 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, onStatus }: C
     pendingRef.current = { src, ts: performance.now(), isBlob };
   }, []);
 
+  // Verifica se o servidor está vivo (/health). Usada para não errar cedo
+  // enquanto o notebook ainda está bootando/configurando o menu.
+  const healthCheck = useCallback(
+    async (signal?: AbortSignal): Promise<boolean> => {
+      try {
+        const hc = new AbortController();
+        const timer = window.setTimeout(() => hc.abort(), POLL_TIMEOUT_MS);
+        const onAbort = () => hc.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const r = await fetch(`${base}/health`, { signal: hc.signal, cache: 'no-store' });
+          return r.ok;
+        } finally {
+          window.clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        }
+      } catch {
+        return false;
+      }
+    },
+    [base],
+  );
+
   // Conexão via stream multipart /stream.png (primary).
-  const connectStream = useCallback(async () => {
+  const connectStream = useCallback(async (attempt = 0) => {
     const ac = new AbortController();
     streamAbortRef.current?.abort();
     streamAbortRef.current = ac;
@@ -209,15 +233,33 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, onStatus }: C
       if (ac.signal.aborted && !timedOut) return;
       const msg = err instanceof Error ? err.message : String(err);
       setLastError(msg);
-      // Se o abort foi o timeout (não o cleanup do unmount), reporta falha clara.
+      // Se o abort foi o timeout (não o cleanup do unmount): antes de errar,
+      // verifica se o servidor está vivo. Se sim, o notebook pode ainda estar
+      // bootando/configurando o menu (sem frames por alguns segundos) — reconecta
+      // em vez de marcar erro. Só erra se o servidor também não responder.
       if (timedOut || streamAbortRef.current === ac) {
+        const alive = await healthCheck(ac.signal);
+        // O notebook pode estar bootando/configurando o menu: reconecta com
+        // backoff, mas só até MAX_STREAM_RETRIES. Depois disso, erro claro.
+        if (alive && !ac.signal.aborted && attempt < MAX_STREAM_RETRIES) {
+          notifyRef.current(
+            attempt === 0
+              ? 'Aguardando o Colab terminar de inicializar (menu/boot)…'
+              : `Aguardando o Colab (tentativa ${attempt + 1}/${MAX_STREAM_RETRIES})…`,
+          );
+          await new Promise((r) => window.setTimeout(r, 3000));
+          if (!ac.signal.aborted) {
+            void connectStream(attempt + 1);
+          }
+          return;
+        }
         setSt('error');
         notifyRef.current(
           `Não conseguiu se conectar ao Colab (${timedOut ? 'tempo esgotado' : msg}). Verifique se o notebook está ativo e a URL do túnel está correta — o túnel pode ter reiniciado e mudado a URL.`,
         );
       }
     }
-  }, [base, enqueueFrame, setSt]);
+  }, [base, enqueueFrame, setSt, healthCheck]);
 
   // Fallback: polling de /frame (base64 JSON) a ~30 FPS.
   const connectPolling = useCallback(async () => {
