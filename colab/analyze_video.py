@@ -21,7 +21,7 @@ guia de estratégia alimenta as recompensas do treinamento. Roda no Colab
 
 import subprocess, sys, os, glob, json
 
-VIDEO_URL = os.environ.get("XFUSION_VIDEO_URL", "https://www.youtube.com/watch?v=E-08WSg_WZg")
+VIDEO_URL = os.environ.get("XFUSION_VIDEO_URL", "https://www.youtube.com/watch?v=6q58Uw-P-8o")
 WORK = "/content/video_analysis"
 FRAMES_DIR = os.path.join(WORK, "frames")
 os.makedirs(FRAMES_DIR, exist_ok=True)
@@ -172,7 +172,7 @@ def build_strategy(metrics, duration_s):
     lines.append("# Guia de Estratégia — Super Metroid: X-Fusion\n")
     lines.append(
         "Extraído da análise automática do vídeo de gameplay completo "
-        "(`E-08WSg_WZg`). O vídeo mostra exploração, **derrota de bosses** e "
+        "(`6q58Uw-P-8o`). O vídeo mostra exploração, **derrota de bosses** e "
         "**fuga do SA-X**. As marcas de tempo abaixo referenciam os segmentos "
         "detectados (heurística por movimento/brilho).\n"
     )
