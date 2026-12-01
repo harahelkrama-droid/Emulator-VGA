@@ -1,18 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
   isEmulatorReady,
   mountEmulator,
-  pauseEmulatorLoop,
-  resumeEmulatorLoop,
   restartEmulatorGame,
 } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
-import { loadColabUrl, saveColabUrl } from '../lib/colabUrlStore';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
 import { TouchControls } from './TouchControls';
-import { ColabAiPlayer } from './ColabAiPlayer';
 
 interface EmulatorPlayerProps {
   game: GameItem;
@@ -36,92 +32,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   ]);
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
-  const [aiMode, setAiMode] = useState(false);
-  const [aiUrl, setAiUrl] = useState<string>(() => loadColabUrl());
 
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
-
-  const activateAi = (rawUrl: string) => {
-    const trimmed = rawUrl.trim();
-    if (!trimmed) return;
-    // Persiste a URL para não precisar colar de novo na próxima visita.
-    saveColabUrl(trimmed);
-    setAiUrl(trimmed);
-    setAiMode(true);
-    setFootMessage('IA Colab conectando… (o emulador local está pausado)');
-    onNotify(`Conectando à IA Colab: ${trimmed}`);
-    // Entra em tela cheia **paisagem** logo no clique (gesto do usuário),
-    // garantindo o "jogo em paisagem cheia" pedido.
-    void enterFullscreen();
-  };
-
-  const toggleAiMode = (on: boolean) => {
-    if (on) {
-      const trimmed = aiUrl.trim();
-      if (!trimmed) {
-        onNotify('Informe a URL pública do Colab (túnel ngrok/cloudflared) no campo abaixo.');
-        setFootMessage('Informe a URL do Colab para ativar a IA.');
-        return;
-      }
-      activateAi(trimmed);
-    } else {
-      setAiMode(false);
-      setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Enter(Start), V(Select)');
-    }
-  };
-
-  // Pausa/resume do núcleo local conforme o estado do modo IA.
-  useEffect(() => {
-    if (aiMode && ready) pauseEmulatorLoop();
-    else if (!aiMode && ready) resumeEmulatorLoop();
-  }, [aiMode, ready]);
-
-  // Link automático: se o URL vier com #colab=<url>, ativa o modo IA sozinho
-  // (botão "Jogar com IA" no topo ou link direto). O player escuta hashchange
-  // para ativar mesmo se já estiver montado.
-  useEffect(() => {
-    const activateFromHash = () => {
-      const m = window.location.hash.match(/colab=([^&]+)/);
-      if (!m) return;
-      const url = decodeURIComponent(m[1]).trim();
-      if (!url) return;
-      activateAi(url);
-      // Limpa o hash para não reativar de novo em recarregamentos.
-      window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    };
-    activateFromHash();
-    window.addEventListener('hashchange', activateFromHash);
-    return () => window.removeEventListener('hashchange', activateFromHash);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Tela cheia automática quando o modo IA é ativado (fallback: se o clique
-  // não conseguiu pedir fullscreen, o effect tenta de novo — com lock de
-  // paisagem, para o jogo ficar em paisagem cheia).
-  useEffect(() => {
-    if (!aiMode) return;
-    const el = screenWrapRef.current;
-    if (!el || document.fullscreenElement) return;
-    const req = el.requestFullscreen?.();
-    if (req && typeof req.catch === 'function') req.catch(() => {});
-    // Trava a orientação paisagem (sempre que possível).
-    const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
-    if (orientation && typeof orientation.lock === 'function') {
-      orientation.lock('landscape').catch(() => {});
-    }
-  }, [aiMode]);
-
-  const handleSaveUrl = () => {
-    const trimmed = aiUrl.trim();
-    if (!trimmed) {
-      onNotify('Coloque a URL do Colab antes de salvar.');
-      return;
-    }
-    saveColabUrl(trimmed);
-    onNotify('URL do Colab salva neste navegador.');
-    setFootMessage('URL do Colab salva — será lembrada na próxima visita.');
-  };
 
   const refreshSlots = async () => {
     try {
@@ -203,14 +116,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setReady(false);
     setFootMessage('Inicializando núcleo do emulador…');
     void refreshSlots();
-
-    // Intenção de IA (deep link #colab=): não monta o emulator local, para
-    // evitar baixar/executar o snes9x-wasm + ROM em paralelo com a IA Colab.
-    // A IA controla o jogo remotamente via stream.
-    if (/colab=/.test(window.location.hash)) {
-      setFootMessage('IA Colab — emulator local não iniciado (jogo controlado remotamente).');
-      return;
-    }
 
     if (!mountRef.current) return;
     let disposed = false;
@@ -337,7 +242,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
           <p className="text-xs text-[#94a3bf]">
             {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
-            {aiMode ? 'IA Colab · emulador local pausado' : ready ? 'Núcleo ativo' : 'Carregando núcleo'}
+            {ready ? 'Núcleo ativo' : 'Carregando núcleo'}
           </p>
         </div>
 
@@ -345,28 +250,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             onClick={() => setShowTouchPad((v) => !v)}
-            disabled={aiMode}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
-              showTouchPad
-                ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15 text-[#6ee7b7]'
-                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
-            } ${aiMode ? 'opacity-45 cursor-not-allowed' : ''}`}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold whitespace-nowrap text-[#eef3fb] transition-colors hover:border-[#3c5078]"
           >
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleAiMode(!aiMode)}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
-              aiMode
-                ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15 text-[#6ee7b7]'
-                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
-            }`}
-          >
-            <Bot className="h-4 w-4" />
-            {aiMode ? 'Voltar ao modo humano' : 'IA Jogar (Colab)'}
           </button>
 
           <button
@@ -407,7 +294,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <div
             id="emulator-mount"
             ref={mountRef}
-            className={`${aiMode ? 'hidden' : ''} ${
+            className={`${
               isFullscreen
                 ? isPortraitViewport
                   ? 'fs-landscape-rotated shrink-0'
@@ -415,54 +302,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }`}
           />
-          {aiMode && (
-            <ColabAiPlayer
-              url={aiUrl.trim()}
-              onNotify={onNotify}
-              fullscreen={isFullscreen}
-              landscapeRotated={isFullscreen && isPortraitViewport}
-              onStatus={(s) => {
-                if (s === 'connecting') {
-                  setFootMessage('IA Colab conectando… (o emulador local está pausado)');
-                } else if (s === 'live') {
-                  setFootMessage('IA Colab jogando… (o emulador local está pausado)');
-                } else if (s === 'idle') {
-                  setFootMessage('IA Colab inativo — o emulador local ainda está pausado.');
-                } else {
-                  setFootMessage(
-                    'Não conseguiu conectar à IA Colab — verifique se o notebook está ativo e a URL do túnel está correta.',
-                  );
-                }
-              }}
-            />
-          )}
         </div>
       </div>
 
-      {showTouchPad && !isFullscreen && !aiMode && <TouchControls />}
+      {showTouchPad && !isFullscreen && <TouchControls />}
 
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span>{footMessage}</span>
-        <div className="flex items-center gap-2">
-          <input
-            type="url"
-            value={aiUrl}
-            onChange={(e) => setAiUrl(e.target.value)}
-            placeholder="URL pública do Colab (túnel)"
-            disabled={aiMode}
-            className="w-40 min-w-0 rounded-md border border-[#24314a] bg-[#0c1322] px-2 py-1 text-[11px] text-[#eef3fb] placeholder:text-[#6b7a99] focus:border-[#6ee7b7] focus:outline-none disabled:opacity-45"
-          />
-          <button
-            type="button"
-            onClick={handleSaveUrl}
-            disabled={aiMode}
-            className="min-h-[30px] rounded-md border border-[#24314a] bg-[#172033] px-2.5 text-[11px] font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            Salvar URL
-          </button>
-          <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
-        </div>
+        <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
       </div>
 
       {/* Save States locais + reinício do jogo */}
@@ -482,7 +330,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`save-${slot}`}
               type="button"
-              disabled={!ready || aiMode}
+              disabled={!ready}
               onClick={() => performSaveSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -493,7 +341,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`load-${slot}`}
               type="button"
-              disabled={!ready || aiMode || !slots[slot - 1].savedAt}
+              disabled={!ready || !slots[slot - 1].savedAt}
               onClick={() => performLoadSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -502,7 +350,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           ))}
           <button
             type="button"
-            disabled={!ready || aiMode}
+            disabled={!ready}
             onClick={handleRestartGame}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
           >
