@@ -42,6 +42,17 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
 
+  const activateAi = (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    // Persiste a URL para não precisar colar de novo na próxima visita.
+    saveColabUrl(trimmed);
+    setAiUrl(trimmed);
+    setAiMode(true);
+    setFootMessage('IA Colab conectando… (o emulador local está pausado)');
+    onNotify(`Conectando à IA Colab: ${trimmed}`);
+  };
+
   const toggleAiMode = (on: boolean) => {
     if (on) {
       const trimmed = aiUrl.trim();
@@ -50,18 +61,31 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         setFootMessage('Informe a URL do Colab para ativar a IA.');
         return;
       }
-      // Embarga o núcleo local (mantém o estado, só pausa a renderização).
-      if (ready) pauseEmulatorLoop();
-      // Persiste a URL para não precisar colar de novo na próxima visita.
-      saveColabUrl(trimmed);
-      setAiMode(true);
-      setFootMessage('IA Colab conectando… (o emulador local está pausado)');
+      activateAi(trimmed);
     } else {
-      resumeEmulatorLoop();
       setAiMode(false);
       setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Enter(Start), V(Select)');
     }
   };
+
+  // Pausa/resume do núcleo local conforme o estado do modo IA.
+  useEffect(() => {
+    if (aiMode && ready) pauseEmulatorLoop();
+    else if (!aiMode && ready) resumeEmulatorLoop();
+  }, [aiMode, ready]);
+
+  // Link automático: se o URL vier com #colab=<url>, ativa o modo IA sozinho
+  // (abrir o link já joga, sem colar URL nem clicar ativar).
+  useEffect(() => {
+    const m = window.location.hash.match(/colab=([^&]+)/);
+    if (!m) return;
+    const url = decodeURIComponent(m[1]).trim();
+    if (!url) return;
+    activateAi(url);
+    // Limpa o hash para não reativar de novo em recarregamentos.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSaveUrl = () => {
     const trimmed = aiUrl.trim();
