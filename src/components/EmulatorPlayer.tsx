@@ -75,17 +75,32 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   }, [aiMode, ready]);
 
   // Link automático: se o URL vier com #colab=<url>, ativa o modo IA sozinho
-  // (abrir o link já joga, sem colar URL nem clicar ativar).
+  // (botão "Jogar com IA" no topo ou link direto). O player escuta hashchange
+  // para ativar mesmo se já estiver montado.
   useEffect(() => {
-    const m = window.location.hash.match(/colab=([^&]+)/);
-    if (!m) return;
-    const url = decodeURIComponent(m[1]).trim();
-    if (!url) return;
-    activateAi(url);
-    // Limpa o hash para não reativar de novo em recarregamentos.
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const activateFromHash = () => {
+      const m = window.location.hash.match(/colab=([^&]+)/);
+      if (!m) return;
+      const url = decodeURIComponent(m[1]).trim();
+      if (!url) return;
+      activateAi(url);
+      // Limpa o hash para não reativar de novo em recarregamentos.
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    };
+    activateFromHash();
+    window.addEventListener('hashchange', activateFromHash);
+    return () => window.removeEventListener('hashchange', activateFromHash);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Tela cheia automática quando o modo IA é ativado.
+  useEffect(() => {
+    if (!aiMode) return;
+    const el = screenWrapRef.current;
+    if (!el || document.fullscreenElement) return;
+    const req = el.requestFullscreen?.();
+    if (req && typeof req.catch === 'function') req.catch(() => {});
+  }, [aiMode]);
 
   const handleSaveUrl = () => {
     const trimmed = aiUrl.trim();
