@@ -26,8 +26,18 @@ parts.push(`## Célula 2 — Setup + ROM X-Fusion (Metroid.sfc)
 
 \`\`\`bash
 %%bash
-mkdir -p playtest public/games
 cd /content
+
+# 0) Node.js moderno (romdev-core-host exige >=24; o Colab pode não ter Node
+#    ou ter uma versão antiga). Instala Node 22 se estiver ausente/antigo.
+if ! command -v node >/dev/null 2>&1 || [ "$(node -v 2>/dev/null | cut -d. -f1 | tr -d 'v')" -lt 22 ]; then
+  echo "Instalando Node.js 22..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y nodejs
+fi
+echo "Node: $(node -v 2>/dev/null) / npm: $(npm -v 2>/dev/null)"
+
+mkdir -p playtest public/games
 
 # 1) Dependencias Node
 npm init -y >/dev/null 2>&1
@@ -49,10 +59,12 @@ if [ -z "$SFC" ]; then echo "ERRO: .sfc nao encontrado no ZIP"; ls -la /tmp; exi
 cp "$SFC" "/content/public/games/Metroid.sfc"
 SFC_SIZE=$(stat -c%s "/content/public/games/Metroid.sfc")
 echo "ROM X-Fusion -> public/games/Metroid.sfc ($SFC_SIZE bytes)"
-if [ "$SFC_SIZE" = "524288" ]; then
-  echo "ROM tamanho esperado (512KB) ✅"
+# ROM X-Fusion v1.2 vem com 4MB (4194304, com padding). 512KB (524288) também
+# é válido para ROMs limpas. Outros tamanhos podem indicar download corrompido.
+if [ "$SFC_SIZE" = "4194304" ] || [ "$SFC_SIZE" = "524288" ]; then
+  echo "ROM tamanho válido ($SFC_SIZE bytes) ✅"
 else
-  echo "Aviso: ROM com $SFC_SIZE bytes (esperado ~512KB = 524288). Pode estar com padding — o emulador usa os primeiros 512KB. Se o jogo nao carregar, procure um ROM JU limpo de 512KB."
+  echo "Aviso: ROM com $SFC_SIZE bytes (esperado 4194304 = 4MB ou 524288 = 512KB). Pode estar corrompido — verifique o download."
 fi
 echo "setup OK"
 \`\`\``);
@@ -93,15 +105,24 @@ PYEOF
 echo "analyze_video.py criado."
 \`\`\``);
 
-parts.push(`## Célula 5 — Baixa e analisa o vídeo de gameplay
+parts.push(`## Célula 5 — Baixa e analisa o vídeo de gameplay (opcional)
 
 Baixa o video do YouTube, extrai frames e calcula movimentação/brilho/cenas.
-As métricas orientam o ajuste da IA para o jogo **rodar liso**.
+As métricas orientam o ajuste da IA para o jogo **rodar liso** e geram o
+guia de estratégia (bosses + SA-X).
+
+Esta célula é **opcional e não-bloqueante**: o YouTube pode bloquear IPs do
+Colab ("confirm you're not a bot"). Se falhar, o treino/servidor continuam.
 
 \`\`\`python
 %%python
-import runpy
-runpy.run_path("/content/analyze_video.py")
+import runpy, traceback
+try:
+    runpy.run_path("/content/analyze_video.py")
+except Exception as e:
+    print("Análise do vídeo ignorada (não-bloqueante):", repr(e))
+    print("O treino e o servidor seguem normalmente. Estratégia de boss/SA-X")
+    print("fica disponível no STRATEGY.md se a análise tiver rodado.")
 \`\`\``);
 
 parts.push(`## Célula 6 — Treino, servidor + tunel (link único)
@@ -144,11 +165,23 @@ echo "--- /state (menu/Super) ---"; curl -s http://localhost:8000/state; echo
 
 # Tunel publico
 nohup cloudflared tunnel --url http://localhost:8000 > /tmp/cf.log 2>&1 &
-sleep 10
-NOVA_URL=$(grep -aoE "https://[a-z0-9-]+\\.trycloudflare\\.com" /tmp/cf.log | head -1 || true)
+
+# Espera a URL publica aparecer no log (em loop, sem sleep fixo).
+echo "Aguardando o tunel cloudflared ficar pronto..."
+NOVA_URL=""
+for i in $(seq 1 45); do
+  NOVA_URL=$(grep -aoE "https://[a-z0-9-]+\\.trycloudflare\\.com" /tmp/cf.log | head -1 || true)
+  if [ -n "$NOVA_URL" ]; then break; fi
+  sleep 2
+done
 echo "$NOVA_URL" > /tmp/colab_url.txt
-echo "URL_PUBLICA=$NOVA_URL"
-echo "--- /health via tunel ---"; curl -s -i "$NOVA_URL/health" | head -12
+if [ -z "$NOVA_URL" ]; then
+  echo "ERRO: URL do tunel não apareceu em 90s. Último log do cloudflared:"
+  tail -30 /tmp/cf.log
+else
+  echo "URL_PUBLICA=$NOVA_URL"
+  echo "--- /health via tunel ---"; curl -s -i "$NOVA_URL/health" | head -12
+fi
 \`\`\``);
 
 parts.push(`## Célula 7 — Botão "ABRIR E JOGAR" (abre o link sozinho)
