@@ -225,6 +225,8 @@ const DPAD = { up: { up: true }, down: { down: true }, left: { left: true }, rig
 const A_BTN = { a: true };
 const START_BTN = { start: true };
 const TAP = (a, hold = 4) => [a, hold];
+// Sentinel de "aguardar/settle" entre etapas do menu (nada pressionado).
+const IDLE = { idle: true };
 
 // Mode order (X-Fusion): Super, Easy, Normal, Hard, Omega, X-Mode.
 // Default is Normal (index 2). To reach Super (index 0):
@@ -232,10 +234,17 @@ const TAP = (a, hold = 4) => [a, hold];
 //   down -> Normal(2) -> Easy(1) -> Super(0)                          => 2 presses
 // Language order (README): English, French, Japanese, German, Italian,
 // Spanish, PT-BR, Russian, Simp. Chinese, Trad. Chinese. Default English(0).
-// To reach PT-BR(6): down 6 (or up 4).
+// To reach PT-BR(6): down 6 (ou up 4). (ROM v1.2 pode ter menos idiomas;
+// o idioma nao bloqueia o inicio — o foco é chegar em "Start Game".)
 const MODE_PRESETS = { up: 4, down: 2 };
 const LANG_PRESETS = { up: 4, down: 6 };
 
+// Fluxo do menu Super Metroid / X-Fusion:
+//   1) Title -> START -> tela de SLOTS DE SAVE (SAMUS DATA)
+//   2) Seleciona um slot (A) -> OPTION MODE
+//   3) OPTION MODE: navega até Mode (Super), Language (PT-BR) e Start Game.
+// A etapa 2 (seleção de slot) é obrigatória — sem ela a navegação erra e o
+// jogo fica travado no menu (gameState=0x2/0x3, roomId=0).
 function buildSequence({ order, modeDir, langDir, confirm }) {
   const modeIdx = order.indexOf("mode");
   const langIdx = order.indexOf("language");
@@ -245,22 +254,30 @@ function buildSequence({ order, modeDir, langDir, confirm }) {
   const conf = confirm === "a" ? A_BTN : START_BTN;
   const taps = [];
 
-  // Open the menu from the title screen.
-  taps.push(TAP(START_BTN, 6));
+  // 1) Abre o menu: Title -> tela de slots de save.
+  taps.push(TAP(START_BTN, 8));
+  taps.push([IDLE, 40]);
 
-  // Navigate to Mode and set Super (NG+).
+  // 2) Seleciona o slot 1 (destaco por padrão) -> OPTION MODE.
+  taps.push(TAP(A_BTN, 8));
+  taps.push([IDLE, 40]);
+
+  // 3) Navega no OPTION MODE até Mode e define Super (NG+).
   for (let i = 0; i < modeIdx; i++) taps.push(TAP(DPAD.right));
   for (let i = 0; i < MODE_PRESETS[modeDir]; i++) taps.push(TAP(modeAct));
+  taps.push([IDLE, 20]);
 
-  // Navigate to Language and set PT-BR.
+  // 4) Navega até Language e define PT-BR.
   const toLang = langIdx - modeIdx;
   for (let i = 0; i < Math.abs(toLang); i++) taps.push(TAP(toLang > 0 ? DPAD.right : DPAD.left));
   for (let i = 0; i < LANG_PRESETS[langDir]; i++) taps.push(TAP(langAct));
+  taps.push([IDLE, 20]);
 
-  // Navigate to Start Game and confirm.
+  // 5) Navega até Start Game e confirma.
   const toStart = startIdx - langIdx;
   for (let i = 0; i < Math.abs(toStart); i++) taps.push(TAP(toStart > 0 ? DPAD.right : DPAD.left));
-  taps.push(TAP(conf, 6));
+  taps.push(TAP(conf, 8));
+  taps.push([IDLE, 80]);
   return taps;
 }
 
@@ -268,6 +285,8 @@ function buildCandidates() {
   const orders = [
     ["mode", "language", "controller", "special", "start"],
     ["language", "mode", "controller", "special", "start"],
+    ["mode", "language", "start", "controller", "special"],
+    ["start", "mode", "language", "controller", "special"],
   ];
   const out = [];
   // langDir nao afeta a verificacao de Super (itemsMask), entao fixa em "down".
@@ -276,9 +295,15 @@ function buildCandidates() {
       out.push(buildSequence({ order, modeDir, langDir: "down", confirm: "start" }));
     }
   }
-  // Fallback: apenas Start (inicia o jogo direto, sem navegar o menu). Garante
-  // que o jogo saia da tela de titulo mesmo se a sequencia do menu estiver errada.
-  out.push([TAP(START_BTN, 8)]);
+  // Fallbacks robustos (com seleção de slot): tentam iniciar o jogo mesmo
+  // que a ordem exata do OPTION MODE esteja diferente.
+  // A: Start -> slot -> Start (Start Game já destacado no OPTION MODE).
+  out.push([TAP(START_BTN, 8), [IDLE, 40], TAP(A_BTN, 8), [IDLE, 40], TAP(START_BTN, 8), [IDLE, 80]]);
+  // B: Start -> slot -> A (confirma Start Game com A).
+  out.push([TAP(START_BTN, 8), [IDLE, 40], TAP(A_BTN, 8), [IDLE, 40], TAP(A_BTN, 8), [IDLE, 80]]);
+  // C: Start -> slot -> Start -> Start (segundo Start confirma se o primeiro
+  //    abriu uma sub-tela adicional).
+  out.push([TAP(START_BTN, 8), [IDLE, 40], TAP(A_BTN, 8), [IDLE, 40], TAP(START_BTN, 8), [IDLE, 30], TAP(START_BTN, 8), [IDLE, 80]]);
   return out;
 }
 
@@ -296,7 +321,10 @@ export async function configureMenu(env, log = console.log) {
   const runCandidate = async (taps) => {
     env.host.hardReset();
     await env.stepFramesAsync(500); // chega a tela de titulo / "PRESS START"
-    for (const [action, hold] of taps) await env.tap(action, hold);
+    for (const [action, hold] of taps) {
+      if (action.idle) await env.idle(hold);
+      else await env.tap(action, hold);
+    }
     // Tenta pular a cutscene de intro (A/Start) e espera o jogo carregar.
     await env.tap(A_BTN, 5);
     await env.tap(START_BTN, 5);
