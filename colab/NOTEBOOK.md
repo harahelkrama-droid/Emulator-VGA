@@ -409,35 +409,50 @@ export class QLearningAgent {
     this.stateCount = 0;
   }
 
-  key(tx, ty, dir) {
+  // Chave inclui roomId + zona do inimigo: evita colisão entre salas que
+  // usam coordenadas (x, y) parecidas.
+  key(state) {
     this.stateCount = Math.max(this.stateCount, this.q.size + 1);
-    return `${tx},${ty},${dir}`;
+    return `${state.roomId}:${state.tileX},${state.tileY},${state.dir},${state.enemyZone}`;
   }
 
   qFor(state) {
-    const k = this.key(state.tileX, state.tileY, state.dir);
+    const k = this.key(state);
     if (!this.q.has(k)) this.q.set(k, new Float32Array(ACTIONS.length));
     return [k, this.q.get(k)];
   }
 
-  discretize(pos, prevPos) {
+  discretize(pos, prevPos, roomId = 0, enemy = null) {
     const tileX = Math.floor(pos.x / this.tileSize);
     const tileY = Math.floor(pos.y / this.tileSize);
     let dir = "idle";
     if (prevPos) {
       const dx = pos.x - prevPos.x, dy = pos.y - prevPos.y;
-      if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? "E" : "W";
+      if (Math.abs(dx) >= Math.abs(dy) && Math.abs(dx) > 0) dir = dx > 0 ? "E" : "W";
       else if (Math.abs(dy) > 0) dir = dy > 0 ? "S" : "N";
     }
-    return { tileX, tileY, dir };
+    let enemyZone = "none";
+    if (enemy && enemy.dist < 140) {
+      const side = enemy.dx >= 0 ? "R" : "L";
+      enemyZone = enemy.hp >= 200 ? `BOSS_${side}` : `EN_${side}`;
+    }
+    return { roomId, tileX, tileY, dir, enemyZone };
   }
 
+  // Retorna -1 para estado inédito (sem Q) — sinal para a camada tática
+  // usar fallback exploratório. Evita a IA travar sempre na ação 0.
   act(state, train = true) {
-    const [, qv] = this.qFor(state);
+    const k = this.key(state);
+    const qv = this.q.get(k);
+    if (!qv) return -1;
     if (train && Math.random() < this.eps) return Math.floor(Math.random() * qv.length);
     let best = 0;
-    for (let i = 1; i < qv.length; i++) if (qv[i] > qv[best]) best = i;
-    return best;
+    let allZero = true;
+    for (let i = 0; i < qv.length; i++) {
+      if (qv[i] !== 0) allZero = false;
+      if (qv[i] > qv[best]) best = i;
+    }
+    return allZero ? -1 : best;
   }
 
   learn(state, action, reward, nextState) {
@@ -450,20 +465,25 @@ export class QLearningAgent {
 }
 
 export const ACTIONS = [
-  { up: true }, { down: true }, { left: true }, { right: true },
-  { a: true }, { b: true }, { x: true }, { y: true },
-  { right: true, b: true }, { left: true, a: true }, { down: true, b: true },
-  { select: true }, { up: true, b: true }, {}, { start: true },
+  { right: true },                    // 0: andar direita
+  { left: true },                     // 1: andar esquerda
+  { right: true, x: true },           // 2: andar + atirar direita
+  { left: true, x: true },            // 3: andar + atirar esquerda
+  { right: true, a: true },           // 4: andar + pular direita
+  { left: true, a: true },            // 5: andar + pular esquerda
+  { right: true, a: true, x: true },  // 6: pular + atirar direita
+  { left: true, a: true, x: true },   // 7: pular + atirar esquerda
+  { a: true },                        // 8: pular parado
+  { x: true },                        // 9: atirar
+  { up: true, x: true },              // 10: atirar pra cima
+  { down: true, a: true },            // 11: morph ball / descer
+  { up: true },                       // 12: mirar cima
+  { down: true },                     // 13: agachar
 ];
 
 export const ACTION_NAMES = ACTIONS.map((a) => {
-  if (a.select) return "select";
-  if (a.start) return "start";
-  if (a.down && a.b) return "morph(down+b)";
-  if (a.left && a.a) return "back-fire";
-  if (a.right && a.b) return "run-jump";
-  if (a.up && a.b) return "up-jump";
-  return Object.keys(a)[0] ?? "idle";
+  const keys = Object.keys(a).sort();
+  return keys.length ? keys.join('+') : 'idle';
 });
 
 export function savePolicy(agent, filePath) {
@@ -480,6 +500,65 @@ export function loadPolicy(filePath) {
     agent.q.set(k, row);
   }
   return agent;
+}
+
+// Carrega a política de forma segura: se o policy.json estiver ausente,
+// corrompido ou com formato antigo, retorna um agente limpo sem quebrar o
+// servidor (a IA começa explorando via camada tática).
+export function loadPolicySafe(filePath) {
+  const agent = new QLearningAgent({ eps: 0.05 });
+  try {
+    const obj = JSON.parse(readFileSync(filePath, "utf8"));
+    for (const k of Object.keys(obj)) {
+      const row = Float32Array.from({ length: ACTIONS.length }, (_, i) => obj[k][i] ?? 0);
+      agent.q.set(k, row);
+    }
+  } catch {
+    // Sem policy.json prévio: começa limpo sem quebrar o servidor.
+  }
+  return agent;
+}
+
+// ---------------------------------------------------------------------------
+// Camada tática de jogatina em tempo real.
+// Combate/fuga reativa e anti-travamento, para a IA não ficar parada em
+// tiles novos (em produção, estados não-visitados retornam -1 da Q-table).
+// ---------------------------------------------------------------------------
+let exploreDir = 0; // 0 = direita, 1 = esquerda
+
+export function chooseTacticalAction({ agent, pos, prevPos, res, enemy, stuckTicks }) {
+  // Fuga do SA-X / Boss muito próximo.
+  if (enemy && enemy.hp >= 200 && enemy.dist < 96) {
+    if (enemy.dx > 0) return stuckTicks > 4 ? 7 : 5; // foge para esquerda pulando
+    return stuckTicks > 4 ? 6 : 4; // foge para direita pulando
+  }
+
+  // Combate contra inimigo próximo.
+  if (enemy && enemy.dist < 88) {
+    if (enemy.dx >= 0) return enemy.dist < 36 ? 6 : 2; // direita + tiro (pula se colado)
+    return enemy.dist < 36 ? 7 : 3; // esquerda + tiro
+  }
+
+  // Anti-travamento (parede, degrau ou porta fechada exigindo tiro).
+  if (stuckTicks >= 6) {
+    if (stuckTicks % 8 === 6) return exploreDir === 0 ? 2 : 3; // atira na direção (abre portas)
+    if (stuckTicks % 8 === 7) return exploreDir === 0 ? 4 : 5; // pula o degrau
+    if (stuckTicks >= 20) {
+      if (stuckTicks === 20) return 11; // tenta morph ball
+      exploreDir = exploreDir === 0 ? 1 : 0; // inverte a direção
+    }
+  }
+
+  // Consulta a Q-table.
+  const state = agent.discretize(pos, prevPos, res.roomId, enemy);
+  const qAct = agent.act(state, false);
+  if (qAct >= 0 && Math.random() > 0.08) return qAct;
+
+  // Estado inédito: explora na direção atual, intercalando tiro/pulo.
+  const r = Math.random();
+  if (r < 0.55) return exploreDir === 0 ? 0 : 1; // anda
+  if (r < 0.78) return exploreDir === 0 ? 4 : 5; // pula andando
+  return exploreDir === 0 ? 2 : 3; // anda atirando (abre portas)
 }
 
 // ---------------------------------------------------------------------------
@@ -645,43 +724,54 @@ export async function configureMenu(env, log = console.log) {
 AIEOF
 
 cat > playtest/server.mjs << 'SERVEREOF'
-import { GameEnv, QLearningAgent, loadPolicy, configureMenu, ACTIONS } from './ai.mjs';
+import { GameEnv, loadPolicySafe, configureMenu, ACTIONS, chooseTacticalAction } from './ai.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8000);
+// Tunings de treino/emulação (preservados): SKIP=15, TICK_MS=33,
+// FRAMES_PER_TICK=2 → núcleo rodando a ~60 FPS.
 const SKIP = Number(process.env.SKIP || 15);
 const TICK_MS = Number(process.env.TICK_MS || 33);
 const FRAMES_PER_TICK = Number(process.env.FRAMES_PER_TICK || 2);
-// Taxa de envio do stream para o cliente (60 fps). O loop interno já rodaa
-// 60 fps (2 frames por tick de 33ms); enviamos um screenshot por frame para
-// o cliente mostrar 60 fps. STREAM_MS ajusta a frequência de envio.
-const STREAM_MS = Number(process.env.STREAM_MS || Math.round(1000 / 60));
+// Conta um screenshot a cada N frames do núcleo. 2 → stream a 30 FPS (suave,
+// leve em CPU/banda); 1 → stream a 60 FPS (mais custoso).
+const STREAM_INTERVAL_FRAMES = Number(process.env.STREAM_INTERVAL_FRAMES || 2);
 const BOUNDARY = 'retroplayframe';
 
 const env = new GameEnv();
 await env.boot();
 
-const agent = loadPolicy(path.join(__dirname, 'policy.json'));
+const agent = loadPolicySafe(path.join(__dirname, 'policy.json'));
 
 // O servidor é criado e começa a ouvir IMEDIATAMENTE (antes do configureMenu),
 // para que /health e /state respondam logo. O loop da IA só inicia depois do menu.
-// NB: o listen MUST acontecer AFTER `const server = http.createServer(...)`.
 
 let running = false;
-let actionIdx = 13;
+let actionIdx = 3; // right
 let prevPos = null;
+let lastMovedPos = null;
+let stuckTicks = 0;
 let frameCount = 0;
 let fps = 0;
+let fpsWindowFrames = 0;
+let fpsWindowStart = Date.now();
 let lastShot = null;
 let lastShotTs = 0;
+let lastFrameHttpAccess = 0;
+let menuWaitTicks = 0;
 const startedAt = Date.now();
-const startCpu = process.cpuUsage(); // para calcular % de CPU do processo
+let prevCpu = process.cpuUsage();
+let prevCpuTs = Date.now();
+let cpuPct = 0;
 
-// CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (a base64
-// STRING), NOT raw bytes. Decode it to a PNG Buffer before sending.
+// Assinantes ativos do /stream.png com controle de backpressure.
+const streamClients = new Set();
+
+// CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (base64
+// STRING). Decode para Buffer PNG antes de enviar.
 function pngBuf(shot) {
   if (!shot || typeof shot !== 'object') return null;
   const b64 = shot.pngBase64 || shot.png || shot.base64 || shot.data;
@@ -689,25 +779,111 @@ function pngBuf(shot) {
   return Buffer.from(b64, 'base64');
 }
 
+// Envia o frame para todos os clientes conectados, com backpressure: se o
+// socket ainda não drenou o frame anterior, PULA este frame em vez de empilhar
+// atraso e estourar a memória (acaba com os travamentos de 2s e as rajadas).
+function broadcastFrame(buf) {
+  if (!buf || streamClients.size === 0) return;
+  const header = Buffer.from(
+    `--${BOUNDARY}\r\nContent-Type: image/png\r\nContent-Length: ${buf.length}\r\n\r\n`,
+  );
+  const footer = Buffer.from('\r\n');
+  const packet = Buffer.concat([header, buf, footer]);
+
+  for (const client of streamClients) {
+    if (client.res.writableEnded || client.res.destroyed) {
+      streamClients.delete(client);
+      continue;
+    }
+    if (client.waitingDrain) continue; // não empilhar atraso
+    const ok = client.res.write(packet);
+    if (!ok) {
+      client.waitingDrain = true;
+      client.res.once('drain', () => {
+        client.waitingDrain = false;
+      });
+    }
+  }
+}
+
+// Gera screenshot SOMENTE se há cliente no stream ou uma requisição recente
+// em /frame — evita codificar 60 PNG/s com ninguém assistindo (reduzindo
+// drasticamente CPU/RAM/GC).
+function shouldCaptureScreenshot() {
+  return streamClients.size > 0 || Date.now() - lastFrameHttpAccess < 3000;
+}
+
 async function runLoop() {
+  let nextTick = Date.now();
   while (running) {
     const t0 = Date.now();
     for (let i = 0; i < FRAMES_PER_TICK; i++) {
       if (frameCount % SKIP === 0) {
-        const pos = env.readPlayer();
-        actionIdx = agent.act(agent.discretize(pos, prevPos), false);
-        prevPos = pos;
+        const res = env.readResources();
+        // Watchdog: se ainda estiver na tela de título/menu/cutscene/pause
+        // (roomId === 0 ou gameState fora do estado de jogo), tenta sair.
+        if (res.roomId === 0 || res.gameState < 0x08 || res.gameState === 0x0f) {
+          menuWaitTicks++;
+          // Alterna Start / A / idle / B para sair do título, selecionar slot
+          // e pular intro/cutscene.
+          const phase = menuWaitTicks % 4;
+          const menuAct =
+            phase === 0 ? { start: true } : phase === 1 ? { a: true } : phase === 2 ? {} : { b: true };
+          env.host.setInput({ ports: [menuAct] });
+          prevPos = null;
+          stuckTicks = 0;
+        } else {
+          const pos = env.readPlayer();
+          if (lastMovedPos && Math.abs(pos.x - lastMovedPos.x) + Math.abs(pos.y - lastMovedPos.y) >= 4) {
+            lastMovedPos = pos;
+            stuckTicks = 0;
+          } else {
+            if (!lastMovedPos) lastMovedPos = pos;
+            stuckTicks++;
+          }
+          const enemy = env.nearestEnemy(pos.x, pos.y);
+          actionIdx = chooseTacticalAction({ agent, pos, prevPos, res, enemy, stuckTicks });
+          prevPos = pos;
+          env.host.setInput({ ports: [ACTIONS[actionIdx]] });
+        }
       }
-      env.host.setInput({ ports: [ACTIONS[actionIdx]] });
+
       env.stepFrames(1);
       frameCount++;
-      // Captura screenshot por frame (2 por tick) → o stream vai a 60 fps.
-      lastShot = pngBuf(env.screenshot());
-      lastShotTs = Date.now();
+      fpsWindowFrames++;
+
+      if (frameCount % STREAM_INTERVAL_FRAMES === 0 && shouldCaptureScreenshot()) {
+        const shot = pngBuf(env.screenshot());
+        if (shot) {
+          lastShot = shot;
+          lastShotTs = Date.now();
+          broadcastFrame(shot);
+        }
+      }
     }
-    fps = frameCount / Math.max(0.001, (Date.now() - startedAt) / 1000);
-    const elapsed = Date.now() - t0;
-    if (elapsed < TICK_MS) await new Promise((r) => setTimeout(r, TICK_MS - elapsed));
+
+    // FPS real em janela de 1s (não a média desde o boot).
+    const now = Date.now();
+    if (now - fpsWindowStart >= 1000) {
+      fps = (fpsWindowFrames * 1000) / (now - fpsWindowStart);
+      fpsWindowFrames = 0;
+      fpsWindowStart = now;
+
+      const curCpu = process.cpuUsage(prevCpu);
+      const dtMs = Math.max(1, now - prevCpuTs);
+      cpuPct = Math.min(100, (((curCpu.user + curCpu.system) / 1000) / dtMs) * 100);
+      prevCpu = process.cpuUsage();
+      prevCpuTs = now;
+    }
+
+    nextTick += TICK_MS;
+    const delay = nextTick - Date.now();
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    } else if (delay < -TICK_MS * 3) {
+      // Evita "espiral da morte" se um tick atrasar muito.
+      nextTick = Date.now();
+    }
   }
 }
 
@@ -719,12 +895,14 @@ const state = () => {
     frameCount,
     running,
     skip: SKIP,
+    clients: streamClients.size,
     shotBytes: lastShot ? lastShot.length : 0,
     health: res.health,
     maxHealth: res.maxHealth,
     missiles: res.missiles,
     itemsMask: res.itemsMask,
     roomId: res.roomId,
+    gameState: res.gameState,
   };
 };
 
@@ -750,53 +928,56 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, `http://localhost:${PORT}`).pathname;
 
   if (p === '/health') {
-    // % de CPU do processo (usa a amostra inicial; exibida no painel do site).
-    const cpuUs = process.cpuUsage(startCpu);
-    const cpuMs = (cpuUs.user + cpuUs.system) / 1000;
-    const uptimeMs = Date.now() - startedAt;
-    const cpu = uptimeMs > 0 ? Math.min(100, (cpuMs / uptimeMs) * 100) : 0;
     return sendJSON(res, {
       ok: true,
       fps: Math.round(fps),
       running,
-      uptime: Math.round(uptimeMs / 1000),
-      cpu: Math.round(cpu),
+      uptime: Math.round((Date.now() - startedAt) / 1000),
+      cpu: Math.round(cpuPct),
       rss: process.memoryUsage().rss,
       heap: process.memoryUsage().heapUsed,
     });
   }
+
   if (p === '/state') return sendJSON(res, state());
 
   if (p === '/frame') {
-    // Envia o último frame; se o loop da IA ainda não rodou (menu configurando),
-    // captura um frame sob demanda para o cliente nunca ficar sem imagem.
-    const shot = lastShot || pngBuf(env.screenshot());
+    lastFrameHttpAccess = Date.now();
+    // Usa o último frame recente; senão captura sob demanda.
+    const shot = Date.now() - lastShotTs < 200 && lastShot ? lastShot : pngBuf(env.screenshot());
     if (!shot) {
       res.writeHead(503);
       res.end('no frame');
       return;
     }
-    return sendJSON(res, { frame: shot.toString('base64'), ts: Date.now(), bytes: shot.length });
+    lastShot = shot;
+    lastShotTs = Date.now();
+    return sendJSON(res, { frame: shot.toString('base64'), ts: lastShotTs, bytes: shot.length });
   }
 
   if (p === '/stream.png') {
+    req.socket?.setNoDelay?.(true);
     res.writeHead(200, {
       'Content-Type': `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, no-cache',
+      'X-Accel-Buffering': 'no',
     });
-    const send = () => {
-      if (res.writableEnded) return;
-      // Envia frames mesmo durante a configuração do menu (loop ainda não rodou),
-      // capturando sob demanda quando não há último frame disponível.
-      const shot = lastShot || pngBuf(env.screenshot());
-      if (shot) {
-        res.write(Buffer.from(`--${BOUNDARY}\r\nContent-Type: image/png\r\n\r\n`));
-        res.write(shot);
-        res.write(Buffer.from('\r\n'));
-      }
-      setTimeout(send, STREAM_MS);
-    };
-    send();
+    const client = { res, waitingDrain: false };
+    streamClients.add(client);
+
+    const cleanup = () => streamClients.delete(client);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+
+    // Frame inicial imediato (útil durante menu/pausa).
+    const initial = lastShot || pngBuf(env.screenshot());
+    if (initial) {
+      const hdr = Buffer.from(
+        `--${BOUNDARY}\r\nContent-Type: image/png\r\nContent-Length: ${initial.length}\r\n\r\n`,
+      );
+      res.write(Buffer.concat([hdr, initial, Buffer.from('\r\n')]));
+    }
     return;
   }
 
@@ -806,11 +987,19 @@ const server = http.createServer((req, res) => {
     req.on('end', async () => {
       try {
         const { action } = JSON.parse(body || '{}');
-        if (action === 'start') running = true;
-        else if (action === 'stop') running = false;
-        else if (action === 'reset') {
+        if (action === 'start') {
+          if (!running) {
+            running = true;
+            runLoop().catch((e) => console.error('loop error', e));
+          }
+        } else if (action === 'stop') {
+          running = false;
+        } else if (action === 'reset') {
           await env.resetEpisode();
+          await configureMenu(env);
           prevPos = null;
+          lastMovedPos = null;
+          stuckTicks = 0;
           frameCount = 0;
         }
         sendJSON(res, { ok: true, running });
@@ -825,24 +1014,18 @@ const server = http.createServer((req, res) => {
 });
 
 // O servidor começa a ouvir IMEDIATAMENTE (após ser criado), antes do
-// configureMenu, para que /health e /state respondam logo. O loop da IA
-// só inicia depois do menu.
+// configureMenu, para que /health e /state respondam logo.
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando configuração do menu...`);
+  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando menu...`);
 });
 
-// Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
-// antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
-// Assíncrono: yield o loop de eventos, para o servidor continuar atendendo
-// /health, /frame, /control e /stream.png durante a configuração do menu.
+// Menu automático: tenta configurar PT-BR + Super. Se falhar, o Menu Watchdog
+// no runLoop garante que o jogo saia da tela de título/cutscene/pause.
 const menuResult = await configureMenu(env);
-if (!menuResult.ok) {
-  console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
-}
-
-// Após o menu estar configurado, inicia o loop da IA.
+console.log(
+  `Menu: ${menuResult.started ? 'jogo iniciado' : 'watchdog ativo em runtime'} (ok=${menuResult.ok})`,
+);
 running = true;
-console.log(`Menu: ${menuResult.ok ? 'configurado (PT-BR + Super)' : 'não confirmado'}. Iniciando loop da IA.`);
 runLoop().catch((e) => console.error('loop error', e));
 
 SERVEREOF
@@ -859,7 +1042,9 @@ const OUT = path.join(__dirname, "out");
 mkdirSync(OUT, { recursive: true });
 
 const EPISODES = Number(process.env.EPISODES || 20);
-const FRAMES_PER_EP = Number(process.env.FRAMES_PER_EP || 120);
+// Mais frames por episódio = mais decisões de treino (120 frames = só 8 decisões
+// com SKIP=15). 1800 frames = 120 decisões/episódio. SKIP mantido em 15.
+const FRAMES_PER_EP = Number(process.env.FRAMES_PER_EP || 1800);
 const SKIP = 15;
 
 const env = new GameEnv();
@@ -880,9 +1065,11 @@ const t0 = Date.now();
 
 const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
-// Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
+// Garante que o jogo está iniciado (configureMenu tentou; se não, tenta
+// escapar do título/cutscene como o watchdog do servidor).
 if (!menuRes.started) {
-  await env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  await env.tap({ start: true }, 8);
+  await env.tap({ a: true }, 8);
   await env.idle(500);
 }
 
@@ -900,7 +1087,9 @@ for (let ep = 1; ep <= EPISODES; ep++) {
 
   for (let d = 0; d < decisions; d++) {
     const pos0 = env.readPlayer();
-    const state = agent.discretize(pos0, prevPos);
+    const res0 = env.readResources();
+    const enemy0 = env.nearestEnemy(pos0.x, pos0.y);
+    const state = agent.discretize(pos0, prevPos, res0.roomId, enemy0);
     let actionIdx = agent.act(state, true);
     let action = ACTIONS[actionIdx];
     if (mem.stagnant(24) && Math.random() < 0.5) {
@@ -911,8 +1100,9 @@ for (let ep = 1; ep <= EPISODES; ep++) {
     env.stepFrames(SKIP);
     const pos1 = env.readPlayer();
     const res1 = env.readResources();
-    const nextState = agent.discretize(pos1, pos0);
     const enemy = env.nearestEnemy(pos1.x, pos1.y);
+    mem.note(pos1); // alimenta o ExplorationMemory (sem isso stagnant() é sempre false)
+    const nextState = agent.discretize(pos1, pos0, res1.roomId, enemy);
     const moved = Math.abs(pos1.x - pos0.x) + Math.abs(pos1.y - pos0.y);
 
     let reward = moved * 0.5 - 0.05;
@@ -1372,13 +1562,13 @@ cd /content
 # para usar a sequencia de menu e recompensas mais recentes.
 rm -f playtest/policy.json
 echo "Treinando IA no X-Fusion (EPISODES=20)..."
-EPISODES=20 FRAMES_PER_EP=120 node playtest/train-ai.mjs
+EPISODES=20 FRAMES_PER_EP=1800 node playtest/train-ai.mjs
 
 # Servidor da IA (com CORS) — reinicia limpo
 pkill -f "server.mjs" 2>/dev/null; pkill -f cloudflared 2>/dev/null; fuser -k 8000/tcp 2>/dev/null
 sleep 2
 XFUSION_ROM="/content/public/games/Metroid.sfc" \
-  SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 STREAM_MS=17 \
+  SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 STREAM_INTERVAL_FRAMES=2 \
   nohup node playtest/server.mjs > /tmp/ai-server.log 2>&1 &
 
 # Espera o servidor responder /health (boot + configuração do menu yield o

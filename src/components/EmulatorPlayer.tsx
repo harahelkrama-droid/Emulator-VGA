@@ -204,6 +204,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setFootMessage('Inicializando núcleo do emulador…');
     void refreshSlots();
 
+    // Intenção de IA (deep link #colab=): não monta o emulator local, para
+    // evitar baixar/executar o snes9x-wasm + ROM em paralelo com a IA Colab.
+    // A IA controla o jogo remotamente via stream.
+    if (/colab=/.test(window.location.hash)) {
+      setFootMessage('IA Colab — emulator local não iniciado (jogo controlado remotamente).');
+      return;
+    }
+
     if (!mountRef.current) return;
     let disposed = false;
     let cleanupEmu: (() => void) | null = null;

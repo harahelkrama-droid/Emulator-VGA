@@ -24,6 +24,8 @@ export class MultipartStreamParser {
   private static readonly CR = 0x0d;
   private static readonly LF = 0x0a;
   private static readonly DASH = 0x2d;
+  // TextDecoder estático: não instanciar a cada frame (economiza GC).
+  private static readonly DECODER = new TextDecoder('latin1');
 
   constructor(boundary: string) {
     const enc = new TextEncoder();
@@ -100,7 +102,7 @@ export class MultipartStreamParser {
         }
         if (headerEnd < 0) break;
         this.pendingHeaders = MultipartStreamParser.parseHeaders(
-          new TextDecoder('latin1').decode(buf.subarray(this.scan, headerEnd)),
+          MultipartStreamParser.DECODER.decode(buf.subarray(this.scan, headerEnd)),
         );
         this.scan = headerEnd + 4;
         this.phase = 'data';

@@ -9,7 +9,9 @@ const OUT = path.join(__dirname, "out");
 mkdirSync(OUT, { recursive: true });
 
 const EPISODES = Number(process.env.EPISODES || 20);
-const FRAMES_PER_EP = Number(process.env.FRAMES_PER_EP || 120);
+// Mais frames por episódio = mais decisões de treino (120 frames = só 8 decisões
+// com SKIP=15). 1800 frames = 120 decisões/episódio. SKIP mantido em 15.
+const FRAMES_PER_EP = Number(process.env.FRAMES_PER_EP || 1800);
 const SKIP = 15;
 
 const env = new GameEnv();
@@ -30,9 +32,11 @@ const t0 = Date.now();
 
 const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
-// Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
+// Garante que o jogo está iniciado (configureMenu tentou; se não, tenta
+// escapar do título/cutscene como o watchdog do servidor).
 if (!menuRes.started) {
-  await env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  await env.tap({ start: true }, 8);
+  await env.tap({ a: true }, 8);
   await env.idle(500);
 }
 
@@ -50,8 +54,12 @@ for (let ep = 1; ep <= EPISODES; ep++) {
 
   for (let d = 0; d < decisions; d++) {
     const pos0 = env.readPlayer();
-    const state = agent.discretize(pos0, prevPos);
+    const res0 = env.readResources();
+    const enemy0 = env.nearestEnemy(pos0.x, pos0.y);
+    const state = agent.discretize(pos0, prevPos, res0.roomId, enemy0);
     let actionIdx = agent.act(state, true);
+    // Estados inéditos retornam -1 (sem Q): explora com ação aleatória.
+    if (actionIdx < 0) actionIdx = Math.floor(Math.random() * ACTIONS.length);
     let action = ACTIONS[actionIdx];
     if (mem.stagnant(24) && Math.random() < 0.5) {
       actionIdx = Math.random() < 0.5 ? 5 : 10;
@@ -61,8 +69,9 @@ for (let ep = 1; ep <= EPISODES; ep++) {
     env.stepFrames(SKIP);
     const pos1 = env.readPlayer();
     const res1 = env.readResources();
-    const nextState = agent.discretize(pos1, pos0);
     const enemy = env.nearestEnemy(pos1.x, pos1.y);
+    mem.note(pos1); // alimenta o ExplorationMemory (sem isso stagnant() é sempre false)
+    const nextState = agent.discretize(pos1, pos0, res1.roomId, enemy);
     const moved = Math.abs(pos1.x - pos0.x) + Math.abs(pos1.y - pos0.y);
 
     let reward = moved * 0.5 - 0.05;
