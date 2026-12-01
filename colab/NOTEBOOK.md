@@ -1362,13 +1362,12 @@ except Exception as e:
 %%bash
 cd /content
 
-# Treina a IA no X-Fusion (só se nao tiver policy.json)
-if [ -f playtest/policy.json ]; then
-  echo "policy.json existe — pulando treino."
-else
-  echo "Treinando IA no X-Fusion (EPISODES=20)..."
-  EPISODES=20 FRAMES_PER_EP=120 node playtest/train-ai.mjs
-fi
+# Treina a IA no X-Fusion. Sempre retreina: remove o policy.json antigo
+# (pode ser de uma execução que treinou na tela de título / menu não configurou)
+# para usar a sequencia de menu e recompensas mais recentes.
+rm -f playtest/policy.json
+echo "Treinando IA no X-Fusion (EPISODES=20)..."
+EPISODES=20 FRAMES_PER_EP=120 node playtest/train-ai.mjs
 
 # Servidor da IA (com CORS) — reinicia limpo
 pkill -f "server.mjs" 2>/dev/null; pkill -f cloudflared 2>/dev/null; fuser -k 8000/tcp 2>/dev/null
@@ -1393,6 +1392,25 @@ else
 fi
 echo "--- /health local ---"; curl -s http://localhost:8000/health; echo
 echo "--- /state (menu/Super) ---"; curl -s http://localhost:8000/state; echo
+echo "--- log do servidor (configuração do menu) ---"; tail -25 /tmp/ai-server.log
+
+# Espera o loop da IA iniciar (running=true = menu configurado + loop rodando).
+# O configureMenu é assíncrono (yield), então /health responde antes; o loop
+# só começa depois do menu. Aguarda com timeout para confirmar.
+echo "Aguardando o loop da IA iniciar (running=true)..."
+RUNNING=0
+for i in $(seq 1 90); do
+  if curl -s -m 2 http://localhost:8000/state | grep -q '"running":true'; then RUNNING=1; break; fi
+  sleep 2
+done
+if [ "$RUNNING" = "1" ]; then
+  echo "Loop da IA iniciado (menu configurado). /state:"
+  curl -s http://localhost:8000/state; echo
+else
+  echo "AVISO: loop da IA não iniciou em 180s. O menu pode não ter configurado."
+  echo "Último log do servidor:"
+  tail -40 /tmp/ai-server.log
+fi
 
 # Tunel publico
 nohup cloudflared tunnel --url http://localhost:8000 > /tmp/cf.log 2>&1 &
