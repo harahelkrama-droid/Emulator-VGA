@@ -51,6 +51,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setAiMode(true);
     setFootMessage('IA Colab conectando… (o emulador local está pausado)');
     onNotify(`Conectando à IA Colab: ${trimmed}`);
+    // Entra em tela cheia **paisagem** logo no clique (gesto do usuário),
+    // garantindo o "jogo em paisagem cheia" pedido.
+    void enterFullscreen();
   };
 
   const toggleAiMode = (on: boolean) => {
@@ -93,13 +96,20 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Tela cheia automática quando o modo IA é ativado.
+  // Tela cheia automática quando o modo IA é ativado (fallback: se o clique
+  // não conseguiu pedir fullscreen, o effect tenta de novo — com lock de
+  // paisagem, para o jogo ficar em paisagem cheia).
   useEffect(() => {
     if (!aiMode) return;
     const el = screenWrapRef.current;
     if (!el || document.fullscreenElement) return;
     const req = el.requestFullscreen?.();
     if (req && typeof req.catch === 'function') req.catch(() => {});
+    // Trava a orientação paisagem (sempre que possível).
+    const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+    if (orientation && typeof orientation.lock === 'function') {
+      orientation.lock('landscape').catch(() => {});
+    }
   }, [aiMode]);
 
   const handleSaveUrl = () => {
