@@ -10,8 +10,18 @@ Execute as celulas de cima para baixo.
 
 ```bash
 %%bash
-mkdir -p playtest public/games
 cd /content
+
+# 0) Node.js moderno (romdev-core-host exige >=24; o Colab pode não ter Node
+#    ou ter uma versão antiga). Instala Node 22 se estiver ausente/antigo.
+if ! command -v node >/dev/null 2>&1 || [ "$(node -v 2>/dev/null | cut -d. -f1 | tr -d 'v')" -lt 22 ]; then
+  echo "Instalando Node.js 22..."
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y nodejs
+fi
+echo "Node: $(node -v 2>/dev/null) / npm: $(npm -v 2>/dev/null)"
+
+mkdir -p playtest public/games
 
 # 1) Dependencias Node
 npm init -y >/dev/null 2>&1
@@ -33,10 +43,12 @@ if [ -z "$SFC" ]; then echo "ERRO: .sfc nao encontrado no ZIP"; ls -la /tmp; exi
 cp "$SFC" "/content/public/games/Metroid.sfc"
 SFC_SIZE=$(stat -c%s "/content/public/games/Metroid.sfc")
 echo "ROM X-Fusion -> public/games/Metroid.sfc ($SFC_SIZE bytes)"
-if [ "$SFC_SIZE" = "524288" ]; then
-  echo "ROM tamanho esperado (512KB) ✅"
+# ROM X-Fusion v1.2 vem com 4MB (4194304, com padding). 512KB (524288) também
+# é válido para ROMs limpas. Outros tamanhos podem indicar download corrompido.
+if [ "$SFC_SIZE" = "4194304" ] || [ "$SFC_SIZE" = "524288" ]; then
+  echo "ROM tamanho válido ($SFC_SIZE bytes) ✅"
 else
-  echo "Aviso: ROM com $SFC_SIZE bytes (esperado ~512KB = 524288). Pode estar com padding — o emulador usa os primeiros 512KB. Se o jogo nao carregar, procure um ROM JU limpo de 512KB."
+  echo "Aviso: ROM com $SFC_SIZE bytes (esperado 4194304 = 4MB ou 524288 = 512KB). Pode estar corrompido — verifique o download."
 fi
 echo "setup OK"
 ```
@@ -272,8 +284,10 @@ const ROOT = path.resolve(__dirname, "..");
 // X-Fusion ROM completo (Metroid.sfc). Override com a variável XFUSION_ROM.
 export const ROM = process.env.XFUSION_ROM || path.join(ROOT, "public/games/Metroid.sfc");
 
-const OFF_X = 0x01fd9, OFF_Y = 0x01fdb;
-const RAM_READ_OFFSET = 0x01fd0;
+// Samus position: SNES WRAM, little-endian. Offsets canônicos do Super
+// Metroid (compatíveis com wramSensor.mjs: samusX=0x0af6, samusY=0x0afa).
+const OFF_X = 0x0af6, OFF_Y = 0x0afa;
+const RAM_READ_OFFSET = 0x0af0;
 const RAM_READ_LEN = 16;
 
 // Reads a SNES WRAM window by reconstructing absolute offsets (the core's
@@ -328,9 +342,10 @@ export class GameEnv {
   readPlayer() {
     const ram = this.host.readMemory("system_ram", RAM_READ_OFFSET, RAM_READ_LEN);
     const ox = OFF_X - RAM_READ_OFFSET, oy = OFF_Y - RAM_READ_OFFSET;
+    // Little-endian (SNES 65816 WRAM): baixo primeiro, depois alto.
     return {
-      x: (ram[ox] << 8) | ram[ox + 1],
-      y: (ram[oy] << 8) | ram[oy + 1],
+      x: ram[ox] | (ram[ox + 1] << 8),
+      y: ram[oy] | (ram[oy + 1] << 8),
     };
   }
 
@@ -578,14 +593,16 @@ export async function configureMenu(env, log = console.log) {
     }
   }
 
-  // Tier 2: nenhum confirmou Super. Pega o primeiro que pelo menos iniciou o jogo.
+  // Tier 2: nenhum confirmou Super. Pega o primeiro que entrou em uma sala
+  // (roomId != 0) — sinal confiável de que o jogo está jogando, não na tela
+  // de título/menu (gameState alone pode ser 0x3 mesmo no título).
   log("Nenhum candidato confirmou Super (possivel cutscene). Tentando detectar inicio do jogo…");
   for (let i = 0; i < candidates.length; i++) {
     const res = await runCandidate(candidates[i]);
-    const started = res.gameState !== 0 || res.roomId !== 0;
+    const started = res.roomId !== 0;
     log(
       `  candidato ${i + 1}/${candidates.length} (tier2): gameState=0x${(res.gameState >>> 0).toString(16)} ` +
-        `room=0x${(res.roomId >>> 0).toString(16)} -> ${started ? "INICIADO ✅" : "titulo"}`,
+        `room=0x${(res.roomId >>> 0).toString(16)} -> ${started ? "INICIADO ✅" : "titulo/menu"}`,
     );
     if (started) {
       log(`Jogo iniciado (candidato ${i + 1}). Super nao confirmado por WRAM — verifique o menu.`);
@@ -629,6 +646,7 @@ let fps = 0;
 let lastShot = null;
 let lastShotTs = 0;
 const startedAt = Date.now();
+const startCpu = process.cpuUsage(); // para calcular % de CPU do processo
 
 // CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (a base64
 // STRING), NOT raw bytes. Decode it to a PNG Buffer before sending.
@@ -699,11 +717,17 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, `http://localhost:${PORT}`).pathname;
 
   if (p === '/health') {
+    // % de CPU do processo (usa a amostra inicial; exibida no painel do site).
+    const cpuUs = process.cpuUsage(startCpu);
+    const cpuMs = (cpuUs.user + cpuUs.system) / 1000;
+    const uptimeMs = Date.now() - startedAt;
+    const cpu = uptimeMs > 0 ? Math.min(100, (cpuMs / uptimeMs) * 100) : 0;
     return sendJSON(res, {
       ok: true,
       fps: Math.round(fps),
       running,
-      uptime: Math.round((Date.now() - startedAt) / 1000),
+      uptime: Math.round(uptimeMs / 1000),
+      cpu: Math.round(cpu),
       rss: process.memoryUsage().rss,
       heap: process.memoryUsage().heapUsed,
     });
@@ -1284,15 +1308,24 @@ PYEOF
 echo "analyze_video.py criado."
 ```
 
-## Célula 5 — Baixa e analisa o vídeo de gameplay
+## Célula 5 — Baixa e analisa o vídeo de gameplay (opcional)
 
 Baixa o video do YouTube, extrai frames e calcula movimentação/brilho/cenas.
-As métricas orientam o ajuste da IA para o jogo **rodar liso**.
+As métricas orientam o ajuste da IA para o jogo **rodar liso** e geram o
+guia de estratégia (bosses + SA-X).
+
+Esta célula é **opcional e não-bloqueante**: o YouTube pode bloquear IPs do
+Colab ("confirm you're not a bot"). Se falhar, o treino/servidor continuam.
 
 ```python
 %%python
-import runpy
-runpy.run_path("/content/analyze_video.py")
+import runpy, traceback
+try:
+    runpy.run_path("/content/analyze_video.py")
+except Exception as e:
+    print("Análise do vídeo ignorada (não-bloqueante):", repr(e))
+    print("O treino e o servidor seguem normalmente. Estratégia de boss/SA-X")
+    print("fica disponível no STRATEGY.md se a análise tiver rodado.")
 ```
 
 ## Célula 6 — Treino, servidor + tunel (link único)
@@ -1335,11 +1368,23 @@ echo "--- /state (menu/Super) ---"; curl -s http://localhost:8000/state; echo
 
 # Tunel publico
 nohup cloudflared tunnel --url http://localhost:8000 > /tmp/cf.log 2>&1 &
-sleep 10
-NOVA_URL=$(grep -aoE "https://[a-z0-9-]+\.trycloudflare\.com" /tmp/cf.log | head -1 || true)
+
+# Espera a URL publica aparecer no log (em loop, sem sleep fixo).
+echo "Aguardando o tunel cloudflared ficar pronto..."
+NOVA_URL=""
+for i in $(seq 1 45); do
+  NOVA_URL=$(grep -aoE "https://[a-z0-9-]+\.trycloudflare\.com" /tmp/cf.log | head -1 || true)
+  if [ -n "$NOVA_URL" ]; then break; fi
+  sleep 2
+done
 echo "$NOVA_URL" > /tmp/colab_url.txt
-echo "URL_PUBLICA=$NOVA_URL"
-echo "--- /health via tunel ---"; curl -s -i "$NOVA_URL/health" | head -12
+if [ -z "$NOVA_URL" ]; then
+  echo "ERRO: URL do tunel não apareceu em 90s. Último log do cloudflared:"
+  tail -30 /tmp/cf.log
+else
+  echo "URL_PUBLICA=$NOVA_URL"
+  echo "--- /health via tunel ---"; curl -s -i "$NOVA_URL/health" | head -12
+fi
 ```
 
 ## Célula 7 — Botão "ABRIR E JOGAR" (abre o link sozinho)

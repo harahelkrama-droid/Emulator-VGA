@@ -10,8 +10,10 @@ const ROOT = path.resolve(__dirname, "..");
 // X-Fusion ROM completo (Metroid.sfc). Override com a variável XFUSION_ROM.
 export const ROM = process.env.XFUSION_ROM || path.join(ROOT, "public/games/Metroid.sfc");
 
-const OFF_X = 0x01fd9, OFF_Y = 0x01fdb;
-const RAM_READ_OFFSET = 0x01fd0;
+// Samus position: SNES WRAM, little-endian. Offsets canônicos do Super
+// Metroid (compatíveis com wramSensor.mjs: samusX=0x0af6, samusY=0x0afa).
+const OFF_X = 0x0af6, OFF_Y = 0x0afa;
+const RAM_READ_OFFSET = 0x0af0;
 const RAM_READ_LEN = 16;
 
 // Reads a SNES WRAM window by reconstructing absolute offsets (the core's
@@ -66,9 +68,10 @@ export class GameEnv {
   readPlayer() {
     const ram = this.host.readMemory("system_ram", RAM_READ_OFFSET, RAM_READ_LEN);
     const ox = OFF_X - RAM_READ_OFFSET, oy = OFF_Y - RAM_READ_OFFSET;
+    // Little-endian (SNES 65816 WRAM): baixo primeiro, depois alto.
     return {
-      x: (ram[ox] << 8) | ram[ox + 1],
-      y: (ram[oy] << 8) | ram[oy + 1],
+      x: ram[ox] | (ram[ox + 1] << 8),
+      y: ram[oy] | (ram[oy + 1] << 8),
     };
   }
 
@@ -316,14 +319,16 @@ export async function configureMenu(env, log = console.log) {
     }
   }
 
-  // Tier 2: nenhum confirmou Super. Pega o primeiro que pelo menos iniciou o jogo.
+  // Tier 2: nenhum confirmou Super. Pega o primeiro que entrou em uma sala
+  // (roomId != 0) — sinal confiável de que o jogo está jogando, não na tela
+  // de título/menu (gameState alone pode ser 0x3 mesmo no título).
   log("Nenhum candidato confirmou Super (possivel cutscene). Tentando detectar inicio do jogo…");
   for (let i = 0; i < candidates.length; i++) {
     const res = await runCandidate(candidates[i]);
-    const started = res.gameState !== 0 || res.roomId !== 0;
+    const started = res.roomId !== 0;
     log(
       `  candidato ${i + 1}/${candidates.length} (tier2): gameState=0x${(res.gameState >>> 0).toString(16)} ` +
-        `room=0x${(res.roomId >>> 0).toString(16)} -> ${started ? "INICIADO ✅" : "titulo"}`,
+        `room=0x${(res.roomId >>> 0).toString(16)} -> ${started ? "INICIADO ✅" : "titulo/menu"}`,
     );
     if (started) {
       log(`Jogo iniciado (candidato ${i + 1}). Super nao confirmado por WRAM — verifique o menu.`);

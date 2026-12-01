@@ -38,10 +38,13 @@ export default function App() {
       .finally(() => setLoadingGames(false));
   }, []);
 
-  // Deep link: abrir direto no player com #active-player (útil para testes e compartilhamento)
+  // Deep link: abrir direto no player com #active-player (testes/compartilhamento)
+  // OU #colab=<url> (link gerado pelo notebook do Colab). O player montado
+  // pelo #colab lê o hash e conecta à IA Colab sozinho.
   useEffect(() => {
     if (loadingGames || activeGame || !games[0]) return;
-    if (window.location.hash === '#active-player') {
+    const hash = window.location.hash;
+    if (hash === '#active-player' || hash.startsWith('#colab=')) {
       handleStartGame(games[0]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -27,6 +27,7 @@ let fps = 0;
 let lastShot = null;
 let lastShotTs = 0;
 const startedAt = Date.now();
+const startCpu = process.cpuUsage(); // para calcular % de CPU do processo
 
 // CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (a base64
 // STRING), NOT raw bytes. Decode it to a PNG Buffer before sending.
@@ -97,11 +98,17 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, `http://localhost:${PORT}`).pathname;
 
   if (p === '/health') {
+    // % de CPU do processo (usa a amostra inicial; exibida no painel do site).
+    const cpuUs = process.cpuUsage(startCpu);
+    const cpuMs = (cpuUs.user + cpuUs.system) / 1000;
+    const uptimeMs = Date.now() - startedAt;
+    const cpu = uptimeMs > 0 ? Math.min(100, (cpuMs / uptimeMs) * 100) : 0;
     return sendJSON(res, {
       ok: true,
       fps: Math.round(fps),
       running,
-      uptime: Math.round((Date.now() - startedAt) / 1000),
+      uptime: Math.round(uptimeMs / 1000),
+      cpu: Math.round(cpu),
       rss: process.memoryUsage().rss,
       heap: process.memoryUsage().heapUsed,
     });
