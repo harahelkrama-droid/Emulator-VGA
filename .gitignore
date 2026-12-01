@@ -19,11 +19,6 @@ analysis-tmp/
 video-analysis/
 image-search/
 
-# Jogatina headless + IA: artefatos gerados (screenshots, logs, política)
-playtest/out/
-
-# Capturas avulsas dos scripts headless
-playtest/*.png
-
-# Bundle temporário dos testes do controlador
-playtest/.tmp/
+# Notebook do Google Colab (contém código de IA para treinamento headless).
+# O repo mantém apenas o emulador limpo; o notebook é uploadado manualmente no Colab.
+colab/

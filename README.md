@@ -1,76 +1,85 @@
-# RetroPlay — Emulador SNES e GBA com IA Jogadora
+# RetroPlay — Emulador SNES + GBA
 
-Biblioteca web responsiva para jogar **Super Nintendo** e **Game Boy Advance** direto no
-navegador, no celular, notebook ou PC. Além do controle humano (teclado, controle de
-toque e save states locais), o player tem o botão **IA Jogar**: a máquina atravessa o
-menu, explora o cenário, coleta itens, reage com HP baixo, usa Morfosfera/SELECT/mapa e
-mantém direções seguradas entre decisões. O núcleo snes9x do EmulatorJS é servido localmente
-em `public/data/` (não depende mais de CDN para os `.data` dos núcleos).
+Emulador de jogos **Super Nintendo (SNES)** e **Game Boy Advance (GBA)** rodando 100% no navegador.
+Feito para jogar **por um jogador humano**: digitar com as teclas do computador, tele-controle de vídeo,
+save states guardados no próprio navegador e controles de toque.
 
-## Como rodar
+## Funcionalidades
+
+- 🎮 **Joga no navegador** — núcleo SNES/GBA executado localmente no cliente.
+- 🕹️ **Tele-controle completo** — teclas de direção, A/B/X/Y, Start/Select.
+- 💾 **Save States** — salva/carrega dois slots de estado do jogo, guardados no navegador (IndexedDB).
+- 📱 **Controles de toque** — controle virtual com setas, A, B, X, Y, Start e Select.
+- 🖥️ **Tela cheia** — layout limpo, centralizado e responsivo (rota automático em viewport vertical).
+- 🔁 **Reinício rápido** — zera a energia do jogo sem recarregar a página.
+- 🕹️ **Suporte a Gamepad** — entra automaticamente com tele-controles USB/Bluetooth.
+
+## Teclas de controle
+
+| Botão | Tecla |
+| ------ | ----- |
+| **Setas** | Direção (cima/baixo/esquerda/direita) |
+| **A** | Z |
+| **B** | X |
+| **X** | A |
+| **Y** | S |
+| **Start** | Enter |
+| **Select** | V |
+
+## Como rodar em desenvolvimento
+
+Requer Node.js (v20+ recomendado).
 
 ```bash
 npm install
-npm run dev            # desenvolvimento em http://localhost:3000
-npm run build          # build de produção em dist/
-npm run preview        # serve o build de produção localmente
-npm run lint           # tsc --noEmit (checagem de tipos)
+npm run dev      # servidor de desenvolvimento em http://localhost:3000
+npm run lint     # verificação de tipos (tsc --noEmit)
+npm run build    # build de produção em dist/
+npm run preview  # pré-visualiza o build de produção
 ```
 
-## Testes e validação
+## Como adicionar uma ROM
 
-```bash
-npm run check:sensor       # 7 suítes do sensor WRAM puro (playtest/wramSensor.test.mjs)
-npm run check:controller   # 9 cenários comportamentais do botão IA (DOM sintético)
-npm run check:e2e:browser  # E2E CDP do Chromium (assets locais + boot do runtime)
+Coloque o arquivo da ROM em `public/games/`. O formato é identificado pela extensão:
 
-# Jogatina headless no núcleo snes9x WASM (ROM real, medição com a WRAM):
-MINUTES=1 npm run play:ai      # partida greedy sobre a política Q
-MINUTES=1 npm run session:ai  # sessão heurística com a mesma filosofia da IA do navegador
-npm run train:ai              # treino com reward shaping → playtest/policy.json
+- `.sfc` / `.smc` → **Super Nintendo (SNES)**
+- `.gba` → **Game Boy Advance**
+
+A lista de jogos é definida em `src/data/games.ts`. Um jogo já incluso serve como exemplo:
+`public/games/Super Metroid.sfc`.
+
+## Estrutura do projeto
+
+```
+src/
+├── App.tsx                  # Interface: listagem de jogos + modal do player
+├── main.tsx                 # Ponto de entrada do React
+├── index.css                # Reset + utilitários Tailwind v4
+├── components/
+│   ├── EmulatorPlayer.tsx   # Player: montagem do emulator, tela cheia, save states, restart
+│   ├── TouchControls.tsx    # Controle virtual por toque (seta/A/B/X/Y/Start/Select)
+│   └── GameDetailModal.tsx  # Detalhe do jogo (comentário, sistema, size)
+├── lib/
+│   ├── emulatorBridge.ts    # Ponte: monta o EmulatorJS, dispara input de teclas
+│   └── saveDb.ts            # CRUD dos save states no IndexedDB
+├── data/games.ts            # Catálogo de jogos da biblioteca
+└── types/emulator.ts        # Tipos compartilhados
+public/
+├── games/                   # Roms incluídas
+└── data/                    # Núcleos (snes9x, gba) e runtime EmulatorJS
 ```
 
-Evidências dos testes atuais: `playtest/TESTE-BOTAO-IA.md`.
+## Detalhes técnicos
 
-## Estrutura
+- **Stack:** React 19 + Vite 8 + Tailwind CSS v4.
+- **Runtime:** EmulatorJS emcaixando os núcleos **snes9x** (SNES) e **vba_mjs** (GBA), 100% on-client.
+- **Input:** a ponte `emulatorBridge` converte teclas e botões (teclado, gamepad e toque) em
+  `gameInput` e envia para o núcleo ativo.
+- **Save States:** o estado do jogo é codificado em bytes (`Uint8Array`) via `EmulatorJS.getState()`
+  e persistido no IndexedDB — dois slots por ROM, sem necessidade de servidor.
 
-- `src/App.tsx` — biblioteca de jogos, carregamento de ROM local e abertura do player;
-  deep link `#active-player` abre o player direto para teste.
-- `src/components/EmulatorPlayer.tsx` — núcleo EmulatorJS, botão **IA Jogar**, estatísticas
-  vivas no rodapé, save states (2 slots, IndexedDB), controle de toque e reinício.
-- `src/components/TouchControls.tsx` — D-pad e botões A/B/X/Y/L/R/START/SELECT na tela.
-- `src/lib/aiController.ts` — cérebro da IA no navegador: máquina de fases `boot → play`,
-  Q-learning online sobre a grade do framebuffer, heurística humana com precedência, hold
-  de teclas entre decisões e persistência periódica da tabela Q no IndexedDB.
-- `src/lib/aiQDb.ts` — carga/gravação da tabela Q da IA no IndexedDB (degrada sem armazenamento).
-- `src/lib/emulatorBridge.ts` — ponte com o EmulatorJS (mapa do teclado, simulação de
-  entrada, boot por `data/` local com fallbacks de CDN e desmontagem segura).
-- `src/lib/saveDb.ts` — save states de jogo por slot no IndexedDB.
-- `src/types/emulator.ts` — tipos compartilhados (`GameItem`, `GameKey`, `SaveSlotSummary`).
-- `public/data/` — runtime EmulatorJS 4.2.3 e núcleos snes9x vendorados (loader,
-  `emulator.min.js/css`, `src/*`, `cores/snes9x-*.data`).
-- `public/games.json` — catálogo exibido na biblioteca; `public/games/` recebe as ROMs
-  (ROMs locais não entram no Git por licença; use **Abrir ROM** para carregar um arquivo).
-- `playtest/` — agente headless (`ai.mjs`), sensor WRAM (`wramSensor.mjs`), treino e
-  partidas (`train-ai.mjs`, `play-ai.mjs`, `session-10min.mjs`), política `policy.json`,
-  testes (`wramSensor.test.mjs`, `controllerCheck.mjs`) e E2E de navegador (`browser/`).
-- `public/service-worker.js`, `public/manifest.webmanifest`, `public/app-icon.svg` — PWA e cache offline.
+## Licença
 
-## Controles humanos
-
-| Ação | Teclado |
-| --- | --- |
-| Direcional | Setas |
-| A / B | Z / X |
-| X / Y | A / S |
-| START / SELECT | Enter / V |
-| L / R | Q / E |
-
-No celular, use o botão **Controle Touch** no cabeçalho do player.
-
-## Publicação no GitHub Pages
-
-O workflow `pages.yml` faz o build e publica o `dist/` ao enviar para `main`.
-O `games.json` do repositório público deve listar apenas ROMs que também estejam
-enviadas em `public/games/`; fora isso, use **Abrir ROM** para carregar um arquivo local
-do aparelho (`.gba`, `.sfc` ou `.smc`).
+RetroPlay é uma interface de front-end para núcleos emuladores que funcionam inteiramente no navegador.
+Os núcleos e o runtime são projetos de terceiros (snes9x, vba_mjs, EmulatorJS). Você é responsável por
+ter autorização para os jogos (ROMs) que carregar.
