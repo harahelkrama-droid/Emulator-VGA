@@ -22,3 +22,7 @@ image-search/
 # Notebook do Google Colab (código de IA). Reposídorio no GitHub para acesso e
 # versionamento; o notebook roda no Colab, não no build do site.
 # (colab/ agora é rastreado — removido do gitignore para manter o código acessível.)
+
+# Python
+__pycache__/
+*.py[cod]
