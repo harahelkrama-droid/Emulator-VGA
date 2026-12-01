@@ -7,6 +7,8 @@ interface ColabAiPlayerProps {
   onNotify: (msg: string) => void;
   /** Tela cheia: mostra somente o jogo, com controle flutuante mínimo. */
   fullscreen?: boolean;
+  /** Callback de status para o player pai atualizar a mensagem de rodapé. */
+  onStatus?: (s: Status) => void;
 }
 
 type Status = 'connecting' | 'live' | 'idle' | 'error';
@@ -32,11 +34,16 @@ const CANVAS_H = 360;
 const FPS_CAP_MS = 1000 / 30; // ~30 FPS de renderização
 const MAX_BLOB_AGE_MS = 2500; // descarta frames muito velhos
 
+// Tempos de espera para não travar em "conectando" sem explicar o que falhou.
+const STREAM_TIMEOUT_MS = 15000; // estreia: espera máximo pela primeira resposta do stream
+const POLL_TIMEOUT_MS = 8000; // timeout de cada fetch no polling
+const LIVE_FAILURE_MS = 20000; // sem frame novo por este tempo = servidor inativo
+
 function baseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
-export function ColabAiPlayer({ url, onNotify, fullscreen = false }: ColabAiPlayerProps) {
+export function ColabAiPlayer({ url, onNotify, fullscreen = false, onStatus }: ColabAiPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
@@ -65,6 +72,14 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false }: ColabAiPlay
 
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
+  // Sempre sincroniza o status com o player pai (mensagem de rodapé).
+  // Referência via ref: evita reconstroir callbacks e re-triggerar o effect.
+  const setSt = useCallback((s: Status) => {
+    setStatus(s);
+    onStatusRef.current?.(s);
+  }, []);
   const base = baseUrl(url);
 
   // Loop de renderização por rAF: desenha o frame pendente no máximo a 30 FPS.
@@ -149,10 +164,22 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false }: ColabAiPlay
     const ac = new AbortController();
     streamAbortRef.current?.abort();
     streamAbortRef.current = ac;
-    setStatus('connecting');
+    setSt('connecting');
     setLastError(null);
+    let timedOut = false;
     try {
-      const res = await fetch(`${base}/stream.png`, { signal: ac.signal, cache: 'no-store' });
+      // Timeout para a primeira resposta: se o túnel/Colab não responder em
+      // STREAM_TIMEOUT_MS, não fica pendurado em "conectando" sem explicação.
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, STREAM_TIMEOUT_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${base}/stream.png`, { signal: ac.signal, cache: 'no-store' });
+      } finally {
+        window.clearTimeout(timeout);
+      }
       if (!res.ok || !res.body) {
         throw new Error(`stream HTTP ${res.status}`);
       }
@@ -171,51 +198,74 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false }: ColabAiPlay
           const blob = new Blob([part.data.slice()], { type: 'image/png' });
           const src = URL.createObjectURL(blob);
           enqueueFrame(src, true);
-          setStatus('live');
+          setSt('live');
         }
       }
       if (!ac.signal.aborted) {
-        setStatus('idle');
+        setSt('idle');
         notifyRef.current('Stream do Colab encerrado pelo servidor.');
       }
     } catch (err) {
-      if (ac.signal.aborted) return;
+      if (ac.signal.aborted && !timedOut) return;
       const msg = err instanceof Error ? err.message : String(err);
       setLastError(msg);
-      notifyRef.current(`Stream indisponível (${msg}); usando polling de /frame.`);
-      // Fallback: polling de /frame.
-      void connectPolling();
+      // Se o abort foi o timeout (não o cleanup do unmount), reporta falha clara.
+      if (timedOut || streamAbortRef.current === ac) {
+        setSt('error');
+        notifyRef.current(
+          `Não conseguiu se conectar ao Colab (${timedOut ? 'tempo esgotado' : msg}). Verifique se o notebook está ativo e a URL do túnel está correta — o túnel pode ter reiniciado e mudado a URL.`,
+        );
+      }
     }
-  }, [base, enqueueFrame]);
+  }, [base, enqueueFrame, setSt]);
 
   // Fallback: polling de /frame (base64 JSON) a ~30 FPS.
   const connectPolling = useCallback(async () => {
     const ac = new AbortController();
     pollAbortRef.current?.abort();
     pollAbortRef.current = ac;
-    setStatus('connecting');
+    setSt('connecting');
+    let lastFrameTs = performance.now();
     try {
       while (!ac.signal.aborted) {
         try {
-          const res = await fetch(`${base}/frame`, { signal: ac.signal, cache: 'no-store' });
+          // Timeout por requisição: aborta só essa fetch, não o loop todo.
+          const reqAc = new AbortController();
+          const timeout = window.setTimeout(() => reqAc.abort(), POLL_TIMEOUT_MS);
+          let res: Response;
+          try {
+            res = await fetch(`${base}/frame`, { signal: reqAc.signal, cache: 'no-store' });
+          } finally {
+            window.clearTimeout(timeout);
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const json = (await res.json()) as { frame?: string; image?: string; data?: string };
           const b64 = json.frame || json.image || json.data || '';
           if (b64) {
+            lastFrameTs = performance.now();
             enqueueFrame(`data:image/png;base64,${b64}`, false);
-            setStatus('live');
+            setSt('live');
           }
         } catch (err) {
           if (ac.signal.aborted) break;
           setLastError(err instanceof Error ? err.message : String(err));
         }
+        // Se o servidor parou de mandar frames por muito tempo, marca erro
+        // (túnel morto) em vez de ficar rodando o polling inutilmente.
+        if (performance.now() - lastFrameTs > LIVE_FAILURE_MS) {
+          setSt('error');
+          notifyRef.current(
+            'O servidor da IA parou de mandar frames. O túnel pode ter sido interrompido — reinicie o notebook e cole a nova URL do túnel.',
+          );
+          break;
+        }
         await new Promise((r) => window.setTimeout(r, FPS_CAP_MS));
       }
-      setStatus('idle');
+      if (!ac.signal.aborted) setSt('idle');
     } catch {
-      if (!ac.signal.aborted) setStatus('error');
+      if (!ac.signal.aborted) setSt('error');
     }
-  }, [base, enqueueFrame]);
+  }, [base, enqueueFrame, setSt]);
 
   // Inicia a conexão quando o URL é definido.
   useEffect(() => {
