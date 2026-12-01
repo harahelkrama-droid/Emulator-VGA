@@ -42,6 +42,8 @@ for (let ep = 1; ep <= EPISODES; ep++) {
   const visited = new Set();
   let prevPos = null;
   let prevRes = env.readResources();
+  let prevEnemyHp = 0;
+  let prevEnemyDist = 0;
   let epNewTiles = 0;
   let epReward = 0;
   const decisions = Math.floor(FRAMES_PER_EP / SKIP);
@@ -65,6 +67,16 @@ for (let ep = 1; ep <= EPISODES; ep++) {
 
     let reward = moved * 0.5 - 0.05;
     if (moved === 0) reward -= 2;
+
+    // X-Fusion (guia do vídeo): derrotar bosses. Inimigos de HP alto são
+    // bosses/SA-X. Recompensa dano causado e abate.
+    if (enemy) {
+      const wasBoss = enemy.hp >= 200;
+      const hpDrop = Math.max(0, prevEnemyHp - enemy.hp);
+      if (wasBoss && hpDrop > 0) reward += 3 * Math.min(30, hpDrop); // dano no boss
+      if (wasBoss && prevEnemyHp > 0 && enemy.hp === 0) reward += 60; // boss abatido
+      if (wasBoss && enemy.dist > prevEnemyDist + 4) reward += 4; // se afastando de boss
+    }
 
     const tileKey = `${nextState.tileX},${nextState.tileY}`;
     if (!visited.has(tileKey)) {
@@ -123,6 +135,19 @@ for (let ep = 1; ep <= EPISODES; ep++) {
     }
 
     if (res1.countdownActive) reward += moved * 1.5;
+
+    // X-Fusion (guia do vídeo): fuga do SA-X. Quando a contagem regressiva
+    // esta ativa e o inimigo proximo tem HP alto, o SA-X esta perseguindo.
+    // Recompensa se a distância cresce e penaliza se diminui / se aproxima.
+    if (res1.countdownActive && enemy && enemy.hp >= 200) {
+      const distDelta = (enemy.dist - prevEnemyDist); // >0 = se afastou
+      reward += distDelta * 0.8;
+      if (distDelta < 0) reward -= 2.5; // se aproximou do SA-X
+      // fugir: correr/movimento afastado é bom; voltar é ruim
+      if (action.right || action.left || action.up || action.down) reward += 1.5;
+      if (mem.stagnant(12)) reward -= 4;
+    }
+
     if (hasMorphBall(res1) && action.down && action.b) reward += 2;
     if (action.select) reward += res1.selectedHudItem !== prevRes.selectedHudItem ? 1.5 : -0.4;
     if (mem.stagnant(24)) reward -= 3;
@@ -135,6 +160,10 @@ for (let ep = 1; ep <= EPISODES; ep++) {
     if (enemy && enemy.hp >= 200 && enemy.dist < 80) {
       if (!DEFENSIVE(action)) reward -= 4;
     }
+
+    // Armazena o estado do inimigo proximo para o proximo tick.
+    prevEnemyHp = enemy ? enemy.hp : 0;
+    prevEnemyDist = enemy ? enemy.dist : 0;
 
     agent.learn(state, actionIdx, reward, nextState);
     epReward += reward;
