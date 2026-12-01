@@ -1,40 +1,51 @@
-import { GameEnv, QLearningAgent, loadPolicy, configureMenu, ACTIONS } from './ai.mjs';
+import { GameEnv, loadPolicySafe, configureMenu, ACTIONS, chooseTacticalAction } from './ai.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8000);
+// Tunings de treino/emulação (preservados): SKIP=15, TICK_MS=33,
+// FRAMES_PER_TICK=2 → núcleo rodando a ~60 FPS.
 const SKIP = Number(process.env.SKIP || 15);
 const TICK_MS = Number(process.env.TICK_MS || 33);
 const FRAMES_PER_TICK = Number(process.env.FRAMES_PER_TICK || 2);
-// Taxa de envio do stream para o cliente (60 fps). O loop interno já rodaa
-// 60 fps (2 frames por tick de 33ms); enviamos um screenshot por frame para
-// o cliente mostrar 60 fps. STREAM_MS ajusta a frequência de envio.
-const STREAM_MS = Number(process.env.STREAM_MS || Math.round(1000 / 60));
+// Conta um screenshot a cada N frames do núcleo. 2 → stream a 30 FPS (suave,
+// leve em CPU/banda); 1 → stream a 60 FPS (mais custoso).
+const STREAM_INTERVAL_FRAMES = Number(process.env.STREAM_INTERVAL_FRAMES || 2);
 const BOUNDARY = 'retroplayframe';
 
 const env = new GameEnv();
 await env.boot();
 
-const agent = loadPolicy(path.join(__dirname, 'policy.json'));
+const agent = loadPolicySafe(path.join(__dirname, 'policy.json'));
 
 // O servidor é criado e começa a ouvir IMEDIATAMENTE (antes do configureMenu),
 // para que /health e /state respondam logo. O loop da IA só inicia depois do menu.
-// NB: o listen MUST acontecer AFTER `const server = http.createServer(...)`.
 
 let running = false;
-let actionIdx = 13;
+let actionIdx = 3; // right
 let prevPos = null;
+let lastMovedPos = null;
+let stuckTicks = 0;
 let frameCount = 0;
 let fps = 0;
+let fpsWindowFrames = 0;
+let fpsWindowStart = Date.now();
 let lastShot = null;
 let lastShotTs = 0;
+let lastFrameHttpAccess = 0;
+let menuWaitTicks = 0;
 const startedAt = Date.now();
-const startCpu = process.cpuUsage(); // para calcular % de CPU do processo
+let prevCpu = process.cpuUsage();
+let prevCpuTs = Date.now();
+let cpuPct = 0;
 
-// CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (a base64
-// STRING), NOT raw bytes. Decode it to a PNG Buffer before sending.
+// Assinantes ativos do /stream.png com controle de backpressure.
+const streamClients = new Set();
+
+// CRITICAL FIX: env.screenshot() returns { width, height, pngBase64 } (base64
+// STRING). Decode para Buffer PNG antes de enviar.
 function pngBuf(shot) {
   if (!shot || typeof shot !== 'object') return null;
   const b64 = shot.pngBase64 || shot.png || shot.base64 || shot.data;
@@ -42,25 +53,111 @@ function pngBuf(shot) {
   return Buffer.from(b64, 'base64');
 }
 
+// Envia o frame para todos os clientes conectados, com backpressure: se o
+// socket ainda não drenou o frame anterior, PULA este frame em vez de empilhar
+// atraso e estourar a memória (acaba com os travamentos de 2s e as rajadas).
+function broadcastFrame(buf) {
+  if (!buf || streamClients.size === 0) return;
+  const header = Buffer.from(
+    `--${BOUNDARY}\r\nContent-Type: image/png\r\nContent-Length: ${buf.length}\r\n\r\n`,
+  );
+  const footer = Buffer.from('\r\n');
+  const packet = Buffer.concat([header, buf, footer]);
+
+  for (const client of streamClients) {
+    if (client.res.writableEnded || client.res.destroyed) {
+      streamClients.delete(client);
+      continue;
+    }
+    if (client.waitingDrain) continue; // não empilhar atraso
+    const ok = client.res.write(packet);
+    if (!ok) {
+      client.waitingDrain = true;
+      client.res.once('drain', () => {
+        client.waitingDrain = false;
+      });
+    }
+  }
+}
+
+// Gera screenshot SOMENTE se há cliente no stream ou uma requisição recente
+// em /frame — evita codificar 60 PNG/s com ninguém assistindo (reduzindo
+// drasticamente CPU/RAM/GC).
+function shouldCaptureScreenshot() {
+  return streamClients.size > 0 || Date.now() - lastFrameHttpAccess < 3000;
+}
+
 async function runLoop() {
+  let nextTick = Date.now();
   while (running) {
     const t0 = Date.now();
     for (let i = 0; i < FRAMES_PER_TICK; i++) {
       if (frameCount % SKIP === 0) {
-        const pos = env.readPlayer();
-        actionIdx = agent.act(agent.discretize(pos, prevPos), false);
-        prevPos = pos;
+        const res = env.readResources();
+        // Watchdog: se ainda estiver na tela de título/menu/cutscene/pause
+        // (roomId === 0 ou gameState fora do estado de jogo), tenta sair.
+        if (res.roomId === 0 || res.gameState < 0x08 || res.gameState === 0x0f) {
+          menuWaitTicks++;
+          // Alterna Start / A / idle / B para sair do título, selecionar slot
+          // e pular intro/cutscene.
+          const phase = menuWaitTicks % 4;
+          const menuAct =
+            phase === 0 ? { start: true } : phase === 1 ? { a: true } : phase === 2 ? {} : { b: true };
+          env.host.setInput({ ports: [menuAct] });
+          prevPos = null;
+          stuckTicks = 0;
+        } else {
+          const pos = env.readPlayer();
+          if (lastMovedPos && Math.abs(pos.x - lastMovedPos.x) + Math.abs(pos.y - lastMovedPos.y) >= 4) {
+            lastMovedPos = pos;
+            stuckTicks = 0;
+          } else {
+            if (!lastMovedPos) lastMovedPos = pos;
+            stuckTicks++;
+          }
+          const enemy = env.nearestEnemy(pos.x, pos.y);
+          actionIdx = chooseTacticalAction({ agent, pos, prevPos, res, enemy, stuckTicks });
+          prevPos = pos;
+          env.host.setInput({ ports: [ACTIONS[actionIdx]] });
+        }
       }
-      env.host.setInput({ ports: [ACTIONS[actionIdx]] });
+
       env.stepFrames(1);
       frameCount++;
-      // Captura screenshot por frame (2 por tick) → o stream vai a 60 fps.
-      lastShot = pngBuf(env.screenshot());
-      lastShotTs = Date.now();
+      fpsWindowFrames++;
+
+      if (frameCount % STREAM_INTERVAL_FRAMES === 0 && shouldCaptureScreenshot()) {
+        const shot = pngBuf(env.screenshot());
+        if (shot) {
+          lastShot = shot;
+          lastShotTs = Date.now();
+          broadcastFrame(shot);
+        }
+      }
     }
-    fps = frameCount / Math.max(0.001, (Date.now() - startedAt) / 1000);
-    const elapsed = Date.now() - t0;
-    if (elapsed < TICK_MS) await new Promise((r) => setTimeout(r, TICK_MS - elapsed));
+
+    // FPS real em janela de 1s (não a média desde o boot).
+    const now = Date.now();
+    if (now - fpsWindowStart >= 1000) {
+      fps = (fpsWindowFrames * 1000) / (now - fpsWindowStart);
+      fpsWindowFrames = 0;
+      fpsWindowStart = now;
+
+      const curCpu = process.cpuUsage(prevCpu);
+      const dtMs = Math.max(1, now - prevCpuTs);
+      cpuPct = Math.min(100, (((curCpu.user + curCpu.system) / 1000) / dtMs) * 100);
+      prevCpu = process.cpuUsage();
+      prevCpuTs = now;
+    }
+
+    nextTick += TICK_MS;
+    const delay = nextTick - Date.now();
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    } else if (delay < -TICK_MS * 3) {
+      // Evita "espiral da morte" se um tick atrasar muito.
+      nextTick = Date.now();
+    }
   }
 }
 
@@ -72,12 +169,14 @@ const state = () => {
     frameCount,
     running,
     skip: SKIP,
+    clients: streamClients.size,
     shotBytes: lastShot ? lastShot.length : 0,
     health: res.health,
     maxHealth: res.maxHealth,
     missiles: res.missiles,
     itemsMask: res.itemsMask,
     roomId: res.roomId,
+    gameState: res.gameState,
   };
 };
 
@@ -103,53 +202,56 @@ const server = http.createServer((req, res) => {
   const p = new URL(req.url, `http://localhost:${PORT}`).pathname;
 
   if (p === '/health') {
-    // % de CPU do processo (usa a amostra inicial; exibida no painel do site).
-    const cpuUs = process.cpuUsage(startCpu);
-    const cpuMs = (cpuUs.user + cpuUs.system) / 1000;
-    const uptimeMs = Date.now() - startedAt;
-    const cpu = uptimeMs > 0 ? Math.min(100, (cpuMs / uptimeMs) * 100) : 0;
     return sendJSON(res, {
       ok: true,
       fps: Math.round(fps),
       running,
-      uptime: Math.round(uptimeMs / 1000),
-      cpu: Math.round(cpu),
+      uptime: Math.round((Date.now() - startedAt) / 1000),
+      cpu: Math.round(cpuPct),
       rss: process.memoryUsage().rss,
       heap: process.memoryUsage().heapUsed,
     });
   }
+
   if (p === '/state') return sendJSON(res, state());
 
   if (p === '/frame') {
-    // Envia o último frame; se o loop da IA ainda não rodou (menu configurando),
-    // captura um frame sob demanda para o cliente nunca ficar sem imagem.
-    const shot = lastShot || pngBuf(env.screenshot());
+    lastFrameHttpAccess = Date.now();
+    // Usa o último frame recente; senão captura sob demanda.
+    const shot = Date.now() - lastShotTs < 200 && lastShot ? lastShot : pngBuf(env.screenshot());
     if (!shot) {
       res.writeHead(503);
       res.end('no frame');
       return;
     }
-    return sendJSON(res, { frame: shot.toString('base64'), ts: Date.now(), bytes: shot.length });
+    lastShot = shot;
+    lastShotTs = Date.now();
+    return sendJSON(res, { frame: shot.toString('base64'), ts: lastShotTs, bytes: shot.length });
   }
 
   if (p === '/stream.png') {
+    req.socket?.setNoDelay?.(true);
     res.writeHead(200, {
       'Content-Type': `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, no-cache',
+      'X-Accel-Buffering': 'no',
     });
-    const send = () => {
-      if (res.writableEnded) return;
-      // Envia frames mesmo durante a configuração do menu (loop ainda não rodou),
-      // capturando sob demanda quando não há último frame disponível.
-      const shot = lastShot || pngBuf(env.screenshot());
-      if (shot) {
-        res.write(Buffer.from(`--${BOUNDARY}\r\nContent-Type: image/png\r\n\r\n`));
-        res.write(shot);
-        res.write(Buffer.from('\r\n'));
-      }
-      setTimeout(send, STREAM_MS);
-    };
-    send();
+    const client = { res, waitingDrain: false };
+    streamClients.add(client);
+
+    const cleanup = () => streamClients.delete(client);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+
+    // Frame inicial imediato (útil durante menu/pausa).
+    const initial = lastShot || pngBuf(env.screenshot());
+    if (initial) {
+      const hdr = Buffer.from(
+        `--${BOUNDARY}\r\nContent-Type: image/png\r\nContent-Length: ${initial.length}\r\n\r\n`,
+      );
+      res.write(Buffer.concat([hdr, initial, Buffer.from('\r\n')]));
+    }
     return;
   }
 
@@ -159,11 +261,19 @@ const server = http.createServer((req, res) => {
     req.on('end', async () => {
       try {
         const { action } = JSON.parse(body || '{}');
-        if (action === 'start') running = true;
-        else if (action === 'stop') running = false;
-        else if (action === 'reset') {
+        if (action === 'start') {
+          if (!running) {
+            running = true;
+            runLoop().catch((e) => console.error('loop error', e));
+          }
+        } else if (action === 'stop') {
+          running = false;
+        } else if (action === 'reset') {
           await env.resetEpisode();
+          await configureMenu(env);
           prevPos = null;
+          lastMovedPos = null;
+          stuckTicks = 0;
           frameCount = 0;
         }
         sendJSON(res, { ok: true, running });
@@ -178,22 +288,16 @@ const server = http.createServer((req, res) => {
 });
 
 // O servidor começa a ouvir IMEDIATAMENTE (após ser criado), antes do
-// configureMenu, para que /health e /state respondam logo. O loop da IA
-// só inicia depois do menu.
+// configureMenu, para que /health e /state respondam logo.
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando configuração do menu...`);
+  console.log(`Servidor em http://0.0.0.0:${PORT}; skip=${SKIP}; aguardando menu...`);
 });
 
-// Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
-// antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
-// Assíncrono: yield o loop de eventos, para o servidor continuar atendendo
-// /health, /frame, /control e /stream.png durante a configuração do menu.
+// Menu automático: tenta configurar PT-BR + Super. Se falhar, o Menu Watchdog
+// no runLoop garante que o jogo saia da tela de título/cutscene/pause.
 const menuResult = await configureMenu(env);
-if (!menuResult.ok) {
-  console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
-}
-
-// Após o menu estar configurado, inicia o loop da IA.
+console.log(
+  `Menu: ${menuResult.started ? 'jogo iniciado' : 'watchdog ativo em runtime'} (ok=${menuResult.ok})`,
+);
 running = true;
-console.log(`Menu: ${menuResult.ok ? 'configurado (PT-BR + Super)' : 'não confirmado'}. Iniciando loop da IA.`);
 runLoop().catch((e) => console.error('loop error', e));

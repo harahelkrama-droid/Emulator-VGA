@@ -135,35 +135,50 @@ export class QLearningAgent {
     this.stateCount = 0;
   }
 
-  key(tx, ty, dir) {
+  // Chave inclui roomId + zona do inimigo: evita colisão entre salas que
+  // usam coordenadas (x, y) parecidas.
+  key(state) {
     this.stateCount = Math.max(this.stateCount, this.q.size + 1);
-    return `${tx},${ty},${dir}`;
+    return `${state.roomId}:${state.tileX},${state.tileY},${state.dir},${state.enemyZone}`;
   }
 
   qFor(state) {
-    const k = this.key(state.tileX, state.tileY, state.dir);
+    const k = this.key(state);
     if (!this.q.has(k)) this.q.set(k, new Float32Array(ACTIONS.length));
     return [k, this.q.get(k)];
   }
 
-  discretize(pos, prevPos) {
+  discretize(pos, prevPos, roomId = 0, enemy = null) {
     const tileX = Math.floor(pos.x / this.tileSize);
     const tileY = Math.floor(pos.y / this.tileSize);
     let dir = "idle";
     if (prevPos) {
       const dx = pos.x - prevPos.x, dy = pos.y - prevPos.y;
-      if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? "E" : "W";
+      if (Math.abs(dx) >= Math.abs(dy) && Math.abs(dx) > 0) dir = dx > 0 ? "E" : "W";
       else if (Math.abs(dy) > 0) dir = dy > 0 ? "S" : "N";
     }
-    return { tileX, tileY, dir };
+    let enemyZone = "none";
+    if (enemy && enemy.dist < 140) {
+      const side = enemy.dx >= 0 ? "R" : "L";
+      enemyZone = enemy.hp >= 200 ? `BOSS_${side}` : `EN_${side}`;
+    }
+    return { roomId, tileX, tileY, dir, enemyZone };
   }
 
+  // Retorna -1 para estado inédito (sem Q) — sinal para a camada tática
+  // usar fallback exploratório. Evita a IA travar sempre na ação 0.
   act(state, train = true) {
-    const [, qv] = this.qFor(state);
+    const k = this.key(state);
+    const qv = this.q.get(k);
+    if (!qv) return -1;
     if (train && Math.random() < this.eps) return Math.floor(Math.random() * qv.length);
     let best = 0;
-    for (let i = 1; i < qv.length; i++) if (qv[i] > qv[best]) best = i;
-    return best;
+    let allZero = true;
+    for (let i = 0; i < qv.length; i++) {
+      if (qv[i] !== 0) allZero = false;
+      if (qv[i] > qv[best]) best = i;
+    }
+    return allZero ? -1 : best;
   }
 
   learn(state, action, reward, nextState) {
@@ -176,20 +191,25 @@ export class QLearningAgent {
 }
 
 export const ACTIONS = [
-  { up: true }, { down: true }, { left: true }, { right: true },
-  { a: true }, { b: true }, { x: true }, { y: true },
-  { right: true, b: true }, { left: true, a: true }, { down: true, b: true },
-  { select: true }, { up: true, b: true }, {}, { start: true },
+  { right: true },                    // 0: andar direita
+  { left: true },                     // 1: andar esquerda
+  { right: true, x: true },           // 2: andar + atirar direita
+  { left: true, x: true },            // 3: andar + atirar esquerda
+  { right: true, a: true },           // 4: andar + pular direita
+  { left: true, a: true },            // 5: andar + pular esquerda
+  { right: true, a: true, x: true },  // 6: pular + atirar direita
+  { left: true, a: true, x: true },   // 7: pular + atirar esquerda
+  { a: true },                        // 8: pular parado
+  { x: true },                        // 9: atirar
+  { up: true, x: true },              // 10: atirar pra cima
+  { down: true, a: true },            // 11: morph ball / descer
+  { up: true },                       // 12: mirar cima
+  { down: true },                     // 13: agachar
 ];
 
 export const ACTION_NAMES = ACTIONS.map((a) => {
-  if (a.select) return "select";
-  if (a.start) return "start";
-  if (a.down && a.b) return "morph(down+b)";
-  if (a.left && a.a) return "back-fire";
-  if (a.right && a.b) return "run-jump";
-  if (a.up && a.b) return "up-jump";
-  return Object.keys(a)[0] ?? "idle";
+  const keys = Object.keys(a).sort();
+  return keys.length ? keys.join('+') : 'idle';
 });
 
 export function savePolicy(agent, filePath) {
@@ -206,6 +226,65 @@ export function loadPolicy(filePath) {
     agent.q.set(k, row);
   }
   return agent;
+}
+
+// Carrega a política de forma segura: se o policy.json estiver ausente,
+// corrompido ou com formato antigo, retorna um agente limpo sem quebrar o
+// servidor (a IA começa explorando via camada tática).
+export function loadPolicySafe(filePath) {
+  const agent = new QLearningAgent({ eps: 0.05 });
+  try {
+    const obj = JSON.parse(readFileSync(filePath, "utf8"));
+    for (const k of Object.keys(obj)) {
+      const row = Float32Array.from({ length: ACTIONS.length }, (_, i) => obj[k][i] ?? 0);
+      agent.q.set(k, row);
+    }
+  } catch {
+    // Sem policy.json prévio: começa limpo sem quebrar o servidor.
+  }
+  return agent;
+}
+
+// ---------------------------------------------------------------------------
+// Camada tática de jogatina em tempo real.
+// Combate/fuga reativa e anti-travamento, para a IA não ficar parada em
+// tiles novos (em produção, estados não-visitados retornam -1 da Q-table).
+// ---------------------------------------------------------------------------
+let exploreDir = 0; // 0 = direita, 1 = esquerda
+
+export function chooseTacticalAction({ agent, pos, prevPos, res, enemy, stuckTicks }) {
+  // Fuga do SA-X / Boss muito próximo.
+  if (enemy && enemy.hp >= 200 && enemy.dist < 96) {
+    if (enemy.dx > 0) return stuckTicks > 4 ? 7 : 5; // foge para esquerda pulando
+    return stuckTicks > 4 ? 6 : 4; // foge para direita pulando
+  }
+
+  // Combate contra inimigo próximo.
+  if (enemy && enemy.dist < 88) {
+    if (enemy.dx >= 0) return enemy.dist < 36 ? 6 : 2; // direita + tiro (pula se colado)
+    return enemy.dist < 36 ? 7 : 3; // esquerda + tiro
+  }
+
+  // Anti-travamento (parede, degrau ou porta fechada exigindo tiro).
+  if (stuckTicks >= 6) {
+    if (stuckTicks % 8 === 6) return exploreDir === 0 ? 2 : 3; // atira na direção (abre portas)
+    if (stuckTicks % 8 === 7) return exploreDir === 0 ? 4 : 5; // pula o degrau
+    if (stuckTicks >= 20) {
+      if (stuckTicks === 20) return 11; // tenta morph ball
+      exploreDir = exploreDir === 0 ? 1 : 0; // inverte a direção
+    }
+  }
+
+  // Consulta a Q-table.
+  const state = agent.discretize(pos, prevPos, res.roomId, enemy);
+  const qAct = agent.act(state, false);
+  if (qAct >= 0 && Math.random() > 0.08) return qAct;
+
+  // Estado inédito: explora na direção atual, intercalando tiro/pulo.
+  const r = Math.random();
+  if (r < 0.55) return exploreDir === 0 ? 0 : 1; // anda
+  if (r < 0.78) return exploreDir === 0 ? 4 : 5; // pula andando
+  return exploreDir === 0 ? 2 : 3; // anda atirando (abre portas)
 }
 
 // ---------------------------------------------------------------------------

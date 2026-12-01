@@ -49,9 +49,10 @@ function baseUrl(url: string): string {
 // Decodifica base64 PNG para um Blob (para createImageBitmap).
 function b64ToBlob(b64: string): Blob {
   const bin = atob(b64);
-  const arr = new Uint8Array(bin.length);
+  const buf = new ArrayBuffer(bin.length);
+  const arr = new Uint8Array(buf);
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return new Blob([arr], { type: 'image/png' });
+  return new Blob([buf], { type: 'image/png' });
 }
 
 export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRotated = false, onStatus }: ColabAiPlayerProps) {
@@ -65,10 +66,15 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
   const pendingRef = useRef<{ blob: Blob; ts: number } | null>(null);
   const lastDrawRef = useRef(0);
   const drawTokenRef = useRef(0);
-  const bitmapRef = useRef<ImageBitmap | null>(null);
+  // Bloqueia decodes concorrentes: não inicia um novo createImageBitmap
+  // enquanto o anterior ainda decodifica (evita cancelamento em cascata).
+  const decodingRef = useRef(false);
 
   const fpsCounterRef = useRef({ count: 0, last: performance.now() });
   const frameTsRef = useRef<number | null>(null);
+
+  // Status atual (ref): evita disparar setSt('live') em todo frame (re-render).
+  const statusRef = useRef<Status>('connecting');
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
@@ -84,9 +90,11 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
   notifyRef.current = onNotify;
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
-  // Sempre sincroniza o status com o player pai (mensagem de rodapé).
-  // Referência via ref: evita reconstroir callbacks e re-triggerar o effect.
+  // Sincroniza o status com o player pai, mas só dispara se mudou — evita
+  // re-render/setFootMessage dezenas de vezes por segundo (frame a frame).
   const setSt = useCallback((s: Status) => {
+    if (statusRef.current === s) return;
+    statusRef.current = s;
     setStatus(s);
     onStatusRef.current?.(s);
   }, []);
@@ -94,62 +102,65 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
 
   // Loop de renderização por rAF: desenha o frame pendente no máximo a 60 FPS.
   // Decode via createImageBitmap (fora da thread principal) — muito mais rápido
-  // que Image+onload (que decodifica na thread principal e fica lento a 60fps
-  // em dispositivos de entrada). Nunca chama setState aqui — evita re-render.
+  // que Image+onload. Decodifica na RESOLUÇÃO NATA (sem resizeWidth/Height) para
+  // preservar o pixel art SNES 256×224 e evitar redimensionamento por software.
+  // decodingRef bloqueia decodes concorrentes (evita cancelamento em cascata).
+  // Nunca chama setState aqui — evita re-render.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
-    canvas.width = CANVAS_W;
-    canvas.height = CANVAS_H;
 
     let raf = 0;
+    let cancelled = false;
+
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
+      if (decodingRef.current) return; // decode anterior ainda em andamento
+
       const pending = pendingRef.current;
-      if (!pending) {
-        lastDrawRef.current = now;
+      if (!pending) return;
+
+      if (now - pending.ts > MAX_BLOB_AGE_MS) {
+        pendingRef.current = null; // frame muito velho: descarta
         return;
       }
-      const sinceLast = now - lastDrawRef.current;
-      if (sinceLast < FPS_CAP_MS) return; // limita a 60 fps de desenho
-      const age = now - pending.ts;
-      // Descarta frames muito velhos para não empilhar atraso.
-      if (age > MAX_BLOB_AGE_MS) {
-        pendingRef.current = null;
-        lastDrawRef.current = now;
-        return;
-      }
-      const token = ++drawTokenRef.current;
+
       const blob = pending.blob;
       pendingRef.current = null;
-      // Decode fora da thread principal; redimensiona para o canvas.
-      createImageBitmap(blob, { resizeWidth: CANVAS_W, resizeHeight: CANVAS_H })
+      decodingRef.current = true;
+
+      createImageBitmap(blob)
         .then((bmp) => {
-          if (token !== drawTokenRef.current) {
-            // Frame já superado por um novoer: descarta.
+          if (cancelled) {
             bmp.close();
             return;
           }
-          if (bitmapRef.current) bitmapRef.current.close();
-          bitmapRef.current = bmp;
-          ctx.drawImage(bmp, 0, 0, CANVAS_W, CANVAS_H);
+          // Ajusta o canvas à resolução nativa do frame (pixel art nítido).
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+          }
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
           lastDrawRef.current = performance.now();
           fpsCounterRef.current.count++;
-          frameTsRef.current = performance.now();
+          frameTsRef.current = lastDrawRef.current;
         })
         .catch(() => {
           // Decode falhou (frame corrompido): ignora.
+        })
+        .finally(() => {
+          decodingRef.current = false;
         });
     };
+
     raf = requestAnimationFrame(tick);
     return () => {
+      cancelled = true;
       cancelAnimationFrame(raf);
-      if (bitmapRef.current) {
-        bitmapRef.current.close();
-        bitmapRef.current = null;
-      }
     };
   }, []);
 
@@ -199,84 +210,8 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
     [base],
   );
 
-  // Conexão via stream multipart /stream.png (primary).
-  const connectStream = useCallback(async (attempt = 0) => {
-    const ac = new AbortController();
-    streamAbortRef.current?.abort();
-    streamAbortRef.current = ac;
-    setSt('connecting');
-    setLastError(null);
-    let timedOut = false;
-    try {
-      // Timeout para a primeira resposta: se o túnel/Colab não responder em
-      // STREAM_TIMEOUT_MS, não fica pendurado em "conectando" sem explicação.
-      const timeout = window.setTimeout(() => {
-        timedOut = true;
-        ac.abort();
-      }, STREAM_TIMEOUT_MS);
-      let res: Response;
-      try {
-        res = await fetch(`${base}/stream.png`, { signal: ac.signal, cache: 'no-store' });
-      } finally {
-        window.clearTimeout(timeout);
-      }
-      if (!res.ok || !res.body) {
-        throw new Error(`stream HTTP ${res.status}`);
-      }
-      const ct = res.headers.get('content-type') || '';
-      const m = ct.match(/boundary=([^;]+)/i);
-      if (!m) throw new Error('sem boundary no Content-Type');
-      const parser = new MultipartStreamParser(m[1].trim());
-      const reader = res.body.getReader();
-      while (!ac.signal.aborted) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        for (const part of parser.push(value)) {
-          const ctype = part.headers['content-type'] || '';
-          if (ctype && !ctype.includes('image/png')) continue;
-          const blob = new Blob([part.data.slice()], { type: 'image/png' });
-          enqueueFrame(blob);
-          setSt('live');
-        }
-      }
-      if (!ac.signal.aborted) {
-        setSt('idle');
-        notifyRef.current('Stream do Colab encerrado pelo servidor.');
-      }
-    } catch (err) {
-      if (ac.signal.aborted && !timedOut) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      setLastError(msg);
-      // Se o abort foi o timeout (não o cleanup do unmount): antes de errar,
-      // verifica se o servidor está vivo. Se sim, o notebook pode ainda estar
-      // bootando/configurando o menu (sem frames por alguns segundos) — reconecta
-      // em vez de marcar erro. Só erra se o servidor também não responder.
-      if (timedOut || streamAbortRef.current === ac) {
-        const alive = await healthCheck(ac.signal);
-        // O notebook pode estar bootando/configurando o menu: reconecta com
-        // backoff, mas só até MAX_STREAM_RETRIES. Depois disso, erro claro.
-        if (alive && !ac.signal.aborted && attempt < MAX_STREAM_RETRIES) {
-          notifyRef.current(
-            attempt === 0
-              ? 'Aguardando o Colab terminar de inicializar (menu/boot)…'
-              : `Aguardando o Colab (tentativa ${attempt + 1}/${MAX_STREAM_RETRIES})…`,
-          );
-          await new Promise((r) => window.setTimeout(r, 3000));
-          if (!ac.signal.aborted) {
-            void connectStream(attempt + 1);
-          }
-          return;
-        }
-        setSt('error');
-        notifyRef.current(
-          `Não conseguiu se conectar ao Colab (${timedOut ? 'tempo esgotado' : msg}). Verifique se o notebook está ativo e a URL do túnel está correta — o túnel pode ter reiniciado e mudado a URL.`,
-        );
-      }
-    }
-  }, [base, enqueueFrame, setSt, healthCheck]);
-
-  // Fallback: polling de /frame (base64 JSON) a ~30 FPS.
+  // Fallback: polling de /frame (base64 JSON) a ~60 FPS. Definido ANTES de
+  // connectStream para que o fallback possa ser chamado por ele.
   const connectPolling = useCallback(async () => {
     const ac = new AbortController();
     pollAbortRef.current?.abort();
@@ -323,6 +258,94 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
       if (!ac.signal.aborted) setSt('error');
     }
   }, [base, enqueueFrame, setSt]);
+
+  // Conexão via stream multipart /stream.png (primary).
+  const connectStream = useCallback(async (attempt = 0) => {
+    const ac = new AbortController();
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = ac;
+    setSt('connecting');
+    setLastError(null);
+    let timedOut = false;
+    try {
+      // Timeout para a primeira resposta: se o túnel/Colab não responder em
+      // STREAM_TIMEOUT_MS, não fica pendurado em "conectando" sem explicação.
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, STREAM_TIMEOUT_MS);
+      let res: Response;
+      try {
+        res = await fetch(`${base}/stream.png`, { signal: ac.signal, cache: 'no-store' });
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (!res.ok || !res.body) {
+        throw new Error(`stream HTTP ${res.status}`);
+      }
+      const ct = res.headers.get('content-type') || '';
+      const m = ct.match(/boundary=([^;]+)/i);
+      if (!m) throw new Error('sem boundary no Content-Type');
+      const parser = new MultipartStreamParser(m[1].trim());
+      const reader = res.body.getReader();
+      while (!ac.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        for (const part of parser.push(value)) {
+          const ctype = part.headers['content-type'] || '';
+          if (ctype && !ctype.includes('image/png')) continue;
+          // part.data já é uma cópia própria (buf.slice no parser) — não replicá-la.
+          // buf.slice cria um ArrayBuffer próprio; usamos ele direto como BlobPart.
+          const blob = new Blob([part.data.buffer as ArrayBuffer], { type: 'image/png' });
+          enqueueFrame(blob);
+          setSt('live');
+        }
+      }
+      if (!ac.signal.aborted) {
+        setSt('idle');
+        notifyRef.current('Stream do Colab encerrado pelo servidor.');
+      }
+    } catch (err) {
+      if (ac.signal.aborted && !timedOut) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setLastError(msg);
+      // Se o abort foi o timeout (não o cleanup do unmount): antes de errar,
+      // verifica se o servidor está vivo. Se sim, o notebook pode ainda estar
+      // bootando/configurando o menu (sem frames por alguns segundos) — reconecta
+      // em vez de marcar erro. Só erra se o servidor também não responder.
+      if (timedOut || streamAbortRef.current === ac) {
+        const alive = await healthCheck(ac.signal);
+        // O notebook pode estar bootando/configurando o menu: reconecta com
+        // backoff, mas só até MAX_STREAM_RETRIES. Depois disso, erro claro.
+        if (alive && !ac.signal.aborted && attempt < MAX_STREAM_RETRIES) {
+          notifyRef.current(
+            attempt === 0
+              ? 'Aguardando o Colab terminar de inicializar (menu/boot)…'
+              : `Aguardando o Colab (tentativa ${attempt + 1}/${MAX_STREAM_RETRIES})…`,
+          );
+          await new Promise((r) => window.setTimeout(r, 3000));
+          if (!ac.signal.aborted) {
+            void connectStream(attempt + 1);
+          }
+          return;
+        }
+        // Stream não respondeu após as retries: tenta o fallback de polling
+        // (/frame base64) antes de desistir com erro.
+        if (alive && !ac.signal.aborted) {
+          notifyRef.current('Stream multipart indisponível — tentando fallback de polling…');
+          void connectPolling();
+          return;
+        }
+        setSt('error');
+        notifyRef.current(
+          `Não conseguiu se conectar ao Colab (${timedOut ? 'tempo esgotado' : msg}). Verifique se o notebook está ativo e a URL do túnel está correta — o túnel pode ter reiniciado e mudado a URL.`,
+        );
+      }
+    }
+  }, [base, enqueueFrame, setSt, healthCheck, connectPolling]);
+
+  // Inicia a conexão quando o URL é definido.
 
   // Inicia a conexão quando o URL é definido.
   useEffect(() => {
@@ -425,7 +448,7 @@ export function ColabAiPlayer({ url, onNotify, fullscreen = false, landscapeRota
         <canvas
           ref={canvasRef}
           className="max-h-full max-w-full rounded-md bg-black object-contain"
-          style={{ aspectRatio: `${CANVAS_W} / ${CANVAS_H}` }}
+          style={{ imageRendering: 'pixelated' }}
         />
 
         {/* Tela cheia: somente o jogo. Botão flutuante mínimo no canto para acessar o controle. */}
