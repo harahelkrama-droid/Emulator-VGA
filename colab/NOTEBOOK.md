@@ -307,7 +307,22 @@ export class GameEnv {
 
   async resetEpisode() {
     this.host.hardReset();
-    this.host.stepFrames(120);
+    await this.stepFramesAsync(120);
+  }
+
+  /** Yield the event loop so the HTTP server keeps serving requests
+   *  (/health, /frame, /control, /stream.png) while long operations run. */
+  async yield() {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  /** Step frames in chunks, yielding periodically so the event loop stays
+   *  responsive (used by menu configuration / resets — not by the hot loop). */
+  async stepFramesAsync(n, chunk = 60) {
+    for (let i = 0; i < n; i += chunk) {
+      this.host.stepFrames(Math.min(chunk, n - i));
+      await this.yield();
+    }
   }
 
   readPlayer() {
@@ -337,18 +352,22 @@ export class GameEnv {
   }
 
   /** Holds an action for `hold` frames, then releases (idle) for `hold` frames.
-   *  Used for menu navigation: a button "tap" the menu registers per press. */
-  tap(action, hold = 4) {
+   *  Used for menu navigation: a button "tap" the menu registers per press.
+   *  Assíncrono: yield o loop de eventos para o servidor responder a requisições. */
+  async tap(action, hold = 4) {
     this.host.setInput({ ports: [action] });
     this.host.stepFrames(hold);
     this.host.setInput({ ports: [{}] });
     this.host.stepFrames(hold);
+    await this.yield();
   }
 
-  /** Releases all inputs and advances `frames` frames (menu settling). */
-  idle(frames = 4) {
+  /** Releases all inputs and advances `frames` frames (menu settling).
+   *  Assíncrono: yield o loop de eventos para o servidor responder a requisições. */
+  async idle(frames = 4) {
     this.host.setInput({ ports: [{}] });
     this.host.stepFrames(frames);
+    await this.yield();
   }
 
   stepFrames(n) {
@@ -528,25 +547,25 @@ function buildCandidates() {
  *  - Tier 2: fallback — confirma que o jogo SAIU da tela de titulo (gameState
  *    ou roomId nao-zero), mesmo sem confirmar Super (cutscene ainda rodando).
  */
-export function configureMenu(env, log = console.log) {
+export async function configureMenu(env, log = console.log) {
   const SUPER_MISSILE_THRESHOLD = 20;
   const candidates = buildCandidates();
   log(`Configurando menu do X-Fusion (PT-BR + Super) — ${candidates.length} candidatos…`);
 
-  const runCandidate = (taps) => {
+  const runCandidate = async (taps) => {
     env.host.hardReset();
-    env.host.stepFrames(500); // chega a tela de titulo / "PRESS START"
-    for (const [action, hold] of taps) env.tap(action, hold);
+    await env.stepFramesAsync(500); // chega a tela de titulo / "PRESS START"
+    for (const [action, hold] of taps) await env.tap(action, hold);
     // Tenta pular a cutscene de intro (A/Start) e espera o jogo carregar.
-    env.tap(A_BTN, 5);
-    env.tap(START_BTN, 5);
-    env.idle(500);
+    await env.tap(A_BTN, 5);
+    await env.tap(START_BTN, 5);
+    await env.idle(500);
     return env.readResources();
   };
 
   // Tier 1: procura um candidato que confirme Super.
   for (let i = 0; i < candidates.length; i++) {
-    const res = runCandidate(candidates[i]);
+    const res = await runCandidate(candidates[i]);
     const superOk = res.maxMissiles >= SUPER_MISSILE_THRESHOLD;
     log(
       `  candidato ${i + 1}/${candidates.length}: maxMissiles=${res.maxMissiles} ` +
@@ -562,7 +581,7 @@ export function configureMenu(env, log = console.log) {
   // Tier 2: nenhum confirmou Super. Pega o primeiro que pelo menos iniciou o jogo.
   log("Nenhum candidato confirmou Super (possivel cutscene). Tentando detectar inicio do jogo…");
   for (let i = 0; i < candidates.length; i++) {
-    const res = runCandidate(candidates[i]);
+    const res = await runCandidate(candidates[i]);
     const started = res.gameState !== 0 || res.roomId !== 0;
     log(
       `  candidato ${i + 1}/${candidates.length} (tier2): gameState=0x${(res.gameState >>> 0).toString(16)} ` +
@@ -727,13 +746,13 @@ const server = http.createServer((req, res) => {
   if (p === '/control' && req.method === 'POST') {
     let body = '';
     req.on('data', (c) => (body += c));
-    req.on('end', () => {
+    req.on('end', async () => {
       try {
         const { action } = JSON.parse(body || '{}');
         if (action === 'start') running = true;
         else if (action === 'stop') running = false;
         else if (action === 'reset') {
-          env.resetEpisode();
+          await env.resetEpisode();
           prevPos = null;
           frameCount = 0;
         }
@@ -757,7 +776,9 @@ server.listen(PORT, '0.0.0.0', () => {
 
 // Menu automático: define Language=PT-BR e Mode=Super (NG+) no menu do jogo
 // antes de começar a jogar. Verifica via WRAM e faz retry com candidatos.
-const menuResult = configureMenu(env);
+// Assíncrono: yield o loop de eventos, para o servidor continuar atendendo
+// /health, /frame, /control e /stream.png durante a configuração do menu.
+const menuResult = await configureMenu(env);
 if (!menuResult.ok) {
   console.warn('Aviso: configuração do menu não confirmou Super — a IA seguirá, mas verifique o menu.');
 }
@@ -789,7 +810,7 @@ await env.boot();
 
 // Configurar menu (Language=PT-BR, Mode=Super NG+) antes de treinar. As
 // opções sao salvas pelo jogo, entao persistem nos resets de treino.
-const menuRes = configureMenu(env);
+const menuRes = await configureMenu(env);
 console.log(`Menu: ${menuRes.ok ? "PT-BR + Super configurado" : "nao confirmado (continuando)"}`);
 console.log(`Core carregado — treino (skip=${SKIP})`);
 
@@ -804,8 +825,8 @@ const DEFENSIVE = (a) => Boolean(a.b || a.a || (a.left && a.a));
 
 // Garante que o jogo está iniciado (configureMenu tentou; se não, Start).
 if (!menuRes.started) {
-  env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
-  env.idle(500);
+  await env.tap(ACTIONS[14], 8); // ACTIONS[14] = { start: true }
+  await env.idle(500);
 }
 
 for (let ep = 1; ep <= EPISODES; ep++) {
@@ -1294,7 +1315,21 @@ sleep 2
 XFUSION_ROM="/content/public/games/Metroid.sfc" \
   SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 \
   nohup node playtest/server.mjs > /tmp/ai-server.log 2>&1 &
-sleep 8
+
+# Espera o servidor responder /health (boot + configuração do menu yield o
+# loop de eventos, então /health responde mesmo durante o menu).
+echo "Aguardando o servidor ficar pronto (/health)..."
+READY=0
+for i in $(seq 1 60); do
+  if curl -s -m 2 http://localhost:8000/health | grep -q '"ok"'; then READY=1; break; fi
+  sleep 2
+done
+if [ "$READY" != "1" ]; then
+  echo "Servidor não respondeu /health em 120s. Último log do servidor:"
+  tail -30 /tmp/ai-server.log
+else
+  echo "Servidor pronto (/health respondeu em ${i}x2s)."
+fi
 echo "--- /health local ---"; curl -s http://localhost:8000/health; echo
 echo "--- /state (menu/Super) ---"; curl -s http://localhost:8000/state; echo
 

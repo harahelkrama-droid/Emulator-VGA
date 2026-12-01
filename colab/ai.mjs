@@ -45,7 +45,22 @@ export class GameEnv {
 
   async resetEpisode() {
     this.host.hardReset();
-    this.host.stepFrames(120);
+    await this.stepFramesAsync(120);
+  }
+
+  /** Yield the event loop so the HTTP server keeps serving requests
+   *  (/health, /frame, /control, /stream.png) while long operations run. */
+  async yield() {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  /** Step frames in chunks, yielding periodically so the event loop stays
+   *  responsive (used by menu configuration / resets — not by the hot loop). */
+  async stepFramesAsync(n, chunk = 60) {
+    for (let i = 0; i < n; i += chunk) {
+      this.host.stepFrames(Math.min(chunk, n - i));
+      await this.yield();
+    }
   }
 
   readPlayer() {
@@ -75,18 +90,22 @@ export class GameEnv {
   }
 
   /** Holds an action for `hold` frames, then releases (idle) for `hold` frames.
-   *  Used for menu navigation: a button "tap" the menu registers per press. */
-  tap(action, hold = 4) {
+   *  Used for menu navigation: a button "tap" the menu registers per press.
+   *  Assíncrono: yield o loop de eventos para o servidor responder a requisições. */
+  async tap(action, hold = 4) {
     this.host.setInput({ ports: [action] });
     this.host.stepFrames(hold);
     this.host.setInput({ ports: [{}] });
     this.host.stepFrames(hold);
+    await this.yield();
   }
 
-  /** Releases all inputs and advances `frames` frames (menu settling). */
-  idle(frames = 4) {
+  /** Releases all inputs and advances `frames` frames (menu settling).
+   *  Assíncrono: yield o loop de eventos para o servidor responder a requisições. */
+  async idle(frames = 4) {
     this.host.setInput({ ports: [{}] });
     this.host.stepFrames(frames);
+    await this.yield();
   }
 
   stepFrames(n) {
@@ -266,25 +285,25 @@ function buildCandidates() {
  *  - Tier 2: fallback — confirma que o jogo SAIU da tela de titulo (gameState
  *    ou roomId nao-zero), mesmo sem confirmar Super (cutscene ainda rodando).
  */
-export function configureMenu(env, log = console.log) {
+export async function configureMenu(env, log = console.log) {
   const SUPER_MISSILE_THRESHOLD = 20;
   const candidates = buildCandidates();
   log(`Configurando menu do X-Fusion (PT-BR + Super) — ${candidates.length} candidatos…`);
 
-  const runCandidate = (taps) => {
+  const runCandidate = async (taps) => {
     env.host.hardReset();
-    env.host.stepFrames(500); // chega a tela de titulo / "PRESS START"
-    for (const [action, hold] of taps) env.tap(action, hold);
+    await env.stepFramesAsync(500); // chega a tela de titulo / "PRESS START"
+    for (const [action, hold] of taps) await env.tap(action, hold);
     // Tenta pular a cutscene de intro (A/Start) e espera o jogo carregar.
-    env.tap(A_BTN, 5);
-    env.tap(START_BTN, 5);
-    env.idle(500);
+    await env.tap(A_BTN, 5);
+    await env.tap(START_BTN, 5);
+    await env.idle(500);
     return env.readResources();
   };
 
   // Tier 1: procura um candidato que confirme Super.
   for (let i = 0; i < candidates.length; i++) {
-    const res = runCandidate(candidates[i]);
+    const res = await runCandidate(candidates[i]);
     const superOk = res.maxMissiles >= SUPER_MISSILE_THRESHOLD;
     log(
       `  candidato ${i + 1}/${candidates.length}: maxMissiles=${res.maxMissiles} ` +
@@ -300,7 +319,7 @@ export function configureMenu(env, log = console.log) {
   // Tier 2: nenhum confirmou Super. Pega o primeiro que pelo menos iniciou o jogo.
   log("Nenhum candidato confirmou Super (possivel cutscene). Tentando detectar inicio do jogo…");
   for (let i = 0; i < candidates.length; i++) {
-    const res = runCandidate(candidates[i]);
+    const res = await runCandidate(candidates[i]);
     const started = res.gameState !== 0 || res.roomId !== 0;
     log(
       `  candidato ${i + 1}/${candidates.length} (tier2): gameState=0x${(res.gameState >>> 0).toString(16)} ` +

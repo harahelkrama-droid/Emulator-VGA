@@ -124,7 +124,21 @@ sleep 2
 XFUSION_ROM="/content/public/games/Metroid.sfc" \\
   SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 \\
   nohup node playtest/server.mjs > /tmp/ai-server.log 2>&1 &
-sleep 8
+
+# Espera o servidor responder /health (boot + configuração do menu yield o
+# loop de eventos, então /health responde mesmo durante o menu).
+echo "Aguardando o servidor ficar pronto (/health)..."
+READY=0
+for i in $(seq 1 60); do
+  if curl -s -m 2 http://localhost:8000/health | grep -q '"ok"'; then READY=1; break; fi
+  sleep 2
+done
+if [ "$READY" != "1" ]; then
+  echo "Servidor não respondeu /health em 120s. Último log do servidor:"
+  tail -30 /tmp/ai-server.log
+else
+  echo "Servidor pronto (/health respondeu em \${i}x2s)."
+fi
 echo "--- /health local ---"; curl -s http://localhost:8000/health; echo
 echo "--- /state (menu/Super) ---"; curl -s http://localhost:8000/state; echo
 
