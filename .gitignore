@@ -19,6 +19,6 @@ analysis-tmp/
 video-analysis/
 image-search/
 
-# Notebook do Google Colab (contém código de IA para treinamento headless).
-# O repo mantém apenas o emulador limpo; o notebook é uploadado manualmente no Colab.
-colab/
+# Notebook do Google Colab (código de IA). Reposídorio no GitHub para acesso e
+# versionamento; o notebook roda no Colab, não no build do site.
+# (colab/ agora é rastreado — removido do gitignore para manter o código acessível.)

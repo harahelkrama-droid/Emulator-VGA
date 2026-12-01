@@ -1,0 +1,290 @@
+import { LibretroHost } from "romdev-core-host";
+import * as platform from "romdev-platform-snes";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFileSync, writeFileSync } from "node:fs";
+import { readResources, readEnemies, nearestEnemy, WRAM } from "./wramSensor.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+// X-Fusion ROM completo (Metroid.sfc). Override com a variável XFUSION_ROM.
+export const ROM = process.env.XFUSION_ROM || path.join(ROOT, "public/games/Metroid.sfc");
+
+const OFF_X = 0x01fd9, OFF_Y = 0x01fdb;
+const RAM_READ_OFFSET = 0x01fd0;
+const RAM_READ_LEN = 16;
+
+// Reads a SNES WRAM window by reconstructing absolute offsets (the core's
+// system_ram base is 0x000000; these 2-byte LE addresses are absolute).
+function absoluteBlock(host, offset, len) {
+  const raw = host.readMemory("system_ram", offset, len);
+  const full = new Uint8Array(offset + len);
+  full.set(raw, offset);
+  return full;
+}
+
+const RES_OFFSET = 0x0780;
+const RES_LEN = 0x0900;
+const ENEMY_OFFSET = WRAM.enemyBase;
+const ENEMY_LEN = WRAM.enemySlots * WRAM.enemySlotSize;
+
+export class GameEnv {
+  constructor() {
+    this.host = new LibretroHost();
+    this.coreLoaded = false;
+  }
+
+  async boot() {
+    await this.host.loadCore(platform.core.jsPath, platform.core.wasmPath);
+    await this.host.loadMedia({ platform: "snes", path: ROM });
+    this.coreLoaded = true;
+    // Super Metroid takes ~360 frames to reach its title screen. Boot long
+    // enough that the first streamed frame is already a real image (not black).
+    this.host.stepFrames(420);
+  }
+
+  async resetEpisode() {
+    this.host.hardReset();
+    this.host.stepFrames(120);
+  }
+
+  readPlayer() {
+    const ram = this.host.readMemory("system_ram", RAM_READ_OFFSET, RAM_READ_LEN);
+    const ox = OFF_X - RAM_READ_OFFSET, oy = OFF_Y - RAM_READ_OFFSET;
+    return {
+      x: (ram[ox] << 8) | ram[ox + 1],
+      y: (ram[oy] << 8) | ram[oy + 1],
+    };
+  }
+
+  readResources() {
+    return readResources(absoluteBlock(this.host, RES_OFFSET, RES_LEN));
+  }
+
+  readEnemies() {
+    return readEnemies(absoluteBlock(this.host, ENEMY_OFFSET, ENEMY_LEN));
+  }
+
+  nearestEnemy(sx, sy) {
+    return nearestEnemy(this.readEnemies(), sx, sy);
+  }
+
+  step(action) {
+    this.host.setInput({ ports: [action] });
+    this.host.stepFrames(1);
+  }
+
+  /** Holds an action for `hold` frames, then releases (idle) for `hold` frames.
+   *  Used for menu navigation: a button "tap" the menu registers per press. */
+  tap(action, hold = 4) {
+    this.host.setInput({ ports: [action] });
+    this.host.stepFrames(hold);
+    this.host.setInput({ ports: [{}] });
+    this.host.stepFrames(hold);
+  }
+
+  /** Releases all inputs and advances `frames` frames (menu settling). */
+  idle(frames = 4) {
+    this.host.setInput({ ports: [{}] });
+    this.host.stepFrames(frames);
+  }
+
+  stepFrames(n) {
+    this.host.stepFrames(n);
+  }
+
+  // screenshot() returns { width, height, pngBase64 } — a base64 PNG string.
+  screenshot() {
+    return this.host.screenshot();
+  }
+
+  get frameCount() {
+    return this.host.getStatus().frameCount;
+  }
+}
+
+export class QLearningAgent {
+  constructor({ tileSize = 16, gamma = 0.95, alpha = 0.2, eps = 0.3 } = {}) {
+    this.tileSize = tileSize;
+    this.gamma = gamma;
+    this.alpha = alpha;
+    this.eps = eps;
+    this.q = new Map();
+    this.stateCount = 0;
+  }
+
+  key(tx, ty, dir) {
+    this.stateCount = Math.max(this.stateCount, this.q.size + 1);
+    return `${tx},${ty},${dir}`;
+  }
+
+  qFor(state) {
+    const k = this.key(state.tileX, state.tileY, state.dir);
+    if (!this.q.has(k)) this.q.set(k, new Float32Array(ACTIONS.length));
+    return [k, this.q.get(k)];
+  }
+
+  discretize(pos, prevPos) {
+    const tileX = Math.floor(pos.x / this.tileSize);
+    const tileY = Math.floor(pos.y / this.tileSize);
+    let dir = "idle";
+    if (prevPos) {
+      const dx = pos.x - prevPos.x, dy = pos.y - prevPos.y;
+      if (Math.abs(dx) >= Math.abs(dy)) dir = dx > 0 ? "E" : "W";
+      else if (Math.abs(dy) > 0) dir = dy > 0 ? "S" : "N";
+    }
+    return { tileX, tileY, dir };
+  }
+
+  act(state, train = true) {
+    const [, qv] = this.qFor(state);
+    if (train && Math.random() < this.eps) return Math.floor(Math.random() * qv.length);
+    let best = 0;
+    for (let i = 1; i < qv.length; i++) if (qv[i] > qv[best]) best = i;
+    return best;
+  }
+
+  learn(state, action, reward, nextState) {
+    const [, qv] = this.qFor(state);
+    const [, qvNext] = this.qFor(nextState);
+    let bestNext = -Infinity;
+    for (let i = 0; i < qvNext.length; i++) bestNext = Math.max(bestNext, qvNext[i]);
+    qv[action] += this.alpha * (reward + this.gamma * bestNext - qv[action]);
+  }
+}
+
+export const ACTIONS = [
+  { up: true }, { down: true }, { left: true }, { right: true },
+  { a: true }, { b: true }, { x: true }, { y: true },
+  { right: true, b: true }, { left: true, a: true }, { down: true, b: true },
+  { select: true }, { up: true, b: true }, {}, { start: true },
+];
+
+export const ACTION_NAMES = ACTIONS.map((a) => {
+  if (a.select) return "select";
+  if (a.start) return "start";
+  if (a.down && a.b) return "morph(down+b)";
+  if (a.left && a.a) return "back-fire";
+  if (a.right && a.b) return "run-jump";
+  if (a.up && a.b) return "up-jump";
+  return Object.keys(a)[0] ?? "idle";
+});
+
+export function savePolicy(agent, filePath) {
+  const obj = {};
+  for (const [k, v] of agent.q) obj[k] = Array.from(v);
+  writeFileSync(filePath, JSON.stringify(obj));
+}
+
+export function loadPolicy(filePath) {
+  const agent = new QLearningAgent({ eps: 0 });
+  const obj = JSON.parse(readFileSync(filePath, "utf8"));
+  for (const k of Object.keys(obj)) {
+    const row = Float32Array.from({ length: ACTIONS.length }, (_, i) => obj[k][i] ?? 0);
+    agent.q.set(k, row);
+  }
+  return agent;
+}
+
+// ---------------------------------------------------------------------------
+// Menu auto-configuration (Super Metroid: X-Fusion)
+// ---------------------------------------------------------------------------
+// Goal: open the in-game menu, set Language = PT-BR and Mode = Super (NG+),
+// then start the game. Super (NG+) is verifiable via WRAM: Samus starts with
+// all major upgrades, so maxMissiles / itemsMask are high. We try candidate
+// button sequences and keep the first that yields Super mode — that also
+// confirms the menu layout/order is correct.
+//
+// Calibration note: the exact menu order/press counts depend on the real
+// X-Fusion menu. If no candidate confirms Super mode, adjust ORDERS / the
+// press counts below (or send the menu screenshot to fine-tune).
+
+const DPAD = { up: { up: true }, down: { down: true }, left: { left: true }, right: { right: true } };
+const A_BTN = { a: true };
+const START_BTN = { start: true };
+const TAP = (a, hold = 4) => [a, hold];
+
+// Mode order (X-Fusion): Super, Easy, Normal, Hard, Omega, X-Mode.
+// Default is Normal (index 2). To reach Super (index 0):
+//   up   -> Normal(2) -> Hard(3) -> Omega(4) -> X-Mode(5) -> Super(0)  => 4 presses
+//   down -> Normal(2) -> Easy(1) -> Super(0)                          => 2 presses
+// Language order (README): English, French, Japanese, German, Italian,
+// Spanish, PT-BR, Russian, Simp. Chinese, Trad. Chinese. Default English(0).
+// To reach PT-BR(6): down 6 (or up 4).
+const MODE_PRESETS = { up: 4, down: 2 };
+const LANG_PRESETS = { up: 4, down: 6 };
+
+function buildSequence({ order, modeDir, langDir, confirm }) {
+  const modeIdx = order.indexOf("mode");
+  const langIdx = order.indexOf("language");
+  const startIdx = order.indexOf("start");
+  const modeAct = modeDir === "up" ? DPAD.up : DPAD.down;
+  const langAct = langDir === "up" ? DPAD.up : DPAD.down;
+  const conf = confirm === "a" ? A_BTN : START_BTN;
+  const taps = [];
+
+  // Open the menu from the title screen.
+  taps.push(TAP(START_BTN, 6));
+
+  // Navigate to Mode and set Super (NG+).
+  for (let i = 0; i < modeIdx; i++) taps.push(TAP(DPAD.right));
+  for (let i = 0; i < MODE_PRESETS[modeDir]; i++) taps.push(TAP(modeAct));
+
+  // Navigate to Language and set PT-BR.
+  const toLang = langIdx - modeIdx;
+  for (let i = 0; i < Math.abs(toLang); i++) taps.push(TAP(toLang > 0 ? DPAD.right : DPAD.left));
+  for (let i = 0; i < LANG_PRESETS[langDir]; i++) taps.push(TAP(langAct));
+
+  // Navigate to Start Game and confirm.
+  const toStart = startIdx - langIdx;
+  for (let i = 0; i < Math.abs(toStart); i++) taps.push(TAP(toStart > 0 ? DPAD.right : DPAD.left));
+  taps.push(TAP(conf, 6));
+  return taps;
+}
+
+function buildCandidates() {
+  const orders = [
+    ["mode", "language", "controller", "special", "start"],
+    ["language", "mode", "controller", "special", "start"],
+  ];
+  const out = [];
+  for (const order of orders) {
+    for (const modeDir of ["up", "down"]) {
+      for (const langDir of ["down", "up"]) {
+        out.push(buildSequence({ order, modeDir, langDir, confirm: "start" }));
+      }
+    }
+  }
+  return out;
+}
+
+/** Runs the menu-configuration routine. Returns { ok, candidate, res }.
+ *  Super (NG+) is confirmed when maxMissiles/itemsMask are high after start. */
+export function configureMenu(env, log = console.log) {
+  const SUPER_MISSILE_THRESHOLD = 20;
+  const candidates = buildCandidates();
+  log(`Configurando menu do X-Fusion (PT-BR + Super) — ${candidates.length} candidatos…`);
+
+  for (let i = 0; i < candidates.length; i++) {
+    // Back to title screen for each attempt.
+    env.host.hardReset();
+    env.host.stepFrames(200);
+    for (const [action, hold] of candidates[i]) env.tap(action, hold);
+    // Let the game boot into play (skip past intro if it advances automatically).
+    env.idle(240);
+
+    const res = env.readResources();
+    const superOk = res.maxMissiles >= SUPER_MISSILE_THRESHOLD;
+    log(
+      `  candidato ${i + 1}/${candidates.length}: maxMissiles=${res.maxMissiles} ` +
+        `itemsMask=0x${(res.itemsMask >>> 0).toString(16)} room=0x${(res.roomId >>> 0).toString(16)} ` +
+        `-> ${superOk ? "SUPER ✅" : "não"}`,
+    );
+    if (superOk) {
+      log(`Menu configurado (candidato ${i + 1}): Language=PT-BR, Mode=Super (NG+).`);
+      return { ok: true, candidate: i, res };
+    }
+  }
+  log("Nenhum candidato confirmou Mode=Super. Revisar o menu manualmente / ajustar ORDERS.");
+  return { ok: false };
+}
