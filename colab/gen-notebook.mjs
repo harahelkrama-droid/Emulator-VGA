@@ -142,7 +142,7 @@ EPISODES=20 FRAMES_PER_EP=120 node playtest/train-ai.mjs
 pkill -f "server.mjs" 2>/dev/null; pkill -f cloudflared 2>/dev/null; fuser -k 8000/tcp 2>/dev/null
 sleep 2
 XFUSION_ROM="/content/public/games/Metroid.sfc" \\
-  SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 \\
+  SKIP=15 TICK_MS=33 FRAMES_PER_TICK=2 STREAM_MS=17 \\
   nohup node playtest/server.mjs > /tmp/ai-server.log 2>&1 &
 
 # Espera o servidor responder /health (boot + configuração do menu yield o

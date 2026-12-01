@@ -412,6 +412,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               url={aiUrl.trim()}
               onNotify={onNotify}
               fullscreen={isFullscreen}
+              landscapeRotated={isFullscreen && isPortraitViewport}
               onStatus={(s) => {
                 if (s === 'connecting') {
                   setFootMessage('IA Colab conectando… (o emulador local está pausado)');
