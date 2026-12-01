@@ -167,13 +167,20 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         // Fallback em navegadores que bloqueiam fullscreen programático
       }
     }
-    try {
-      const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
-      if (orientation && typeof orientation.lock === 'function') {
+    // Trava a orientação PAISAGEM (jogo em tela cheia horizontal). Retesta
+    // uma vez se o navegador rejeitar; se ainda falhar, o CSS
+    // (fs-landscape-rotated) rotaciona o jogo para paisagem automaticamente.
+    const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
+    if (orientation && typeof orientation.lock === 'function') {
+      try {
         await orientation.lock('landscape');
+      } catch {
+        try {
+          await orientation.lock('landscape');
+        } catch {
+          // Sem lock nativo: a classe CSS trata a rotação.
+        }
       }
-    } catch {
-      // Caso o dispositivo não suporte lock() nativo, a classe CSS rotaciona para paisagem automaticamente
     }
     setIsPortraitViewport(window.innerHeight > window.innerWidth);
   };
@@ -396,7 +403,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               isFullscreen
                 ? isPortraitViewport
                   ? 'fs-landscape-rotated shrink-0'
-                  : 'h-full w-full max-w-[133.33vh]'
+                  : 'fs-landscape-fill'
                 : ''
             }`}
           />
