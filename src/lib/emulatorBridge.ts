@@ -6,6 +6,7 @@ interface EJSGameManager {
   simulateInput?: (player: number, index: number, value: number) => void;
   toggleMainLoop?: (running: number) => void;
   restart?: () => void;
+  getFrameNum?: () => number;
 }
 
 interface EJSEmulatorInstance {
@@ -48,7 +49,174 @@ export const KEYBOARD_MAP: Record<Exclude<GameKey, 'NONE'>, { key: string; code:
   R: { key: 'e', code: 'KeyE', keyCode: 69, ejsIndex: 11 },
 };
 
-let currentHeldKeys = new Set<Exclude<GameKey, 'NONE'>>();
+// Teclas atualmente pressionadas (para entradas diferenciais contínuas).
+const heldKeys = new Set<Exclude<GameKey, 'NONE'>>();
+
+// Formatos de ROM aceitos.
+export const ROM_FORMATS = ['gba', 'sfc', 'smc', 'fig', 'swc', 'bs', 'zip', '7z'] as const;
+
+/** Detecta o formato de uma ROM a partir do nome do arquivo (não do URL blob:). */
+export function detectRomFormat(fileName: string): string | null {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  return (ROM_FORMATS as readonly string[]).includes(ext) ? ext : null;
+}
+
+/** Determina o núcleo do EmulatorJS para um formato: 'gba' para .gba, 'snes' para os demais. */
+export function coreForFormat(format: string): 'gba' | 'snes' {
+  return format === 'gba' ? 'gba' : 'snes';
+}
+
+/**
+ * Proteção contra WakeLock em iframes restritos: envolve
+ * `WakeLock.prototype.request` e `navigator.wakeLock.request` com fallback via
+ * `Object.defineProperty`, retornando uma Promise resolvida com um sentinel
+ * no-op quando o recurso está bloqueado. Evita erros de console/página.
+ */
+let wakeLockSafeInstalled = false;
+export function ensureSafeWakeLock(): void {
+  if (typeof window === 'undefined' || wakeLockSafeInstalled) return;
+  wakeLockSafeInstalled = true;
+
+  const isAllowed = (): boolean => {
+    try {
+      const pp = (document as unknown as { permissionsPolicy?: { allowsFeature?: (f: string) => boolean } })
+        .permissionsPolicy;
+      if (pp && typeof pp.allowsFeature === 'function') {
+        return pp.allowsFeature('screen-wake-lock');
+      }
+    } catch {
+      // Ignore
+    }
+    return true; // assume permitido se não puder verificar
+  };
+
+  const noopSentinel = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    onstatechange: null,
+    state: 'released',
+  };
+
+  const safeRequest = (): Promise<unknown> => {
+    if (!isAllowed()) return Promise.resolve(noopSentinel);
+    try {
+      const wl = navigator as unknown as { wakeLock?: { request: () => Promise<unknown> } };
+      if (wl?.wakeLock?.request) return wl.wakeLock.request();
+    } catch {
+      return Promise.resolve(noopSentinel);
+    }
+    return Promise.resolve(noopSentinel);
+  };
+
+  try {
+    const WakeLockCtor = (window as unknown as { WakeLock?: { prototype: { request: unknown } } }).WakeLock;
+    if (WakeLockCtor && WakeLockCtor.prototype && 'request' in WakeLockCtor.prototype) {
+      const proto = WakeLockCtor.prototype as { request: unknown };
+      const orig = proto.request;
+      proto.request = function (this: unknown): Promise<unknown> {
+        if (!isAllowed()) return Promise.resolve(noopSentinel);
+        try {
+          return (orig as (this: unknown) => Promise<unknown>).call(this);
+        } catch {
+          return Promise.resolve(noopSentinel);
+        }
+      } as typeof proto.request;
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    Object.defineProperty(navigator, 'wakeLock', {
+      configurable: true,
+      get() {
+        return { request: safeRequest };
+      },
+    });
+  } catch {
+    // Ignore se já definido ou não configurável
+  }
+
+  // Zera erros de console/página de rejected WakeLock.
+  window.addEventListener('unhandledrejection', (e: PromiseRejectionEvent) => {
+    const reason = (e as unknown as { reason?: unknown }).reason;
+    if (reason && typeof reason === 'object' && 'name' in reason) {
+      const name = String((reason as { name?: unknown }).name ?? '');
+      if (name.toLowerCase().includes('wakelock')) {
+        e.preventDefault();
+      }
+    }
+  });
+}
+
+/**
+ * Entradas diferenciais contínuas: mantém um Set das teclas pressionadas e
+ * envia via `gameManager.simulateInput` apenas o delta (soltar só o que saiu,
+ * pressionar só o que entrou). Evita picotar corrida, pulo e direção.
+ */
+export function syncGameInputs(desired: readonly GameKey[]): void {
+  const desiredSet = new Set(desired.filter((k) => k !== 'NONE'));
+
+  // Solta teclas que não estão mais desejadas.
+  for (const key of [...heldKeys]) {
+    if (!desiredSet.has(key)) {
+      sendGameInput(key, false);
+      heldKeys.delete(key);
+    }
+  }
+  // Pressiona teclas que são novas.
+  for (const key of desiredSet) {
+    if (!heldKeys.has(key)) {
+      sendGameInput(key, true);
+      heldKeys.add(key);
+    }
+  }
+}
+
+/** Libera todas as teclas pressionadas (limpa o estado de entrada diferencial). */
+export function releaseAllGameInputs(): void {
+  for (const key of [...heldKeys]) {
+    sendGameInput(key, false);
+  }
+  heldKeys.clear();
+}
+
+/** Retorna o número do frame atual do núcleo (se disponível). */
+export function getEmulatorFrameNum(): number {
+  const gm = getEmulatorGameManager();
+  if (gm && typeof gm.getFrameNum === 'function') {
+    try {
+      const n = gm.getFrameNum();
+      return typeof n === 'number' ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+/** Obtém o canvas de renderização do EmulatorJS (para visão computacional). */
+export function getEmulatorCanvas(): HTMLCanvasElement | null {
+  const mount = document.getElementById('emulator');
+  if (!mount) return null;
+  const canvas = mount.querySelector('canvas');
+  return canvas instanceof HTMLCanvasElement ? canvas : null;
+}
+
+/** Controla o avanço rápido do núcleo (se o gameManager suporta). */
+export function setFastForward(on: boolean): void {
+  const gm = getEmulatorGameManager();
+  if (gm && typeof gm.toggleMainLoop === 'function') {
+    try {
+      gm.toggleMainLoop(on ? 0 : 1);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 // O runtime do EmulatorJS (loader.js + emulator.min.js) declara const globais
 // no escopo do script clássico; reinjetar o arquivo em um remount causa
 // "SyntaxError: Identifier já declarado" e aborta o núcleo. Uma vez carregado,
@@ -81,13 +249,6 @@ export function getEmulatorGameManager(): EJSGameManager | null {
 export function isEmulatorReady(): boolean {
   const gm = getEmulatorGameManager();
   return Boolean(gm && typeof gm.getState === 'function' && window.EJS_emulator?.started);
-}
-
-export function releaseAllGameInputs(): void {
-  for (const key of currentHeldKeys) {
-    sendGameInput(key, false);
-  }
-  currentHeldKeys.clear();
 }
 
 export function restartEmulatorGame(): boolean {
@@ -131,19 +292,20 @@ export function mountEmulator(options: {
   onReady: () => void;
   onError: (message: string) => void;
 }): () => void {
-  const ext = options.fileName.split('.').pop()?.toLowerCase() ?? '';
-  if (!['gba', 'sfc', 'smc'].includes(ext)) {
-    options.onError('Formato não suportado. Use arquivos .gba, .sfc ou .smc.');
+  const format = detectRomFormat(options.fileName);
+  if (!format) {
+    options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc, .fig, .swc, .bs, .zip ou .7z.');
     return () => {};
   }
 
   let cancelled = false;
   ensureWebGLPreserveBuffer();
+  ensureSafeWakeLock();
   destroyEmulator();
 
   options.mountElement.innerHTML = '<div id="emulator"></div>';
   window.EJS_player = '#emulator';
-  window.EJS_core = ext === 'gba' ? 'gba' : 'snes';
+  window.EJS_core = coreForFormat(format);
   window.EJS_gameUrl = options.gameUrl;
   // Runtime e núcleos servidos localmente em /data (vendor do EmulatorJS),
   // com fallbacks de CDN apenas para o loader. Caminho relativo para funcionar
@@ -251,6 +413,10 @@ export function sendGameInput(key: GameKey, pressed: boolean): void {
   if (key === 'NONE') return;
   const mapping = KEYBOARD_MAP[key];
   if (!mapping) return;
+
+  // Rastreia o estado pressionado para entradas diferenciais / liberação.
+  if (pressed) heldKeys.add(key);
+  else heldKeys.delete(key);
 
   const gm = getEmulatorGameManager();
   if (gm && typeof gm.simulateInput === 'function') {

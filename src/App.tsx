@@ -49,14 +49,15 @@ export default function App() {
   const handleOpenLocalRom = (file: File | undefined) => {
     if (!file) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    if (!['gba', 'sfc', 'smc'].includes(ext)) {
-      notify('Formato inválido. Selecione um arquivo .gba, .sfc ou .smc.');
+    if (!['gba', 'sfc', 'smc', 'fig', 'swc', 'bs', 'zip', '7z'].includes(ext)) {
+      notify('Formato inválido. Selecione um arquivo .gba, .sfc, .smc, .fig, .swc, .bs, .zip ou .7z.');
       return;
     }
     const blobUrl = URL.createObjectURL(file);
     const localItem: GameItem = {
       title: file.name.replace(/\.[^.]+$/, ''),
       file: blobUrl,
+      fileName: file.name,
       description: 'ROM carregada diretamente do seu aparelho.',
       isLocalBlob: true,
     };
@@ -135,7 +136,7 @@ export default function App() {
               Abrir ROM
               <input
                 type="file"
-                accept=".gba,.sfc,.smc"
+                accept=".gba,.sfc,.smc,.zip,.7z,.fig,.swc,application/octet-stream,*/*"
                 className="hidden"
                 onChange={(e) => {
                   handleOpenLocalRom(e.target.files?.[0]);
@@ -153,7 +154,8 @@ export default function App() {
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#94a3bf] sm:text-base">
             Jogue no celular, notebook ou PC com teclado, controle de toque e save states salvos neste
-            navegador. Sem dependências de API e sem jogador automático — é você no controle.
+            navegador. Inclui uma IA autônoma 100% interna — treina e joga em cima do EmulatorJS, sem
+            backend e sem API externa. O controle manual sempre disponível.
           </p>
         </section>
 
