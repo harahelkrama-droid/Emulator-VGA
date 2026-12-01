@@ -50,8 +50,13 @@
 #emulator-mount canvas {
   max-width: 100% !important;
   max-height: 100% !important;
+  width: auto !important;
+  height: auto !important;
   object-fit: contain !important;
+  display: block !important;
   margin: auto !important;
+  align-self: center !important;
+  justify-self: center !important;
 }
 
 /* Tela cheia em modo paisagem limpo: oculta controles flutuantes/virtuais sobre o jogo */
@@ -73,27 +78,35 @@
 }
 
 /* Rotação para paisagem quando o visor está em retrato (celular em
-   portrait): o jogo vira 90° e preenche a tela na horizontal. */
+   portrait): o jogo vira 90° e preenche a tela na horizontal. Centralização
+   por inset+margin para garantir simetria (sem empurrar para um lado). */
 .fs-landscape-rotated {
   position: fixed !important;
-  top: 50% !important;
-  left: 50% !important;
+  inset: 0 !important;
   width: 100dvh !important;
   height: 100dvw !important;
   max-width: none !important;
   max-height: none !important;
-  transform: translate(-50%, -50%) rotate(90deg) !important;
+  margin: auto !important;
+  transform: rotate(90deg) !important;
   transform-origin: center center !important;
   background: #000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
 }
 
-/* Visor já em paisagem (landscape): o jogo preenche a tela sem rotação. */
+/* Visor já em paisagem (landscape): o jogo mantém a proporção 4:3,
+   centralizado, com faixas pretas SIMETÉRICAS nas laterais (não empurrado). */
 .fs-landscape-fill {
   height: 100% !important;
   width: 100% !important;
   max-width: 133.33vh !important;
   max-height: 100dvh !important;
   margin: 0 auto !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
