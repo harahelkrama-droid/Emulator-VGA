@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, Gamepad2 } from 'lucide-react';
+import { Bot, FolderOpen, Gamepad2 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
+import { loadColabUrl } from './lib/colabUrlStore';
 import type { GameItem } from './types/emulator';
 
 function formatSystem(file: string): string {
@@ -77,6 +78,28 @@ export default function App() {
     }, 60);
   };
 
+  // Botão "Jogar com IA": 1 clique conecta ao Colab (URL salva) e entra em tela cheia.
+  const handlePlayWithAi = () => {
+    const url = loadColabUrl();
+    if (!url) {
+      notify('Configure a URL do Colab primeiro: abra um jogo → "IA Jogar (Colab)" → cole a URL → "Salvar URL".');
+      return;
+    }
+    const game = games[0];
+    if (!game) {
+      notify('Adicione uma ROM para jogar com a IA.');
+      return;
+    }
+    // O player lê o hash #colab=<url> e ativa a IA sozinho (com tela cheia).
+    window.location.hash = `#colab=${encodeURIComponent(url)}`;
+    setModalGame(null);
+    setActiveGame(game);
+    setActiveSection('player');
+    window.setTimeout(() => {
+      document.getElementById('active-player')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+
   return (
     <div className="min-h-dvh bg-[#090e1a] text-[#eef3fb]">
       <div className="mx-auto max-w-6xl px-4 pb-16 pt-4 sm:px-6">
@@ -129,7 +152,15 @@ export default function App() {
             </a>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePlayWithAi}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#6ee7b7]/50 bg-[#6ee7b7]/10 px-4 py-2 text-xs font-bold text-[#6ee7b7] whitespace-nowrap transition-transform hover:brightness-110 active:scale-[0.98]"
+            >
+              <Bot className="h-4 w-4" />
+              Jogar com IA
+            </button>
             <label className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl bg-[#6ee7b7] px-4 py-2 text-xs font-bold text-[#07151a] whitespace-nowrap transition-transform hover:brightness-105 active:scale-[0.98]">
               <FolderOpen className="h-4 w-4" />
               Abrir ROM
