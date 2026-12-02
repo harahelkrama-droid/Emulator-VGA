@@ -80,7 +80,10 @@ const BLOCK_LETTER: Record<BlockKind, string> = {
 };
 
 /** Analisa o cenário atual a partir do snapshot WRAM. */
-export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
+export function analyzeScene(
+  snap: WramSnapshot | null,
+  avoid?: { tx: number; ty: number; radius: number },
+): SceneAnalysis {
   const empty: SceneAnalysis = {
     roomWidth: 0,
     roomHeight: 0,
@@ -142,9 +145,21 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
   const isGoalTile = (kind: BlockKind): boolean =>
     kind === 'door' || kind === 'shot' || kind === 'bomb' || kind === 'crumble';
 
+  const isAvoidedGoal = (idx: number): boolean => {
+    if (!avoid) return false;
+    const gx = idx % roomWidth;
+    const gy = (idx / roomWidth) | 0;
+    const dx = gx - avoid.tx;
+    const dy = gy - avoid.ty;
+    return dx * dx + dy * dy <= avoid.radius * avoid.radius;
+  };
+
   // BFS de custo unitário: a primeira meta encontrada é a mais próxima. Na
   // primeira passada evita hazards; se não houver caminho, permite cruzá-los.
-  const findPath = (allowHazard: boolean): { prev: Int32Array; dist: Int32Array; goal: number } | null => {
+  const findPath = (
+    allowHazard: boolean,
+    useAvoid: boolean,
+  ): { prev: Int32Array; dist: Int32Array; goal: number } | null => {
     if (!inBounds) return null;
     const dist = new Int32Array(totalTiles).fill(-1);
     const prev = new Int32Array(totalTiles).fill(-1);
@@ -153,7 +168,7 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     let head = 0;
     while (head < queue.length) {
       const cur = queue[head++];
-      if (cur !== startIdx && isGoalTile(grid[cur])) {
+      if (cur !== startIdx && isGoalTile(grid[cur]) && (!useAvoid || !isAvoidedGoal(cur))) {
         return { prev, dist, goal: cur };
       }
       const cx = cur % roomWidth;
@@ -176,7 +191,9 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     return null;
   };
 
-  const path = findPath(false) ?? findPath(true);
+  const path = avoid
+    ? findPath(false, true) ?? findPath(true, true) ?? findPath(false, false) ?? findPath(true, false)
+    : findPath(false, false) ?? findPath(true, false);
 
   let nearestDoor: { tx: number; ty: number } | null = null;
   let nearestSecret: SecretPassage | null = null;

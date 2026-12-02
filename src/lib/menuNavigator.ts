@@ -152,7 +152,7 @@ export function observe(vision: VisionData | null, gameState: number): ScreenObs
  * (`languageTarget`), então trocar a lista de idiomas é mudar uma constante —
  * não reescrever um roteiro.
  */
-function scheduleFor(phase: MenuPhase, plan: { languageTarget: number }): MenuKey[] {
+function scheduleFor(phase: MenuPhase, plan: { languageTarget: number; difficultyTarget: number }): MenuKey[] {
   if (phase === 'slot') {
     // Menu de slots: a opção útil (slot vazio) é a primeira.
     return ['A', 'START'];
@@ -164,15 +164,19 @@ function scheduleFor(phase: MenuPhase, plan: { languageTarget: number }): MenuKe
     return [...Array<MenuKey>(Math.max(1, plan.languageTarget)).fill('DOWN'), 'A', 'START'];
   }
   if (phase === 'option') {
-    // OPTION MODE: "Iniciar Jogo" é a primeira opção.
-    return ['A', 'START'];
+    // Dificuldade: desce até o alvo e confirma (2º Fácil ou 3º Normal).
+    return [...Array<MenuKey>(Math.max(0, plan.difficultyTarget)).fill('DOWN'), 'A', 'START'];
   }
   if (phase === 'start') {
     // Confirmações alternadas até a tela sair do menu (vira intro/jogo).
     return ['A', 'START', 'A', 'START', 'A', 'START'];
   }
-  // Plano B: varredura ampla — desce, confirma, insiste.
-  return ['DOWN', 'DOWN', 'A', 'DOWN', 'A', 'START', 'DOWN', 'DOWN', 'A', 'START', 'UP', 'UP', 'UP', 'UP', 'A', 'START'];
+  // Plano B seguro: volta ao topo, confirma e desce no máximo até o 3º item.
+  return [
+    'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'A', 'START',
+    'DOWN', 'DOWN', 'A', 'START',
+    'UP', 'UP', 'UP', 'UP', 'A', 'START',
+  ];
 }
 
 export function decideMenuStep(

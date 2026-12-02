@@ -53,8 +53,8 @@ Coloque o arquivo da ROM em `public/games/`. O formato é identificado pela exte
 - `.sfc` / `.smc` → **Super Nintendo (SNES)**
 - `.gba` → **Game Boy Advance**
 
-A lista de jogos é definida em `src/data/games.ts`. Um jogo já incluso serve como exemplo:
-`public/games/Super Metroid.sfc`.
+A lista de jogos é definida em `public/games.json`. Um jogo já incluso serve como exemplo:
+`public/games/Super Metroid.sfc` (ignorado pelo Git por direitos autorais).
 
 ## IA autônoma interna
 
@@ -70,8 +70,9 @@ Controle Visual continua funcionando normalmente).
   saliências — é o que permite a navegação sem WRAM (GBA).
 - **Cena** (`sceneAnalyzer.ts`): lê o tilemap da WRAM e calcula um **caminho BFS com predecessores**
   até a porta/passagem mais próxima, entregando o **próximo passo** do trajeto (não só o sinal da
-  direção) — a IA contorna paredes e sobe degraus. Inclui radar 15×11 e guarda contra tilemaps
-  corrompidos.
+  direção) — a IA contorna paredes e sobe degraus. Ao entrar numa sala, a porta de entrada fica
+  temporariamente fora dos objetivos para evitar ping-pong entre duas salas. Inclui radar 15×11 e
+  guarda contra tilemaps corrompidos.
 - **Memória** (`wramReader.ts`): decodifica a WRAM real do save-state do snes9x com parser binário por
   tamanho de bloco (`RAM:131072:`), com fallback para base64/gzip. Entrega estado do jogo, posição,
   câmera, itens, vida, inimigos/chefes e identificadores de sala/área, além de eventos de dano a
@@ -81,7 +82,8 @@ Controle Visual continua funcionando normalmente).
   Polyak**. Otimizador **Adam** com perda **Huber** (gradiente clipado) para estabilidade, e features
   **estacionárias** (sem epsilon/recompensa no estado, que quebravam a consistência do replay).
   Q-table por tile, bônus de novidade por sala e `computeTacticalBias` (combate, passagens secretas,
-  fraqueza de chefes) como **prior suave** — a rede decide, o viés só desempata nos primeiros treinos.
+  fraqueza de chefes com mira na barriga do Omega Metroid e recuo das garras) como **prior suave** —
+  a rede decide, o viés só desempata nos primeiros treinos.
   Pesos + Q-table persistidos no IndexedDB `RetroPlayBrains`, com autosave.
 - **Controlador** (`aiController.ts`): loop ~30 Hz, pulsos de tecla sincronizados aos frames do
   núcleo, retomada automática do loop (o core nasce "pausado"), turbo 4×, arcos de pulo/corrida,
@@ -94,10 +96,12 @@ Controle Visual continua funcionando normalmente).
   (`visionSensor.ts`) para decidir *o que fazer*: tela de título → START; cutscene/intro → alternar
   A/START; lista de menus → agenda de teclas da fase (slot → idioma → opções → iniciar), com
   varredura de resgate se o menu não responder. Funciona no Metroid X-Fusion como em outros
-  hacks, porque não depende de nomes de itens nem de um roteiro fixo.
-- **Painel** (`InternalAiPanel.tsx`): status, modos (Treino/Jogo), turbo, menu automático, reset,
-  canvas de visão, radar, telemetria (movimento, ticks travado, memória, tiles, salas, treinos),
-  sliders e export/import de pesos.
+  hacks, porque não depende de nomes de itens nem de um roteiro fixo. O idioma é sempre PT-BR e a
+  dificuldade pode ser escolhida no painel entre **2º Fácil** e **3º Normal**; **Hard nunca é
+  selecionado**.
+- **Painel** (`InternalAiPanel.tsx`): status, modos (Treino/Jogo), turbo, menu automático, seletor
+  de dificuldade (2º Fácil / 3º Normal), reset, canvas de visão, radar, telemetria (movimento,
+  ticks travado, memória, tiles, salas, treinos), sliders e export/import de pesos.
 
 ## Funcionamento sem internet / em rede filtrada
 

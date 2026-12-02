@@ -526,21 +526,19 @@ export class NeuralAgent {
     const navDir = scene && scene.navDirX !== 0 ? (scene.navDirX > 0 ? 'right' : 'left') : 'none';
     const dirRight = navDir === 'right';
 
-    // Fraqueza de chefe: rastrear HP, alternar ângulo se sem dano.
     if (snap.bossTarget) {
       const boss = snap.bossTarget;
       if (boss.hp >= 180) {
-        // Alinha horizontalmente e escolhe ângulo de fraqueza.
-        const factor = WEAK_SPOT_OFFSET_FACTOR[Math.abs(this.episodeSteps) % WEAK_SPOT_OFFSET_FACTOR.length];
-        void factor;
-        if (boss.dx > 24) return dirRight ? 0 : 1; // à direita: atira direita
-        if (boss.dx < -24) return dirRight ? 1 : 0;
-        // Colado: pula atirando.
-        if (boss.dist < 40) return dirRight ? 2 : 3;
-        // Diagonais.
-        if (boss.dy < -20) return dirRight ? 10 : 11; // acima: diagonal cima
-        if (boss.dy > 20) return dirRight ? 12 : 13; // abaixo: diagonal baixo
-        return dirRight ? 0 : 1;
+        const weakDy = boss.dy + boss.yRadius * 0.25;
+        const bossRight = boss.dx > 0;
+        if (boss.dist < 56) {
+          if (boss.dx > 8) return Math.random() < 0.5 ? 5 : 7;
+          if (boss.dx < -8) return Math.random() < 0.5 ? 4 : 6;
+          return dirRight ? 7 : 6;
+        }
+        if (weakDy < -16) return bossRight ? 10 : 11;
+        if (weakDy > 16) return bossRight ? 12 : 13;
+        return bossRight ? 0 : 1;
       }
     }
 

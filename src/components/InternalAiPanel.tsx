@@ -92,6 +92,15 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
     controller.setAutoMenu(!status.autoMenu);
   };
 
+  const handleDifficulty = (difficulty: 'easy' | 'normal') => {
+    controller.setDifficulty(difficulty);
+    onNotify(
+      difficulty === 'easy'
+        ? 'Dificuldade da IA: 2º modo (Fácil).'
+        : 'Dificuldade da IA: 3º modo (Normal).',
+    );
+  };
+
   const handleReset = () => {
     controller.reset();
     onNotify('IA reiniciada. Save State local preservado.');
@@ -180,6 +189,39 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
           {status.summary}
           {status.visionOnly && status.running ? ' · modo visão (sem WRAM)' : ''}
         </p>
+      </div>
+
+      <div className="rounded-xl border border-[#24314a] bg-[#111827] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-semibold text-[#eef3fb]">Dificuldade no menu</div>
+            <div className="text-[10px] text-[#94a3bf]">Português fixo · Hard nunca é selecionado</div>
+          </div>
+          <div className="flex gap-1 rounded-lg bg-[#0b1120] p-1">
+            <button
+              type="button"
+              onClick={() => handleDifficulty('easy')}
+              className={`min-h-[32px] rounded-md px-3 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                status.difficulty === 'easy'
+                  ? 'bg-[#6ee7b7] text-[#07151a]'
+                  : 'text-[#94a3bf] hover:text-[#eef3fb]'
+              }`}
+            >
+              2º Fácil
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDifficulty('normal')}
+              className={`min-h-[32px] rounded-md px-3 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                status.difficulty === 'normal'
+                  ? 'bg-[#6ee7b7] text-[#07151a]'
+                  : 'text-[#94a3bf] hover:text-[#eef3fb]'
+              }`}
+            >
+              3º Normal
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Controles: modos + turbo + menu automático */}

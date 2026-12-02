@@ -2,7 +2,7 @@
 //
 // Loop de controle a ~30 Hz (34ms ao vivo / 24ms no Turbo 4×), pulso rápido do
 // X, arcos de pulo/corrida, polling adaptativo da WRAM e correção determinística
-// do idioma PT-BR e Modo 1/2 (Super/Easy, nunca Hard).
+// do idioma PT-BR e Modo 2/3 (Fácil/Normal, nunca Hard).
 
 import type { GameKey } from '../types/emulator';
 import {
@@ -35,12 +35,14 @@ import {
 } from './menuNavigator';
 
 export type AiMode = 'train' | 'play';
+export type AiDifficulty = 'easy' | 'normal';
 
 export interface AiControllerStatus {
   running: boolean;
   mode: AiMode;
   turbo: boolean;
   autoMenu: boolean;
+  difficulty: AiDifficulty;
   gameState: number;
   roomId: number;
   health: number;
@@ -80,11 +82,10 @@ export interface AiControllerStatus {
 const MENU_STEP_GAP_MS = 220;
 
 
-// Script determinístico do menu X-Fusion (PT-BR, Modo 1/2 — nunca Hard).
+// Script determinístico do menu X-Fusion (PT-BR, Modo 2/3 — nunca Hard).
 // ATENÇÃO: cada linha/coluna é um passo separado, com espera própria, para que
 // o auto-repeat do controle não pule opções (era o que fazia o jogo iniciar em
-// inglês/Hard). O script é repetido em blocos de 2 DOWN + 1 RIGHT para descer
-// a lista e confirmar; a repetição é limitada e reiniciada se o menu não sair.
+// inglês/Hard). A dificuldade desce até o alvo escolhido: 2º Fácil ou 3º Normal.
 
 export class AiController {
   private running = false;
@@ -121,6 +122,8 @@ export class AiController {
   private capturingBaseline = false;
   private restoringBaseline = false;
   private lastDeathReset = 0;
+  private entryAvoid: { tx: number; ty: number; radius: number } | null = null;
+  private entryAvoidUntil = 0;
   private pendingTransition: {
     features: Float32Array;
     action: number;
@@ -152,8 +155,9 @@ export class AiController {
   private lastScreen: ScreenObservation | null = null;
   /** Alvo do idioma (ordem da lista de Metroid/X-Fusion: PT-BR = 6). */
   private languageTarget = LANGUAGE_PT_INDEX;
-  /** Alvo de dificuldade: 1 = segunda opção (nunca a última/Hard). */
-  private difficultyTarget = 1;
+  /** Dificuldade escolhida: 2º Fácil (1) ou 3º Normal (2), nunca Hard. */
+  private difficulty: AiDifficulty = 'normal';
+  private difficultyTarget = 2;
   private pulseCurrent: GameKey | null = null;
   private pulseStartFrame = 0;
   private pulseStartTime = 0;
@@ -171,6 +175,7 @@ export class AiController {
     mode: 'train',
     turbo: false,
     autoMenu: true,
+    difficulty: 'normal',
     gameState: 0,
     roomId: 0,
     health: 0,
@@ -218,6 +223,17 @@ export class AiController {
     if (!on) this.menuActive = false;
   }
 
+  setDifficulty(difficulty: AiDifficulty): void {
+    this.difficulty = difficulty;
+    this.difficultyTarget = difficulty === 'easy' ? 1 : 2;
+    this.menuProgress = emptyProgress(0x03);
+    this.menuPlanState = -1;
+    this.menuPlanStart = 0;
+    this.menuPhaseStart = 0;
+    this.menuSignature = 0;
+    this.menuActive = false;
+  }
+
   setEpsilon(v: number): void {
     this.agent.state.epsilon = v;
   }
@@ -254,6 +270,8 @@ export class AiController {
     this.prevHadPath = false;
     this.prevPathPotential = 0;
     this.lastDeathReset = 0;
+    this.entryAvoid = null;
+    this.entryAvoidUntil = 0;
     // Mantém uma cadência de requestAnimationFrame ativa enquanto a IA joga:
     // o core desenha no canvas e o compositor só apresenta no próximo frame
     // do navegador. Com o loop da IA dormindo em setTimeout, alguns navegadores
@@ -297,6 +315,8 @@ export class AiController {
     this.prevHadPath = false;
     this.prevPathPotential = 0;
     this.lastDeathReset = 0;
+    this.entryAvoid = null;
+    this.entryAvoidUntil = 0;
     this.onNotify('IA reiniciada (Save State local preservado).');
   }
 
@@ -319,6 +339,8 @@ export class AiController {
     this.baselineState = null;
     this.prevHadPath = false;
     this.prevPathPotential = 0;
+    this.entryAvoid = null;
+    this.entryAvoidUntil = 0;
     this.onNotify(`Save state ${slot} carregado.`);
     if (this.running === false) this.start();
   }
@@ -355,6 +377,8 @@ export class AiController {
       this.noDamageTicks = 0;
       this.prevHadPath = false;
       this.prevPathPotential = 0;
+      this.entryAvoid = null;
+      this.entryAvoidUntil = 0;
       ensureEmulatorRunning();
     } catch {
     } finally {
@@ -396,7 +420,10 @@ export class AiController {
       ? { x: snap.samusX - snap.cameraX, y: snap.samusY - snap.cameraY }
       : null;
     const vision = this.vision.capture(getEmulatorCanvas(), getCoreVideoSize(), playerScreen);
-    const scene = analyzeScene(snap);
+    const scene = analyzeScene(
+      snap,
+      performance.now() < this.entryAvoidUntil && this.entryAvoid ? this.entryAvoid : undefined,
+    );
     this.lastVision = vision;
     this.lastScene = scene;
 
@@ -742,6 +769,8 @@ export class AiController {
       this.agent.noteEvent(ev.kind, r);
     }
     if (snap.roomId !== 0 && snap.roomId !== this.lastWram?.roomId) {
+      this.entryAvoid = { tx: scene.samusTx, ty: scene.samusTy, radius: 4 };
+      this.entryAvoidUntil = performance.now() + 4000;
       reward += 6 + this.exploreBonus * 12;
       this.exploreBonus = 0;
     }
@@ -945,6 +974,7 @@ export class AiController {
       mode: this.mode,
       turbo: this.turbo,
       autoMenu: this.autoMenu,
+      difficulty: this.difficulty,
       gameState: snap?.gameState ?? 0,
       roomId: snap?.roomId ?? 0,
       health: snap?.health ?? 0,
