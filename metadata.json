@@ -1,0 +1,5 @@
+{
+  "name": "RetroPlay — Emulador SNES e GBA",
+  "description": "Emulador GBA e SNES responsivo no navegador, com save states locais.",
+  "requestFramePermissions": []
+}

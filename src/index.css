@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/* Fontes locais (public/fonts): nada de Google Fonts/CDN, então o app não
+   depende de nenhuma chamada externa para renderizar. */
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('/fonts/plus-jakarta-sans-latin-variable.woff2') format('woff2-variations');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-600.woff2') format('woff2');
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: #090e1a;
+    color: #eef3fb;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  button,
+  select,
+  input {
+    font-family: inherit;
+  }
+}
+
+.font-mono-data {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Centraliza perfeitamente o canvas do EmulatorJS em desktop, notebook e celular */
+#emulator-mount {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+}
+
+#emulator-mount > div,
+#emulator-mount .ejs_parent {
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+#emulator-mount canvas {
+  /* CRÍTICO: o EmulatorJS escreve `canvas.width/height` (ex.: 300×150 default)
+     mas depende do CSS `.ejs_canvas{width:100%;height:100%}` para preencher a
+     tela. Sobrescrever com `width:auto` deixava o jogo num quadradinho de
+     300×150 no canto. Por isso o canvas deve ocupar 100% do container e usar
+     `object-fit: contain` para manter a proporção (4:3) sem distorcer. */
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain !important;
+  display: block !important;
+  margin: auto !important;
+  image-rendering: pixelated;
+}
+
+/* Tela cheia em modo paisagem limpo: oculta controles flutuantes/virtuais sobre o jogo */
+.fs-clean-controls .ejs_menu_bar,
+.fs-clean-controls .ejs_menu_button,
+.fs-clean-controls .ejs_virtualGamepad_parent,
+.fs-clean-controls .ejs_context_menu,
+.fs-clean-controls [class*="ejs_menu"],
+.fs-clean-controls [class*="ejs_virtualGamepad"] {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Em tela cheia: fundo preto total, sem scroll/overscroll da página. */
+.fs-clean-controls {
+  background: #000 !important;
+  overscroll-behavior: none !important;
+}
+
+/* Rotação para paisagem quando o visor está em retrato (celular em
+   portrait): o jogo vira 90° e preenche a tela na horizontal. Centralização
+   por inset+margin para garantir simetria (sem empurrar para um lado). */
+.fs-landscape-rotated {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100dvh !important;
+  height: 100dvw !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: auto !important;
+  transform: rotate(90deg) !important;
+  transform-origin: center center !important;
+  background: #000 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+/* Visor já em paisagem (landscape): o jogo mantém a proporção 4:3,
+   centralizado, com faixas pretas SIMETÉRICAS nas laterais (não empurrado). */
+.fs-landscape-fill {
+  height: 100% !important;
+  width: 100% !important;
+  max-width: 133.33vh !important;
+  max-height: 100dvh !important;
+  margin: 0 auto !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

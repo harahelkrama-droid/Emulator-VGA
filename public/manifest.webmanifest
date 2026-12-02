@@ -1,0 +1,25 @@
+{
+  "id": "./",
+  "name": "RetroPlay — Biblioteca Retrô",
+  "short_name": "RetroPlay",
+  "description": "Biblioteca de jogos retrô GBA e SNES no navegador, com save states locais.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#090e1a",
+  "theme_color": "#090e1a",
+  "icons": [
+    {
+      "src": "./app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
