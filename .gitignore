@@ -7,11 +7,6 @@ Thumbs.db
 *.log
 .env*
 
-# ROMs: não publique jogos no GitHub sem autorização expressa
-*.gba
-*.sfc
-*.smc
-
 # Análises de vídeo/imagem feitas localmente, nunca no índice
 .image-analysis/
 analysis-tmp/

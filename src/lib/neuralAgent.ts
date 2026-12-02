@@ -523,78 +523,95 @@ export class NeuralAgent {
     stuckTicks: number,
   ): number {
     if (!snap) return -1;
-    const navDir = scene && scene.navDirX !== 0 ? (scene.navDirX > 0 ? 'right' : 'left') : 'none';
-    const dirRight = navDir === 'right';
+
+    const navDirX =
+      scene && scene.navDirX !== 0
+        ? scene.navDirX
+        : vision
+          ? vision.openRight >= vision.openLeft
+            ? 1
+            : -1
+          : snap.facing === 8
+            ? 1
+            : -1;
+    const dirRight = navDirX > 0;
+    const headroom = vision ? vision.headroom : 4;
+    const canJump = !scene?.ceilingBlocked && headroom >= 2;
+    const centerThreat = (vision?.centerThreat ?? 0) > 6;
+    const threatRight = centerThreat || (vision?.rightThreat ?? 0) > 6;
+    const threatLeft = centerThreat || (vision?.leftThreat ?? 0) > 6;
 
     if (snap.bossTarget) {
       const boss = snap.bossTarget;
       if (boss.hp >= 180) {
         const weakDy = boss.dy + boss.yRadius * 0.25;
         const bossRight = boss.dx > 0;
-        if (boss.dist < 56) {
-          if (boss.dx > 8) return Math.random() < 0.5 ? 5 : 7;
-          if (boss.dx < -8) return Math.random() < 0.5 ? 4 : 6;
+        if (boss.dist < 64) {
+          const jump = this.episodeSteps % 6 < 2;
+          if (boss.dx > 8) return jump ? 7 : 5;
+          if (boss.dx < -8) return jump ? 6 : 4;
           return dirRight ? 7 : 6;
         }
-        if (weakDy < -16) return bossRight ? 10 : 11;
-        if (weakDy > 16) return bossRight ? 12 : 13;
+        if (weakDy < -6) return bossRight ? 10 : 11;
+        if (weakDy > 6) return bossRight ? 12 : 13;
         return bossRight ? 0 : 1;
       }
     }
 
-    // Passagens secretas: shot -> atira; crumble -> anda sobre; bomb+morph -> DOWN.
-    if (scene?.secretPassage) {
-      if (scene.secretPassage.kind === 'shot') {
-        return dirRight ? (scene.navDirY < 0 ? 8 : 0) : (scene.navDirY < 0 ? 8 : 1);
+    const secret = scene?.secretPassage;
+    if (secret) {
+      const towardRight = secret.tx > (scene?.samusTx ?? 0);
+      if (secret.kind === 'shot') {
+        const dy = secret.ty - (scene?.samusTy ?? 0);
+        if (dy < -1) return 8;
+        if (dy > 1) return towardRight ? 12 : 13;
+        return towardRight ? 0 : 1;
       }
-      if (scene.secretPassage.kind === 'bomb' && (snap.itemsMask & 0x0004) !== 0) {
-        return 14; // morph ball
-      }
-      if (scene.secretPassage.kind === 'crumble') {
-        return dirRight ? 4 : 5; // corre na direção
-      }
+      if (secret.kind === 'bomb' && (snap.itemsMask & 0x0004) !== 0) return 14;
+      if (secret.kind === 'crumble') return towardRight ? 4 : 5;
     }
 
-    // Ameaças próximas: atira/pula.
-    if (vision && (vision.leftThreat + vision.centerThreat + vision.rightThreat) > 8) {
-      if (vision.centerThreat > 4) return dirRight ? 2 : 3;
-      if (vision.rightThreat > 4) return 0;
-      if (vision.leftThreat > 4) return 1;
+    if (scene?.hazardAhead) {
+      if (canJump) return dirRight ? 6 : 7;
+      return dirRight ? 5 : 4;
     }
 
-    // Anti-travamento.
-    if (stuckTicks >= 6) {
-      if (stuckTicks % 8 === 6) return dirRight ? 0 : 1; // atira para abrir porta
-      if (stuckTicks % 8 === 7) return dirRight ? 6 : 7; // pula
-      if (stuckTicks >= 20) return 14; // morph ball
+    if (scene?.wallAhead || vision?.obstacleAhead) {
+      if (canJump) {
+        if (dirRight) return threatRight && headroom >= 3 ? 2 : 6;
+        return threatLeft && headroom >= 3 ? 3 : 7;
+      }
+      return dirRight ? 0 : 1;
     }
 
-    // Seguir o caminho calculado no tilemap (A*/BFS). Diferente do viés antigo
-    // (que só empurrava na direção do objetivo), aqui usamos o PRÓXIMO passo:
-    // sobe degraus pulando, contorna paredes e desce com morph.
+    if (vision && canJump) {
+      const ledge = dirRight ? vision.ledgeRight : vision.ledgeLeft;
+      if (ledge >= 3) return dirRight ? 6 : 7;
+    }
+
     if (scene?.hasPath) {
-      const px = scene.pathDirX;
-      const py = scene.pathDirY;
-      if (py < 0) {
-        // Objetivo acima: pula no sentido horizontal do caminho.
-        return px > 0 ? 6 : px < 0 ? 7 : dirRight ? 6 : 7; // jump-R/L
+      if (scene.pathDirY < 0) return scene.pathDirX < 0 ? 7 : 6;
+      if (scene.pathDirY > 0) return 14;
+      if (scene.pathDirX > 0) {
+        if (threatRight) return centerThreat ? 2 : 0;
+        return 4;
       }
-      if (scene.wallAhead) {
-        // Parede no caminho: pula correndo e atirando no sentido certo.
-        return px < 0 ? 3 : px > 0 ? 2 : dirRight ? 2 : 3;
+      if (scene.pathDirX < 0) {
+        if (threatLeft) return centerThreat ? 3 : 1;
+        return 5;
       }
-      if (px > 0) return Math.random() < 0.5 ? 4 : 0; // run / run-shoot R
-      if (px < 0) return Math.random() < 0.5 ? 5 : 1; // run / run-shoot L
-      if (py > 0) return 14; // descer/atravessar: morph ball
     }
 
-    // Jogatina fluida (sem caminho): alternar pulo/corrida seguindo navDir.
-    if (navDir !== 'none') {
-      const r = Math.random();
-      if (r < 0.45) return dirRight ? 4 : 5; // corre
-      if (r < 0.75) return dirRight ? 0 : 1; // corre+atira
-      return dirRight ? 6 : 7; // pula
+    if (threatRight && dirRight) return centerThreat ? 2 : 0;
+    if (threatLeft && !dirRight) return centerThreat ? 3 : 1;
+
+    if (stuckTicks >= 6) {
+      if (stuckTicks % 8 === 6) return dirRight ? 0 : 1;
+      if (stuckTicks % 8 === 7 && canJump) return dirRight ? 6 : 7;
+      if (stuckTicks >= 20) return 14;
     }
+
+    if (navDirX !== 0) return navDirX > 0 ? 4 : 5;
     return -1;
   }
 
