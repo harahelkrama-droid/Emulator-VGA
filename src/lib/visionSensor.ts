@@ -302,6 +302,12 @@ export class VisionSensor {
   /** Última amostragem de luminância crua (para depuração/painel). */
   readonly solidMap = new Uint8Array(VISION_W * VISION_H);
   /**
+   * Evidência temporal de "sólido" por pixel. Um pixel só vira parede/piso se
+   * permanecer estático e estrutural por alguns frames — assim inimigos parados,
+   * água animada e o HUD não contaminam o mapa de colisão.
+   */
+  private solidMemory = new Float32Array(VISION_W * VISION_H);
+  /**
    * Memória temporal da barra de seleção.
    *
    * O destaque do menu pisca/alterna (o X-Fusion apaga a barra em alguns
@@ -334,6 +340,8 @@ export class VisionSensor {
   capture(
     emulatorCanvas: HTMLCanvasElement | null,
     coreSize?: { width: number; height: number } | null,
+    /** Posição da Samus em pixels de TELA (mundo − câmera). */
+    playerScreen?: { x: number; y: number } | null,
   ): VisionData {
     const ctx = this.ctx;
     if (!ctx || !emulatorCanvas) return emptyVision();
@@ -453,12 +461,17 @@ export class VisionSensor {
       // Usamos o movimento para distinguir cenário de sprites e o gradiente
       // local para não marcar áreas com textura fina como parede.
       let solidCount = 0;
+      const solidMemory = this.solidMemory;
       for (let y = 0; y < VISION_H; y++) {
         for (let x = 0; x < VISION_W; x++) {
           const i = y * VISION_W + x;
           const moving = this.prevLuma ? Math.abs(luma[i] - this.prevLuma[i]) > 0.06 : false;
           const structural = luma[i] > 0.1 || sat[i] > 0.25;
-          const solid = !moving && structural && y >= HUD_BAND;
+          const candidate = structural && !moving;
+          // Acumula evidência de sólido; decai rápido quando o pixel se mexe.
+          if (candidate) solidMemory[i] = Math.min(4, solidMemory[i] + 1);
+          else solidMemory[i] = Math.max(0, solidMemory[i] - 0.7);
+          const solid = y >= HUD_BAND && candidate && solidMemory[i] >= 1;
           this.solidMap[i] = solid ? 1 : 0;
           if (solid) solidCount++;
         }
@@ -470,9 +483,27 @@ export class VisionSensor {
       };
       const clutter = ROWS > 0 ? solidCount / (VISION_W * ROWS) : 0;
 
-      // --- Personagem: usa o centro de movimento quando há, senão a base central ---
-      const px = mCount > 40 ? Math.round(motionCenterX) : Math.floor(VISION_W / 2);
-      const pyApprox = mCount > 40 ? Math.round(motionCenterY) : VISION_H - ROWS / 2;
+      // --- Personagem: projeta a Samus da WRAM (mundo − câmera) na visão ---
+      // Sem WRAM/posição válida, cai no centro de movimento (como antes).
+      let px = mCount > 40 ? Math.round(motionCenterX) : Math.floor(VISION_W / 2);
+      let pyApprox = mCount > 40 ? Math.round(motionCenterY) : VISION_H - ROWS / 2;
+      if (playerScreen) {
+        const vw = coreSize && coreSize.width > 0 ? coreSize.width : srcW;
+        const vh = coreSize && coreSize.height > 0 ? coreSize.height : srcH;
+        const gx = playerScreen.x / vw;
+        const gy = playerScreen.y / vh;
+        // Aceita só se estiver dentro da tela (câmera plausível) e, com a Samus
+        // em movimento, se concordar com o centro de movimento detectado.
+        if (gx >= -0.04 && gx <= 1.04 && gy >= -0.04 && gy <= 1.04) {
+          const vx = Math.max(0, Math.min(VISION_W - 1, Math.round(gx * VISION_W)));
+          const vy = Math.max(HUD_BAND, Math.min(VISION_H - 1, Math.round(gy * VISION_H)));
+          const agrees = mCount <= 40 || Math.hypot(vx - motionCenterX, vy - motionCenterY) < 16;
+          if (agrees) {
+            px = vx;
+            pyApprox = vy;
+          }
+        }
+      }
 
       // Piso: primeira linha sólida abaixo do personagem (na mesma coluna).
       let groundRow = ROWS - 1;
@@ -697,5 +728,7 @@ export class VisionSensor {
   reset(): void {
     this.prevLuma = null;
     this.prevPreview = null;
+    this.solidMemory.fill(0);
+    this.barMemory.fill(0);
   }
 }

@@ -24,6 +24,13 @@ export interface SceneAnalysis {
   visitedTileKeys: string;
   navDirX: number;
   navDirY: number;
+  /** Próximo passo (em tiles) do caminho até a porta/passagem. */
+  pathDirX: number;
+  pathDirY: number;
+  /** Comprimento restante do caminho em tiles (0 = sem caminho). */
+  pathLength: number;
+  /** Há um caminho calculado até uma porta/passagem alcançável. */
+  hasPath: boolean;
   wallAhead: boolean;
   hazardAhead: boolean;
   ceilingBlocked: boolean;
@@ -35,6 +42,7 @@ const TILE_BASE = 0x10000;
 const ROOM_W_OFF = 0x07a5;
 const ROOM_H_OFF = 0x07a7;
 const TILE_SIZE = 16;
+const MAX_TILES = 32768;
 
 function u16(ram: Uint8Array, off: number): number {
   if (off + 1 >= ram.length) return 0;
@@ -83,6 +91,10 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     visitedTileKeys: '',
     navDirX: 0,
     navDirY: 0,
+    pathDirX: 0,
+    pathDirY: 0,
+    pathLength: 0,
+    hasPath: false,
     wallAhead: false,
     hazardAhead: false,
     ceilingBlocked: false,
@@ -95,6 +107,8 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
   const roomWidth = u16(ram, ROOM_W_OFF);
   const roomHeight = u16(ram, ROOM_H_OFF);
   if (roomWidth <= 0 || roomHeight <= 0) return empty;
+  // Proteção contra leitura corrompida: um tilemap absurdo travaria o tick.
+  if (roomWidth * roomHeight > MAX_TILES) return empty;
 
   const samusTx = Math.floor(snap.samusX / TILE_SIZE);
   const samusTy = Math.floor(snap.samusY / TILE_SIZE);
@@ -114,58 +128,89 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     return grid[ty * roomWidth + tx];
   };
 
-  // BFS a partir da Samus (só atravessa não-sólidos).
-  const visited = new Set<number>();
-  const queue: { tx: number; ty: number }[] = [];
-  if (samusTx >= 0 && samusTx < roomWidth && samusTy >= 0 && samusTy < roomHeight) {
-    queue.push({ tx: samusTx, ty: samusTy });
-    visited.add(samusTy * roomWidth + samusTx);
-  }
-  let nearestDoor: { tx: number; ty: number } | null = null;
-  let nearestSecret: SecretPassage | null = null;
+  // Caminho até o objetivo mais próximo (porta/passagem), com predecessores.
+  // Isto dá à IA o PRÓXIMO passo real do trajeto — não só o sinal da direção —
+  // então ela contorna paredes e sobe degraus em vez de empurrar a parede.
   const dirs = [
     { dx: 1, dy: 0 },
     { dx: -1, dy: 0 },
     { dx: 0, dy: 1 },
     { dx: 0, dy: -1 },
   ];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const kind = at(cur.tx, cur.ty);
-    if (kind === 'door' && !nearestDoor) {
-      nearestDoor = { tx: cur.tx, ty: cur.ty };
+  const startIdx = samusTy * roomWidth + samusTx;
+  const inBounds = samusTx >= 0 && samusTy >= 0 && samusTx < roomWidth && samusTy < roomHeight;
+  const isGoalTile = (kind: BlockKind): boolean =>
+    kind === 'door' || kind === 'shot' || kind === 'bomb' || kind === 'crumble';
+
+  // BFS de custo unitário: a primeira meta encontrada é a mais próxima. Na
+  // primeira passada evita hazards; se não houver caminho, permite cruzá-los.
+  const findPath = (allowHazard: boolean): { prev: Int32Array; dist: Int32Array; goal: number } | null => {
+    if (!inBounds) return null;
+    const dist = new Int32Array(totalTiles).fill(-1);
+    const prev = new Int32Array(totalTiles).fill(-1);
+    const queue: number[] = [startIdx];
+    dist[startIdx] = 0;
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      if (cur !== startIdx && isGoalTile(grid[cur])) {
+        return { prev, dist, goal: cur };
+      }
+      const cx = cur % roomWidth;
+      const cy = (cur / roomWidth) | 0;
+      const nd = dist[cur] + 1;
+      for (const d of dirs) {
+        const nx = cx + d.dx;
+        const ny = cy + d.dy;
+        if (nx < 0 || ny < 0 || nx >= roomWidth || ny >= roomHeight) continue;
+        const ni = ny * roomWidth + nx;
+        if (dist[ni] !== -1) continue;
+        const kind = grid[ni];
+        if (kind === 'solid') continue;
+        if (kind === 'hazard' && !allowHazard) continue;
+        dist[ni] = nd;
+        prev[ni] = cur;
+        queue.push(ni);
+      }
     }
-    if (!nearestSecret && (kind === 'shot' || kind === 'bomb' || kind === 'crumble')) {
-      nearestSecret = {
-        tx: cur.tx,
-        ty: cur.ty,
-        kind: kind === 'shot' ? 'shot' : kind === 'bomb' ? 'bomb' : 'crumble',
-      };
+    return null;
+  };
+
+  const path = findPath(false) ?? findPath(true);
+
+  let nearestDoor: { tx: number; ty: number } | null = null;
+  let nearestSecret: SecretPassage | null = null;
+  let pathDirX = 0;
+  let pathDirY = 0;
+  let pathLength = 0;
+  let hasPath = false;
+
+  if (path) {
+    hasPath = true;
+    pathLength = path.dist[path.goal];
+    const goalKind = grid[path.goal];
+    const gx = path.goal % roomWidth;
+    const gy = (path.goal / roomWidth) | 0;
+    if (goalKind === 'door') nearestDoor = { tx: gx, ty: gy };
+    else if (goalKind === 'shot' || goalKind === 'bomb' || goalKind === 'crumble') {
+      nearestSecret = { tx: gx, ty: gy, kind: goalKind };
     }
-    for (const d of dirs) {
-      const nx = cur.tx + d.dx;
-      const ny = cur.ty + d.dy;
-      const key = ny * roomWidth + nx;
-      if (visited.has(key)) continue;
-      if (at(nx, ny) === 'solid') continue;
-      visited.add(key);
-      queue.push({ tx: nx, ty: ny });
+
+    // Primeiro passo: sobe pelos predecessores até o tile cuja origem é a Samus.
+    let cur = path.goal;
+    let guard = 0;
+    while (path.prev[cur] !== -1 && path.prev[cur] !== startIdx && guard++ < totalTiles) {
+      cur = path.prev[cur];
     }
+    pathDirX = Math.sign((cur % roomWidth) - samusTx);
+    pathDirY = Math.sign(((cur / roomWidth) | 0) - samusTy);
   }
 
-  // Direção de navegação: para a porta mais próxima (ou passagem secreta).
-  let navDirX = 0;
-  let navDirY = 0;
-  let target: { tx: number; ty: number } | null = nearestDoor ?? (nearestSecret ? nearestSecret : null);
-  if (target) {
-    navDirX = Math.sign(target.tx - samusTx);
-    navDirY = Math.sign(target.ty - samusTy);
-  } else {
-    // Sem porta: usa a direção do facing (8 = direita).
-    navDirX = snap.facing === 8 ? 1 : 0;
-  }
+  // Direção de navegação: segue o caminho; sem caminho, usa o facing (8 = dir).
+  const navDirX = hasPath ? pathDirX : snap.facing === 8 ? 1 : 0;
+  const navDirY = hasPath ? pathDirY : 0;
 
-  // Bloqueios à frente (baseado no facing/direção de navegação).
+  // Bloqueios à frente (baseado na direção de navegação).
   const frontTx = samusTx + (navDirX || (snap.facing === 8 ? 1 : 0));
   const frontTy = samusTy + navDirY;
   const wallAhead = at(frontTx, frontTy) === 'solid';
@@ -175,7 +220,7 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
   // Rótulo de resumo.
   let summaryLabel = 'Explorando';
   if (nearestDoor) {
-    summaryLabel = navDirX < 0 ? 'Porta à esquerda' : navDirX > 0 ? 'Porta à direita' : navDirY < 0 ? 'Porta acima' : navDirY > 0 ? 'Porta abaixo' : 'Porta próxima';
+    summaryLabel = pathDirX < 0 ? 'Porta à esquerda' : pathDirX > 0 ? 'Porta à direita' : pathDirY < 0 ? 'Porta acima' : pathDirY > 0 ? 'Porta abaixo' : 'Porta próxima';
   } else if (nearestSecret) {
     summaryLabel =
       nearestSecret.kind === 'shot'
@@ -202,8 +247,6 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     }
   }
 
-  const visitedTileKeys = [...visited].join(',');
-
   return {
     roomWidth,
     roomHeight,
@@ -211,9 +254,13 @@ export function analyzeScene(snap: WramSnapshot | null): SceneAnalysis {
     samusTy,
     nearestDoor,
     secretPassage: nearestSecret,
-    visitedTileKeys,
+    visitedTileKeys: '',
     navDirX,
     navDirY,
+    pathDirX,
+    pathDirY,
+    pathLength,
+    hasPath,
     wallAhead,
     hazardAhead,
     ceilingBlocked,

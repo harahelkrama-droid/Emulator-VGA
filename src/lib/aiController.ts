@@ -115,6 +115,12 @@ export class AiController {
   private exploreBonus = 0;
   private ticksSinceSave = 0;
   private visionDir = 1;
+  private prevHadPath = false;
+  private prevPathPotential = 0;
+  private baselineState: Uint8Array | null = null;
+  private capturingBaseline = false;
+  private restoringBaseline = false;
+  private lastDeathReset = 0;
   private pendingTransition: {
     features: Float32Array;
     action: number;
@@ -245,6 +251,9 @@ export class AiController {
     this.menuActive = false;
     this.stuckTicks = 0;
     this.lastMovedPos = null;
+    this.prevHadPath = false;
+    this.prevPathPotential = 0;
+    this.lastDeathReset = 0;
     // Mantém uma cadência de requestAnimationFrame ativa enquanto a IA joga:
     // o core desenha no canvas e o compositor só apresenta no próximo frame
     // do navegador. Com o loop da IA dormindo em setTimeout, alguns navegadores
@@ -284,6 +293,10 @@ export class AiController {
     this.runArcTicks = 0;
     this.menuActive = false;
     this.agent.resetEpisode();
+    this.baselineState = null;
+    this.prevHadPath = false;
+    this.prevPathPotential = 0;
+    this.lastDeathReset = 0;
     this.onNotify('IA reiniciada (Save State local preservado).');
   }
 
@@ -303,8 +316,50 @@ export class AiController {
     resetWramCache();
     this.lastWram = null;
     this.agent.resetEpisode();
+    this.baselineState = null;
+    this.prevHadPath = false;
+    this.prevPathPotential = 0;
     this.onNotify(`Save state ${slot} carregado.`);
     if (this.running === false) this.start();
+  }
+
+  private async captureBaseline(): Promise<void> {
+    try {
+      const gm = getEmulatorGameManager();
+      if (!gm || typeof gm.getState !== 'function') return;
+      const raw = await Promise.resolve(gm.getState());
+      if (!raw) return;
+      this.baselineState = raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw).slice();
+    } catch {
+    } finally {
+      this.capturingBaseline = false;
+    }
+  }
+
+  private async restoreBaseline(): Promise<void> {
+    const gm = getEmulatorGameManager();
+    if (!gm || typeof gm.loadState !== 'function' || !this.baselineState) return;
+    this.restoringBaseline = true;
+    try {
+      await gm.loadState(this.baselineState);
+      this.vision.reset();
+      resetWramCache();
+      this.lastWram = null;
+      this.lastMovedPos = null;
+      this.stuckTicks = 0;
+      this.jumpArcTicks = 0;
+      this.runArcTicks = 0;
+      this.episodeMaxRoom = 0;
+      this.exploreBonus = 0;
+      this.lastBossHp = 0;
+      this.noDamageTicks = 0;
+      this.prevHadPath = false;
+      this.prevPathPotential = 0;
+      ensureEmulatorRunning();
+    } catch {
+    } finally {
+      this.restoringBaseline = false;
+    }
   }
 
   private async loop(): Promise<void> {
@@ -335,7 +390,12 @@ export class AiController {
     const pollMs = inMenu ? 300 : againstBoss ? 120 : 180;
 
     // Visão (sempre que possível), recortada na proporção real do núcleo.
-    const vision = this.vision.capture(getEmulatorCanvas(), getCoreVideoSize());
+    // A posição da Samus vem da WRAM (mundo − câmera) para ancorar piso/paredes
+    // no personagem real, mesmo quando ele está parado (sem movimento na tela).
+    const playerScreen = snap
+      ? { x: snap.samusX - snap.cameraX, y: snap.samusY - snap.cameraY }
+      : null;
+    const vision = this.vision.capture(getEmulatorCanvas(), getCoreVideoSize(), playerScreen);
     const scene = analyzeScene(snap);
     this.lastVision = vision;
     this.lastScene = scene;
@@ -394,6 +454,11 @@ export class AiController {
         likely: vision.menuLikely,
         screen: this.lastScreen?.kind ?? '-',
         progress: { ...this.menuProgress },
+        // Posição da Samus na tela (mundo − câmera) para validar a projeção.
+        camera: snap ? { x: snap.cameraX, y: snap.cameraY } : null,
+        player: playerScreen,
+        groundRow: vision.groundRow,
+        playerRow: vision.playerRow,
       };
     }
   }
@@ -616,6 +681,17 @@ export class AiController {
       return;
     }
 
+    if (
+      this.mode === 'train' &&
+      !this.baselineState &&
+      !this.capturingBaseline &&
+      snap.health > 0 &&
+      !this.isMenuState(snap.gameState)
+    ) {
+      this.capturingBaseline = true;
+      void this.captureBaseline();
+    }
+
     // Progresso: distância percorrida desde o último tick.
     const dx = snap.samusX - (this.lastMovedPos?.x ?? snap.samusX);
     const dy = snap.samusY - (this.lastMovedPos?.y ?? snap.samusY);
@@ -642,10 +718,17 @@ export class AiController {
       this.noDamageTicks = 0;
     }
 
-    // --- Recompensa ---
+    let shaping = 0;
+    if (scene.hasPath && this.prevHadPath) {
+      shaping = 0.99 * -scene.pathLength - this.prevPathPotential;
+      shaping = Math.max(-3, Math.min(3, shaping));
+    }
+    this.prevHadPath = scene.hasPath;
+    this.prevPathPotential = scene.hasPath ? -scene.pathLength : 0;
+
     const events = diffWramSnapshots(this.lastWram, snap);
     this.lastEvents = events;
-    let reward = moved * 0.6 - 0.08;
+    let reward = shaping - 0.02;
     let terminated = false;
     if (moved === 0) {
       // Punir travamento cresce com o tempo parado (senão a IA "vive" num canto).
@@ -657,7 +740,6 @@ export class AiController {
       const r = this.eventReward(ev);
       reward += r;
       this.agent.noteEvent(ev.kind, r);
-      if (ev.kind === 'damage') terminated = false;
     }
     if (snap.roomId !== 0 && snap.roomId !== this.lastWram?.roomId) {
       reward += 6 + this.exploreBonus * 12;
@@ -742,6 +824,15 @@ export class AiController {
       this.agent.resetEpisode();
       this.pendingTransition = null;
       this.episodeMaxRoom = 0;
+      this.prevHadPath = false;
+      this.prevPathPotential = 0;
+      if (this.mode === 'train' && this.baselineState && !this.restoringBaseline) {
+        const now = performance.now();
+        if (now - this.lastDeathReset > 1500) {
+          this.lastDeathReset = now;
+          void this.restoreBaseline();
+        }
+      }
     }
 
     this.lastWram = snap;
@@ -809,6 +900,12 @@ export class AiController {
       case 'area-change': return 25;
       case 'damage': return -1.5;
       case 'recover': return 0.5;
+      case 'enemy-damage': {
+        const dealt = Math.max(0, ev.prev - ev.cur);
+        return Math.min(12, dealt * 0.05);
+      }
+      case 'ammo-waste':
+        return Math.max(-6, -ev.prev * 0.5);
       default: return 0;
     }
   }

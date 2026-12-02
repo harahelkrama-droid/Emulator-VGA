@@ -523,7 +523,7 @@ export class NeuralAgent {
     stuckTicks: number,
   ): number {
     if (!snap) return -1;
-    const navDir = scene && (scene.navDirX !== 0 || scene.navDirY !== 0) ? (scene.navDirX >= 0 ? 'right' : 'left') : 'none';
+    const navDir = scene && scene.navDirX !== 0 ? (scene.navDirX > 0 ? 'right' : 'left') : 'none';
     const dirRight = navDir === 'right';
 
     // Fraqueza de chefe: rastrear HP, alternar ângulo se sem dano.
@@ -571,7 +571,26 @@ export class NeuralAgent {
       if (stuckTicks >= 20) return 14; // morph ball
     }
 
-    // Jogatina fluida: alternar pulo/corrida seguindo navDir.
+    // Seguir o caminho calculado no tilemap (A*/BFS). Diferente do viés antigo
+    // (que só empurrava na direção do objetivo), aqui usamos o PRÓXIMO passo:
+    // sobe degraus pulando, contorna paredes e desce com morph.
+    if (scene?.hasPath) {
+      const px = scene.pathDirX;
+      const py = scene.pathDirY;
+      if (py < 0) {
+        // Objetivo acima: pula no sentido horizontal do caminho.
+        return px > 0 ? 6 : px < 0 ? 7 : dirRight ? 6 : 7; // jump-R/L
+      }
+      if (scene.wallAhead) {
+        // Parede no caminho: pula correndo e atirando no sentido certo.
+        return px < 0 ? 3 : px > 0 ? 2 : dirRight ? 2 : 3;
+      }
+      if (px > 0) return Math.random() < 0.5 ? 4 : 0; // run / run-shoot R
+      if (px < 0) return Math.random() < 0.5 ? 5 : 1; // run / run-shoot L
+      if (py > 0) return 14; // descer/atravessar: morph ball
+    }
+
+    // Jogatina fluida (sem caminho): alternar pulo/corrida seguindo navDir.
     if (navDir !== 'none') {
       const r = Math.random();
       if (r < 0.45) return dirRight ? 4 : 5; // corre

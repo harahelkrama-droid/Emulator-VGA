@@ -26,6 +26,9 @@ export interface WramSnapshot {
   areaIndex: number;
   samusX: number;
   samusY: number;
+  /** Scroll da camada principal (câmera) em pixels de tela. */
+  cameraX: number;
+  cameraY: number;
   pose: number;
   facing: number;
   health: number;
@@ -56,6 +59,8 @@ export type WramEventKind =
   | 'ability'
   | 'room-change'
   | 'area-change'
+  | 'enemy-damage'
+  | 'ammo-waste'
   | 'damage'
   | 'recover';
 
@@ -72,6 +77,9 @@ const OFF = {
   areaIndex: 0x079f,
   samusX: 0x0af6,
   samusY: 0x0afa,
+  // Scroll da camada 1 = posição da câmera (Super Metroid/X-Fusion).
+  cameraX: 0x0911,
+  cameraY: 0x0915,
   pose: 0x0a1c,
   facing: 0x0a1e,
   health: 0x09c2,
@@ -321,6 +329,8 @@ export async function readWram(gm: {
       areaIndex: u16(ram, OFF.areaIndex),
       samusX,
       samusY,
+      cameraX: u16(ram, OFF.cameraX),
+      cameraY: u16(ram, OFF.cameraY),
       pose: u16(ram, OFF.pose),
       facing: u16(ram, OFF.facing),
       health: u16(ram, OFF.health),
@@ -368,6 +378,14 @@ export function diffWramSnapshots(prev: WramSnapshot | null, cur: WramSnapshot |
 
   if (cur.roomId !== prev.roomId && cur.roomId !== 0) push('room-change', prev.roomId, cur.roomId);
   if (cur.areaIndex !== prev.areaIndex && cur.areaIndex !== 0) push('area-change', prev.areaIndex, cur.areaIndex);
+
+  if (cur.roomId === prev.roomId) {
+    const prevHp = prev.enemies.reduce((acc, e) => acc + e.hp, 0);
+    const curHp = cur.enemies.reduce((acc, e) => acc + e.hp, 0);
+    if (curHp < prevHp) push('enemy-damage', prevHp, curHp);
+    const spent = prev.missiles - cur.missiles + (prev.supers - cur.supers) + (prev.powerBombs - cur.powerBombs);
+    if (spent > 0 && curHp >= prevHp) push('ammo-waste', spent, 0);
+  }
 
   return events;
 }

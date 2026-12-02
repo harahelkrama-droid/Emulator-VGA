@@ -63,13 +63,19 @@ disponibilizada no player pelo botão **"Jogar com IA (Tela Cheia)"** (o jogo ma
 Controle Visual continua funcionando normalmente).
 
 - **Visão** (`visionSensor.ts`): captura o canvas em 64×48 na proporção real do núcleo (4:3 no SNES,
-  3:2 no GBA), ignorando o HUD. Calcula luminância, movimento, bordas, ameaças, **mapa de sólidos,
-  piso, espaço de pulo, obstáculo à frente e saliências laterais** — é o que permite a navegação
-  sem WRAM (GBA).
-- **Cena** (`sceneAnalyzer.ts`): lê o tilemap da WRAM, BFS para portas/passagens secretas e um radar 15×11.
+  3:2 no GBA), ignorando o HUD. Ancora o personagem pela **posição da WRAM (mundo − câmera)**, então
+  piso/obstáculo são medidos na coluna certa mesmo com a Samus parada. O **mapa de sólidos tem memória
+  temporal** (só vira parede o que fica estático por vários frames), evitando que inimigos parados,
+  água animada e HUD contaminem a colisão. Também calcula movimento, bordas, ameaças, espaço de pulo e
+  saliências — é o que permite a navegação sem WRAM (GBA).
+- **Cena** (`sceneAnalyzer.ts`): lê o tilemap da WRAM e calcula um **caminho BFS com predecessores**
+  até a porta/passagem mais próxima, entregando o **próximo passo** do trajeto (não só o sinal da
+  direção) — a IA contorna paredes e sobe degraus. Inclui radar 15×11 e guarda contra tilemaps
+  corrompidos.
 - **Memória** (`wramReader.ts`): decodifica a WRAM real do save-state do snes9x com parser binário por
   tamanho de bloco (`RAM:131072:`), com fallback para base64/gzip. Entrega estado do jogo, posição,
-  itens, vida, inimigos/chefes e identificadores de sala/área.
+  câmera, itens, vida, inimigos/chefes e identificadores de sala/área, além de eventos de dano a
+  inimigos e de munição desperdiçada.
 - **Agente** (`neuralAgent.ts`): MLP **32→48→17** com **Double DQN**, **retornos n-step (γ^n)**,
   **replay priorizado** (amostragem proporcional por soma cumulativa) e **rede-alvo com atualização
   Polyak**. Otimizador **Adam** com perda **Huber** (gradiente clipado) para estabilidade, e features
@@ -79,7 +85,10 @@ Controle Visual continua funcionando normalmente).
   Pesos + Q-table persistidos no IndexedDB `RetroPlayBrains`, com autosave.
 - **Controlador** (`aiController.ts`): loop ~30 Hz, pulsos de tecla sincronizados aos frames do
   núcleo, retomada automática do loop (o core nasce "pausado"), turbo 4×, arcos de pulo/corrida,
-  anti-travamento e telemetria. Modo **Treino** é o padrão (aprende enquanto joga).
+  anti-travamento e telemetria. A recompensa usa **shaping por potencial** (γΦ(s')−Φ(s) sobre a
+  distância do caminho, sem premiar ir e voltar), dano a inimigos/chefe e penalidade de munição
+  desperdiçada. No modo **Treino** (padrão), a morte restaura automaticamente um **save-state
+  determinístico** capturado no início da jogatina, reiniciando o episódio do mesmo ponto.
 - **Auto-menu por reconhecimento** (`menuNavigator.ts`): a cada tick a tela é classificada
   (boot, título, menu, cutscene, jogo) e o layout do menu é medido em alta resolução
   (`visionSensor.ts`) para decidir *o que fazer*: tela de título → START; cutscene/intro → alternar
