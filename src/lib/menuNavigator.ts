@@ -50,6 +50,8 @@ export interface MenuProgress {
   step: number;
   /** Teclas dadas na fase atual (orçamento/diagnóstico). */
   presses: number;
+  /** O item alvo já foi confirmado com A nesta tela? */
+  confirmed: boolean;
 }
 
 export interface MenuDecision {
@@ -59,6 +61,8 @@ export interface MenuDecision {
   reason: string;
   /** Deve encerrar a fase atual depois desta tecla? */
   advance: boolean;
+  /** A tecla confirmou o item alvo; a próxima decisão deve avançar. */
+  confirmed?: boolean;
 }
 
 /** Orçamento de teclas por fase; evita loop infinito em menus desconhecidos. */
@@ -84,7 +88,7 @@ export function firstPhaseFor(gameState: number): MenuPhase {
 }
 
 export function emptyProgress(gameState = 0x03): MenuProgress {
-  return { phase: firstPhaseFor(gameState), step: 0, presses: 0 };
+  return { phase: firstPhaseFor(gameState), step: 0, presses: 0, confirmed: false };
 }
 
 /** Próxima fase do boot. */
@@ -145,6 +149,39 @@ export function observe(vision: VisionData | null, gameState: number): ScreenObs
 }
 
 /**
+ * Descobre em qual submenu o jogo está usando o layout visual, em vez de supor
+ * pela ordem da agenda. Isso evita pular etapas ou descer itens na tela errada.
+ */
+export function inferMenuPhase(obs: ScreenObservation, current: MenuPhase): MenuPhase {
+  if (obs.kind !== 'menu-list' || current === 'sweep') return current;
+  if (obs.layout === 'dark') return 'slot';
+  if (obs.layout === 'list-tall') return 'language';
+  if (obs.layout === 'list-short') return 'option';
+  if (obs.itemCount >= 8 || obs.textRows >= 9) return 'language';
+  if (obs.itemCount >= 3 && obs.itemCount <= 7 && obs.textRows >= 3) return 'option';
+  return current;
+}
+
+/** Índice alvo (0-based) da fase, limitado ao que a tela realmente mostra. */
+export function targetIndexFor(
+  phase: MenuPhase,
+  obs: ScreenObservation,
+  plan: { languageTarget: number; difficultyTarget: number },
+): number {
+  if (phase === 'slot') return 0;
+  if (phase === 'language') {
+    const max = obs.itemCount > plan.languageTarget ? obs.itemCount - 1 : plan.languageTarget;
+    return Math.max(0, Math.min(plan.languageTarget, max));
+  }
+  if (phase === 'option') {
+    const wanted = plan.difficultyTarget === 1 ? 1 : 2;
+    const max = obs.itemCount > wanted ? obs.itemCount - 1 : wanted;
+    return Math.max(0, Math.min(wanted, max));
+  }
+  return -1;
+}
+
+/**
  * Agenda de teclas da fase.
  *
  * Cada fase devolve uma lista curta e explícita; o controlador executa uma tecla
@@ -191,6 +228,35 @@ export function decideMenuStep(
   }
 
   const intent: MenuIntent = p.phase === 'language' ? 'pick-language' : p.phase === 'sweep' ? 'auto' : 'start-game';
+  const target = targetIndexFor(p.phase, obs, plan);
+
+  if (p.phase !== 'sweep' && p.phase !== 'start' && obs.selected >= 0 && target >= 0) {
+    if (obs.selected !== target) {
+      const key: MenuKey = obs.selected < target ? 'DOWN' : 'UP';
+      return {
+        key,
+        intent,
+        reason: `${p.phase}: item ${obs.selected + 1} → alvo ${target + 1} · ${key}`,
+        advance: false,
+      };
+    }
+    if (!p.confirmed) {
+      return {
+        key: 'A',
+        intent,
+        reason: `${p.phase}: alvo ${target + 1} selecionado · confirmar`,
+        advance: false,
+        confirmed: true,
+      };
+    }
+    return {
+      key: 'START',
+      intent,
+      reason: `${p.phase}: alvo ${target + 1} confirmado · avançar`,
+      advance: true,
+    };
+  }
+
   const schedule = scheduleFor(p.phase, plan);
   const step = p.step % schedule.length;
   const key = schedule[step];

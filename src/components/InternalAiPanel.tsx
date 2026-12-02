@@ -45,6 +45,11 @@ const RADAR_LEGEND: Record<string, string> = {
   s: 'tiro',
   b: 'bomb',
   '.': 'vazio',
+  '·': 'fora da sala',
+  P: 'Samus',
+  o: 'caminho',
+  E: 'inimigo',
+  B: 'chefe',
 };
 
 export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPanelProps) {
@@ -184,9 +189,12 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             label="Item"
             value={status.menuSelected >= 0 ? `${status.menuSelected + 1}${status.menuItems ? `/${status.menuItems}` : ''}` : '—'}
           />
+          <Metric label="Idioma" value={status.menuLanguage ?? '—'} />
+          <Metric label="Modo" value={status.menuMode ?? '—'} />
         </div>
         <p className="mt-2 text-[11px] text-[#94a3bf]">
           {status.summary}
+          {status.menuTarget ? ` · alvo: ${status.menuTarget}` : ''}
           {status.visionOnly && status.running ? ' · modo visão (sem WRAM)' : ''}
         </p>
       </div>
@@ -267,8 +275,11 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
               ref={visionCanvasRef}
               width={64}
               height={48}
-              className="h-28 w-36 image-pixelated rounded-sm border border-[#24314a]"
+              className="aspect-[4/3] w-full max-w-[192px] image-pixelated rounded-sm border border-[#24314a]"
             />
+          </div>
+          <div className="mt-1.5 text-center text-[9px] text-[#94a3bf]">
+            ciano cenário · menta movimento · âmbar ameaça · branco Samus
           </div>
         </div>
 
@@ -282,8 +293,20 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
               {scene?.radarCells?.map((c, i) => (
                 <div
                   key={i}
-                  className={`flex h-[10px] w-[10px] items-center justify-center ${
-                    c === '#' ? 'text-[#94a3bf]' : 'text-[#6ee7b7]'
+                  className={`flex h-[10px] w-[10px] items-center justify-center font-bold ${
+                    c === 'P'
+                      ? 'bg-[#eef3fb] text-[#07151a]'
+                      : c === 'B'
+                        ? 'text-[#f59a3a]'
+                        : c === 'E'
+                          ? 'text-[#f87171]'
+                          : c === 'o'
+                            ? 'text-[#6ee7b7]'
+                            : c === '·'
+                              ? 'text-[#24314a]'
+                              : c === '#'
+                                ? 'text-[#94a3bf]'
+                                : 'text-[#6ee7b7]'
                   }`}
                   title={`${c}: ${RADAR_LEGEND[c] ?? ''}`}
                 >
@@ -292,6 +315,9 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
               ))}
               {scene && !scene.radarCells.length && <div className="text-[#94a3bf]">—</div>}
             </div>
+          </div>
+          <div className="mt-1.5 text-center text-[9px] text-[#94a3bf]">
+            P Samus · o caminho · E inimigo · B chefe
           </div>
         </div>
 
@@ -303,6 +329,12 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             <div className="flex justify-between">
               <span className="text-[#94a3bf]">Passos</span>
               <span className="font-mono-data text-[#eef3fb]">{stats.steps}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#94a3bf]">Caminho</span>
+              <span className="font-mono-data text-[#eef3fb]">
+                {scene?.hasPath ? `${scene.pathLength}t` : '—'}
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#94a3bf]">Recompensa</span>

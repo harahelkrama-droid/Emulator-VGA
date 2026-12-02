@@ -201,10 +201,18 @@ export function analyzeScene(
   let pathDirY = 0;
   let pathLength = 0;
   let hasPath = false;
+  let pathTiles: Set<number> | null = null;
 
   if (path) {
     hasPath = true;
     pathLength = path.dist[path.goal];
+    pathTiles = new Set<number>();
+    let walk = path.goal;
+    let walkGuard = 0;
+    while (walk !== -1 && walkGuard++ <= totalTiles) {
+      pathTiles.add(walk);
+      walk = path.prev[walk];
+    }
     const goalKind = grid[path.goal];
     const gx = path.goal % roomWidth;
     const gy = (path.goal / roomWidth) | 0;
@@ -255,12 +263,40 @@ export function analyzeScene(
   const radarCells: string[] = [];
   const cx = Math.floor(RADAR_W / 2);
   const cy = Math.floor(RADAR_H / 2);
+
+  const enemyMarks = new Map<number, string>();
+  for (const e of snap.enemies) {
+    const tx = Math.floor(e.x / TILE_SIZE);
+    const ty = Math.floor(e.y / TILE_SIZE);
+    if (tx < 0 || ty < 0 || tx >= roomWidth || ty >= roomHeight) continue;
+    const key = ty * roomWidth + tx;
+    const isBoss = snap.bossTarget === e;
+    if (isBoss || !enemyMarks.has(key)) enemyMarks.set(key, isBoss ? 'B' : 'E');
+  }
+
   for (let y = 0; y < RADAR_H; y++) {
     for (let x = 0; x < RADAR_W; x++) {
       const gx = samusTx + (x - cx);
       const gy = samusTy + (y - cy);
-      const k = at(gx, gy);
-      radarCells.push(BLOCK_LETTER[k]);
+      const inRoom = gx >= 0 && gy >= 0 && gx < roomWidth && gy < roomHeight;
+      const idx = gy * roomWidth + gx;
+      const kind = inRoom ? grid[idx] : 'empty';
+
+      let letter: string;
+      if (gx === samusTx && gy === samusTy) {
+        letter = 'P';
+      } else if (inRoom && enemyMarks.has(idx)) {
+        letter = enemyMarks.get(idx) as string;
+      } else if (!inRoom) {
+        letter = '·';
+      } else if (kind === 'door' || kind === 'shot' || kind === 'bomb' || kind === 'crumble') {
+        letter = BLOCK_LETTER[kind];
+      } else if (pathTiles?.has(idx)) {
+        letter = 'o';
+      } else {
+        letter = BLOCK_LETTER[kind];
+      }
+      radarCells.push(letter);
     }
   }
 

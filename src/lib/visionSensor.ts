@@ -40,6 +40,9 @@ export interface VisionData {
   groundRow: number;
   /** Índice da linha do chão mais próxima do personagem (0..ROWS-1). */
   playerRow: number;
+  /** Posição da Samus projetada no quadro 64×48. */
+  playerX: number;
+  playerY: number;
   /** 1 = o caminho logo abaixo/à frente está livre. */
   pathClear: number;
   /** Linhas livres acima do personagem (espaço para pulo). */
@@ -111,6 +114,8 @@ function emptyVision(): VisionData {
     clutter: 0,
     groundRow: ROWS - 1,
     playerRow: Math.floor(ROWS / 2),
+    playerX: Math.floor(VISION_W / 2),
+    playerY: VISION_H - Math.floor(ROWS / 2),
     pathClear: 0,
     headroom: 0,
     obstacleAhead: false,
@@ -632,6 +637,20 @@ export class VisionSensor {
         }
       }
 
+      const markPreview = (x: number, y: number, r: number, g: number, b: number): void => {
+        if (x < 0 || x >= VISION_W || y < 0 || y >= VISION_H) return;
+        const p = (y * VISION_W + x) * 4;
+        preview[p] = r;
+        preview[p + 1] = g;
+        preview[p + 2] = b;
+        preview[p + 3] = 255;
+      };
+      for (let d = -1; d <= 1; d++) {
+        markPreview(px + d, pyApprox, 0xff, 0xff, 0xff);
+        markPreview(px, pyApprox + d, 0xff, 0xff, 0xff);
+      }
+      if (obstacleAhead) markPreview(aheadX, pyApprox, 0xff, 0x4d, 0x4d);
+
       // --- Menu em alta resolução (o 64×48 não enxerga o texto) ---
       let menuLayout: VisionData['menuLayout'] = 'none';
       let hiTextRows = 0;
@@ -709,6 +728,8 @@ export class VisionSensor {
         clutter,
         groundRow,
         playerRow,
+        playerX: px,
+        playerY: pyApprox,
         pathClear,
         headroom,
         obstacleAhead,

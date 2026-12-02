@@ -25,7 +25,10 @@ import {
   decideMenuStep,
   emptyProgress,
   nextPhase,
+  inferMenuPhase,
+  targetIndexFor,
   LANGUAGE_PT_INDEX,
+  LANGUAGE_ROWS,
   type ScreenKind,
   type ScreenObservation,
   type MenuIntent,
@@ -76,10 +79,18 @@ export interface AiControllerStatus {
   menuSelected: number;
   /** Itens detectados na lista (0 = desconhecido). */
   menuItems: number;
+  /** Idioma reconhecido na tela atual (null = fora da lista de idiomas). */
+  menuLanguage: string | null;
+  /** Modo de jogo reconhecido na tela atual (null = fora do OPTION MODE). */
+  menuMode: string | null;
+  /** Alvo que a IA está tentando confirmar agora. */
+  menuTarget: string | null;
 }
 
 /** Folga entre teclas do auto-menu (ms). Menus do SNES ignoram auto-repeat. */
 const MENU_STEP_GAP_MS = 220;
+/** Espera após confirmar um item, para a tela de fato mudar antes do START. */
+const MENU_CONFIRM_WAIT_MS = 650;
 
 
 // Script determinístico do menu X-Fusion (PT-BR, Modo 2/3 — nunca Hard).
@@ -185,7 +196,7 @@ export class AiController {
     fps: 0,
     action: '',
     summary: 'Inativo',
-    epsilon: 0.2,
+    epsilon: 0.12,
     aggression: 0.6,
     momentum: 0,
     stuckTicks: 0,
@@ -199,6 +210,9 @@ export class AiController {
     menuPhase: 'inativo',
     menuSelected: -1,
     menuItems: 0,
+    menuLanguage: null,
+    menuMode: null,
+    menuTarget: null,
   };
 
   onStatus: (s: AiControllerStatus) => void = () => {};
@@ -210,8 +224,8 @@ export class AiController {
 
   setMode(mode: AiMode): void {
     this.mode = mode;
-    if (mode === 'train') this.agent.state.epsilon = 0.3;
-    else this.agent.state.epsilon = 0.1;
+    if (mode === 'train') this.agent.state.epsilon = 0.12;
+    else this.agent.state.epsilon = 0.02;
   }
 
   setTurbo(on: boolean): void {
@@ -481,6 +495,9 @@ export class AiController {
         likely: vision.menuLikely,
         screen: this.lastScreen?.kind ?? '-',
         progress: { ...this.menuProgress },
+        target: this.menuTargetLabel(),
+        language: this.menuLanguageLabel(),
+        mode: this.menuModeLabel(),
         // Posição da Samus na tela (mundo − câmera) para validar a projeção.
         camera: snap ? { x: snap.cameraX, y: snap.cameraY } : null,
         player: playerScreen,
@@ -568,6 +585,12 @@ export class AiController {
 
     if (this.menuPulseActive(now)) return;
 
+    const inferred = inferMenuPhase(obs, this.menuProgress.phase);
+    if (inferred !== this.menuProgress.phase) {
+      this.menuProgress = { phase: inferred, step: 0, presses: 0, confirmed: false };
+      this.menuPhaseStart = now;
+    }
+
     // A tela mudou de página (novo letreiro/lista): dá nova folga para o passo
     // seguinte, sem perder a fase em que estamos.
     if (obs.signature !== this.menuSignature) {
@@ -588,8 +611,10 @@ export class AiController {
       this.menuProgress,
     );
 
-    // Folga entre teclas: menus de SNES ignoram auto-repeat.
-    if (now - this.menuPhaseStart < MENU_STEP_GAP_MS) {
+    // Folga entre teclas: menus de SNES ignoram auto-repeat. Depois de um A,
+    // espera mais para a tela trocar e a fase ser reconhecida antes do START.
+    const gap = this.menuProgress.confirmed ? MENU_CONFIRM_WAIT_MS : MENU_STEP_GAP_MS;
+    if (now - this.menuPhaseStart < gap) {
       syncGameInputs([]);
       return;
     }
@@ -602,12 +627,24 @@ export class AiController {
     this.menuIntent = decision.intent;
     this.menuPress(decision.key, decision.intent, vision);
 
-    // Executa um passo da agenda; ao esgotar a agenda, começa a próxima fase.
-    if (decision.advance) {
+    if (decision.confirmed) {
+      this.menuProgress = {
+        ...this.menuProgress,
+        step: 0,
+        presses: this.menuProgress.presses + 1,
+        confirmed: true,
+      };
+      this.menuPhaseStart = now;
+    } else if (decision.advance) {
       this.enterPhase(nextPhase(this.menuProgress.phase), now);
     } else {
       const nextStep = this.menuProgress.step + 1;
-      this.menuProgress = { ...this.menuProgress, step: nextStep, presses: nextStep };
+      this.menuProgress = {
+        ...this.menuProgress,
+        step: nextStep,
+        presses: nextStep,
+        confirmed: false,
+      };
     }
   }
 
@@ -617,6 +654,7 @@ export class AiController {
       phase,
       step: 0,
       presses: 0,
+      confirmed: false,
     };
     this.menuPhaseStart = now;
   }
@@ -967,6 +1005,27 @@ export class AiController {
     return this.agent.topQ;
   }
 
+  private menuLanguageLabel(): string | null {
+    if (this.menuProgress.phase !== 'language') return null;
+    const idx = this.lastScreen?.selected ?? -1;
+    return idx >= 0 && idx < LANGUAGE_ROWS.length ? LANGUAGE_ROWS[idx] : null;
+  }
+
+  private menuModeLabel(): string | null {
+    if (this.menuProgress.phase !== 'option') return null;
+    const idx = this.lastScreen?.selected ?? -1;
+    if (idx < 0) return null;
+    if (idx === 1) return 'Fácil';
+    if (idx === 2) return 'Normal';
+    return `Modo ${idx + 1}`;
+  }
+
+  private menuTargetLabel(): string | null {
+    if (this.menuProgress.phase === 'language') return LANGUAGE_ROWS[this.languageTarget] ?? 'Português';
+    if (this.menuProgress.phase === 'option') return this.difficulty === 'easy' ? 'Fácil' : 'Normal';
+    return null;
+  }
+
   private buildStatus(snap: WramSnapshot | null): AiControllerStatus {
     const stats = this.agent.getStats();
     return {
@@ -996,8 +1055,11 @@ export class AiController {
       visionOnly: !snap,
       screen: this.lastScreen?.kind ?? 'inativo',
       menuPhase: this.running && this.menuActive ? this.menuProgress.phase : 'inativo',
-      menuSelected: this.menuActive ? this.menuProgress.step : -1,
+      menuSelected: this.menuActive ? this.lastScreen?.selected ?? -1 : -1,
       menuItems: this.lastScreen?.itemCount ?? 0,
+      menuLanguage: this.menuActive ? this.menuLanguageLabel() : null,
+      menuMode: this.menuActive ? this.menuModeLabel() : null,
+      menuTarget: this.menuActive ? this.menuTargetLabel() : null,
     };
   }
 }

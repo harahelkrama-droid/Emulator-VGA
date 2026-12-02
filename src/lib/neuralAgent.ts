@@ -131,7 +131,7 @@ export class NeuralAgent {
   // Novidade de exploração por sala.
   private roomVisits = new Map<number, number>();
 
-  state: AgentState = { epsilon: 0.2, aggression: 0.6 };
+  state: AgentState = { epsilon: 0.12, aggression: 0.6 };
 
   // Stats para o painel.
   episodeReward = 0;
@@ -243,17 +243,22 @@ export class NeuralAgent {
     for (let i = 1; i < N_ACTIONS; i++) if (output[i] > output[best]) best = i;
 
     if (train && Math.random() < this.state.epsilon) {
-      // Exploração enviesada para ações produtivas (correr/pular/atirar) em vez
-      // de sortear igualmente ações raras como "trocar míssil".
-      const productive = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      const goRight =
+        tactical === null ||
+        tactical < 0 ||
+        tactical === 0 ||
+        tactical === 2 ||
+        tactical === 4 ||
+        tactical === 6 ||
+        tactical === 8 ||
+        tactical === 10 ||
+        tactical === 12;
+      const productive = goRight ? [4, 0, 6, 2, 8] : [5, 1, 7, 3, 8];
       return productive[Math.floor(Math.random() * productive.length)];
     }
     if (tactical !== null && tactical >= 0 && tactical < N_ACTIONS) {
-      // Viés tático como PRIOR suave (não sobrepõe a rede). Soma um bônus à
-      // ação sugerida e deixa o argmax decidir: em treino o bônus é menor para
-      // a rede aprender a jogar; em jogo ele é maior para manter competência.
-      // (Antes o viés vencia 85% das vezes e a rede quase nunca decidia.)
-      output[tactical] += train ? 0.35 : 0.9;
+      if (!train) return tactical;
+      output[tactical] += 2.0;
       let biased = 0;
       for (let i = 1; i < N_ACTIONS; i++) if (output[i] > output[biased]) biased = i;
       return biased;
@@ -545,7 +550,7 @@ export class NeuralAgent {
       const boss = snap.bossTarget;
       if (boss.hp >= 180) {
         const weakDy = boss.dy + boss.yRadius * 0.25;
-        const bossRight = boss.dx > 0;
+        const bossRight = boss.dx >= 0;
         if (boss.dist < 64) {
           const jump = this.episodeSteps % 6 < 2;
           if (boss.dx > 8) return jump ? 7 : 5;
@@ -569,6 +574,17 @@ export class NeuralAgent {
       }
       if (secret.kind === 'bomb' && (snap.itemsMask & 0x0004) !== 0) return 14;
       if (secret.kind === 'crumble') return towardRight ? 4 : 5;
+    }
+
+    const enemy = snap.enemies.reduce<typeof snap.enemies[number] | null>((best, e) => {
+      if (e.dist <= 0 || e.dist > 120 || Math.abs(e.dy) > 40) return best;
+      return !best || e.dist < best.dist ? e : best;
+    }, null);
+    if (enemy) {
+      const enemyRight = enemy.dx >= 0;
+      if (enemy.dy < -14) return enemyRight ? 10 : 11;
+      if (enemy.dy > 14) return enemyRight ? 12 : 13;
+      return enemyRight ? 0 : 1;
     }
 
     if (scene?.hazardAhead) {
@@ -678,7 +694,7 @@ export class NeuralAgent {
       }
       if (obj.state) {
         this.state = {
-          epsilon: typeof obj.state.epsilon === 'number' ? obj.state.epsilon : 0.2,
+          epsilon: typeof obj.state.epsilon === 'number' ? obj.state.epsilon : 0.12,
           aggression: typeof obj.state.aggression === 'number' ? obj.state.aggression : 0.6,
         };
       }
