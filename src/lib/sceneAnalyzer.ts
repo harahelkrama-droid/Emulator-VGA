@@ -23,6 +23,11 @@ export interface SceneAnalysis {
   samusTy: number;
   nearestDoor: { tx: number; ty: number; state: DoorState } | null;
   blockedDoors: number;
+  /** Impedimentos imediatos para caminhar, incluindo tampas cinzas próximas. */
+  walkLeftBlocked: boolean;
+  walkRightBlocked: boolean;
+  grayDoorLeft: boolean;
+  grayDoorRight: boolean;
   secretPassage: SecretPassage | null;
   visitedTileKeys: string;
   navDirX: number;
@@ -99,6 +104,10 @@ export function analyzeScene(
     samusTy: 0,
     nearestDoor: null,
     blockedDoors: 0,
+    walkLeftBlocked: false,
+    walkRightBlocked: false,
+    grayDoorLeft: false,
+    grayDoorRight: false,
     secretPassage: null,
     visitedTileKeys: '',
     navDirX: 0,
@@ -211,6 +220,25 @@ export function analyzeScene(
   const canUseDoor = (state: DoorState): boolean => state !== 'gray';
   const blockedDoors = grid.reduce((count, kind, idx) =>
     count + (kind === 'door' && !canUseDoor(doorState(idx)) ? 1 : 0), 0);
+
+  // Uma porta cinza em outra parte da sala não deve imobilizar Samus.
+  // Só restringe o lado da tampa próxima, na altura do personagem.
+  let grayDoorLeft = false;
+  let grayDoorRight = false;
+  for (let idx = 0; idx < totalTiles; idx++) {
+    if (grid[idx] !== 'door' || doorState(idx) !== 'gray') continue;
+    const dx = (idx % roomWidth) - samusTx;
+    const dy = Math.floor(idx / roomWidth) - samusTy;
+    if (Math.abs(dy) > 3 || Math.abs(dx) > 3 || dx === 0) continue;
+    if (dx < 0) grayDoorLeft = true;
+    else grayDoorRight = true;
+  }
+  const preventsWalking = (tx: number): boolean => {
+    const kind = at(tx, samusTy);
+    return kind === 'solid' || kind === 'bomb' || (kind === 'door' && doorState(samusTy * roomWidth + tx) === 'gray');
+  };
+  const walkLeftBlocked = grayDoorLeft || preventsWalking(samusTx - 1);
+  const walkRightBlocked = grayDoorRight || preventsWalking(samusTx + 1);
 
   // Caminho até o objetivo mais próximo (porta/passagem), com predecessores.
   // Isto dá à IA o PRÓXIMO passo real do trajeto — não só o sinal da direção —
@@ -397,6 +425,10 @@ export function analyzeScene(
     samusTy,
     nearestDoor,
     blockedDoors,
+    walkLeftBlocked,
+    walkRightBlocked,
+    grayDoorLeft,
+    grayDoorRight,
     secretPassage: nearestSecret,
     visitedTileKeys: '',
     navDirX,

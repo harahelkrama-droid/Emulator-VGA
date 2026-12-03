@@ -5,28 +5,24 @@ import type { GameKey } from '../types/emulator';
 
 export type WalkDirection = 'LEFT' | 'RIGHT';
 
-/** Caminhada horizontal apenas. Sem movimento se a rota exigir outro comando. */
+/** Escolhe uma direção livre; uma porta cinza só bloqueia seu próprio lado. */
 export function chooseWalkDirection(
   scene: SceneAnalysis | null,
   vision: VisionData | null,
   fallback: WalkDirection,
   learned: WalkDirection | null = null,
   visual: WalkDirection | null = null,
+  avoided: readonly WalkDirection[] = [],
 ): WalkDirection | null {
   if (vision?.isBlackScreen) return null;
-  if (scene?.hasPath && scene.pathDirX === 0) return null;
-  if (scene && !scene.hasPath && scene.blockedDoors > 0) return null;
-  // Uma direção com retorno melhor pode substituir o palpite do caminho.
-  if (learned) return learned;
-  if (scene?.hasPath) {
-    if (scene.pathDirX > 0) return 'RIGHT';
-    if (scene.pathDirX < 0) return 'LEFT';
-    return null;
-  }
-  if (visual) return visual;
-  if (vision && vision.openRight > vision.openLeft + 0.02) return 'RIGHT';
-  if (vision && vision.openLeft > vision.openRight + 0.02) return 'LEFT';
-  return fallback;
+  const available = (direction: WalkDirection): boolean => !avoided.includes(direction) &&
+    !(direction === 'LEFT' ? scene?.walkLeftBlocked : scene?.walkRightBlocked);
+  const path = scene?.hasPath && scene.pathDirX !== 0 ? (scene.pathDirX > 0 ? 'RIGHT' : 'LEFT') : null;
+  const visualFallback = vision && vision.openRight > vision.openLeft + 0.02 ? 'RIGHT'
+    : vision && vision.openLeft > vision.openRight + 0.02 ? 'LEFT' : null;
+  const candidates: Array<WalkDirection | null> = [learned, path, visual, visualFallback, fallback,
+    fallback === 'LEFT' ? 'RIGHT' : 'LEFT'];
+  return candidates.find((direction): direction is WalkDirection => direction !== null && available(direction)) ?? null;
 }
 
 /** Última barreira na jogatina: nunca envia pulo, tiro ou outro botão. */

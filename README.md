@@ -114,8 +114,9 @@ Ao iniciar a IA, os botões pendentes são liberados uma vez.
   Ao entrar numa sala, a porta de entrada fica
   temporariamente fora dos objetivos para evitar ping-pong entre duas salas. Inclui radar 15×11 e
   guarda contra tilemaps corrompidos. Para Super Metroid, usa informações de PLMs para reconhecer
-  tampas de portas: cinzas são evitadas; azuis, vermelhas, verdes e amarelas são tratadas
-  como portas que abrem com tiro comum, conforme a regra desta versão do jogo. Contudo,
+  tampas de portas: cinzas próximas bloqueiam apenas o lado em que estão; a IA tenta o outro
+  lado quando disponível. Azuis, vermelhas, verdes e amarelas são tratadas como portas que
+  abrem com tiro comum, conforme a regra desta versão do jogo. Contudo,
   nesta etapa a IA não atira e portanto não abre portas fechadas. Outros jogos ou hacks
   podem exigir armas diferentes ou alterar os PLMs, e podem não ser reconhecidos corretamente.
 - **Memória** (`wramReader.ts`): decodifica a WRAM real do save-state do snes9x com parser binário por
@@ -138,7 +139,11 @@ Ao iniciar a IA, os botões pendentes são liberados uma vez.
   podem confundir a posição. Sem WRAM, não inventa recompensa ou posição mundial.
 - **Controlador** (`aiController.ts`): loop ~30 Hz, retomada do núcleo, turbo e telemetria.
   Na jogatina, a barreira de entrada (`emulatorBridge.ts`) permite somente esquerda/direita,
-  inclusive sem WRAM. Não usa teclado sintético se o núcleo não está pronto. Ao iniciar a IA
+  inclusive sem WRAM. Com posição disponível na WRAM, se uma direção não produzir movimento
+  por vários ciclos, tenta a outra;
+  se ambas falharem, aguarda antes de tentar novamente. Sem deslocamento, cada direção recebe
+  no máximo uma punição de travamento até haver novo movimento; danos e outros eventos continuam
+  contando. Não usa teclado sintético se o núcleo não está pronto. Ao iniciar a IA
   e após restaurar estados, libera entradas pendentes no núcleo. A IA pode ficar parada diante
   de obstáculos que exigem pulo ou tiro. No modo **Treino**, pode restaurar um estado inicial.
 - **Menu automático** (`menuNavigator.ts`, `menuOcr.ts`): usa OCR local nas telas de idioma e
@@ -185,6 +190,7 @@ src/
 │   ├── visionSensor.ts      # Visão 64×48 do canvas + layout de menu em alta resolução
 │   ├── neuralAgent.ts       # MLP + Q-table + persistência
 │   ├── walkingPolicy.ts     # Política e filtro de comandos de caminhada
+│   ├── walkRecovery.ts      # Evita repetir direção sem progresso
 │   ├── spatialAnalyzer.ts   # Posições aproximadas extraídas da imagem
 │   ├── navigationMemory.ts  # Recompensas por região e direção
 │   ├── menuNavigator.ts     # Classificação de tela + orientação de menu

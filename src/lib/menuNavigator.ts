@@ -114,9 +114,9 @@ export function classifyScreen(vision: VisionData | null, gameState: number): Sc
     if (gameState <= 0x02) return 'title';
     // 0x03: telas de menu de verdade (save slot, idioma, opções).
     if (gameState === 0x03) return 'menu-list';
-    // 0x04-0x27: intro/cutscene/transição. Mesmo com muito texto na tela (que a
-    // visão pode ler como lista), aqui a tecla certa é avançar.
-    if (gameState >= 0x04 && gameState <= 0x27) return 'cutscene';
+    // 0x05-0x19 são estados de jogo (incluindo jogo normal 0x08).
+    if (gameState >= 0x05 && gameState <= 0x19) return 'game';
+    if (gameState === 0x04 || (gameState >= 0x1a && gameState <= 0x27)) return 'cutscene';
     return 'game';
   }
 
