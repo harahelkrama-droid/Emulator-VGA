@@ -161,7 +161,7 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             {status.running ? 'Ativa' : 'Pausada'}
           </span>
         </div>
-        <p className="mt-2 text-[11px] font-semibold text-[#6ee7b7]">Jogatina: andar · salto só na rota de fuga autorizada · sem tiro</p>
+        <p className="mt-2 text-[11px] font-semibold text-[#6ee7b7]">Jogatina: andar · salto e tiro em bloco experimentais na fuga</p>
         <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
           <Metric icon={<Gauge className="h-3.5 w-3.5" />} label="FPS" value={String(status.fps)} />
           <Metric icon={<Cpu className="h-3.5 w-3.5" />} label="Ação" value={status.action || '—'} />

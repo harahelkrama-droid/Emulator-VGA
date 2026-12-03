@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Bot, Gamepad2, Maximize2, Power, Save, Video, X } from 'lucide-react';
+import { startGameRecording, type GameRecording } from '../lib/gameRecording';
 import {
   getEmulatorGameManager,
   clearEmulatorInputs,
@@ -46,6 +47,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [aiActive, setAiActive] = useState(false);
   const [showAiPanel, setShowAiPanel] = useState(true);
   const [aiStatus, setAiStatus] = useState<AiControllerStatus | null>(null);
+  const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'finalizing'>('idle');
+  const [recordingMessage, setRecordingMessage] = useState('');
+  const [video, setVideo] = useState<{ url: string; filename: string } | null>(null);
+  const recordingRef = useRef<GameRecording | null>(null);
+  const videoUrlRef = useRef<string | null>(null);
 
   const aiControllerRef = useRef<AiController | null>(null);
   const notifyRef = useRef(onNotify);
@@ -57,6 +63,53 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const fileName = romName;
   const system = systemForGame(game);
   const saveKey = game.saveKey ?? game.file;
+
+  // Uma gravação pertence ao jogo aberto. Ao trocar ou fechar, libera câmera virtual e URL.
+  useEffect(() => {
+    setRecordingState('idle');
+    setRecordingMessage('');
+    setVideo(null);
+    return () => {
+      recordingRef.current?.discard();
+      recordingRef.current = null;
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+      videoUrlRef.current = null;
+    };
+  }, [game.file]);
+
+  const toggleRecording = () => {
+    const showRecordingMessage = (message: string) => { setRecordingMessage(message); notifyRef.current(message); };
+    if (recordingRef.current) {
+      setRecordingState('finalizing');
+      setRecordingMessage('Finalizando vídeo…');
+      recordingRef.current.stop();
+      return;
+    }
+    if (!ready) { showRecordingMessage('Aguarde o jogo iniciar para gravar.'); return; }
+    const canvas = mountRef.current?.querySelector('canvas');
+    if (!canvas) { showRecordingMessage('Não foi possível localizar a imagem do jogo.'); return; }
+    try {
+      recordingRef.current = startGameRecording(canvas, (blob) => {
+        recordingRef.current = null;
+        if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+        const url = URL.createObjectURL(blob);
+        videoUrlRef.current = url;
+        const extension = blob.type.startsWith('video/mp4') ? 'mp4' : 'webm';
+        setVideo({ url, filename: `jogo-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}` });
+        setRecordingState('idle');
+        showRecordingMessage('Gravação pronta. Toque em Baixar vídeo antes de fechar o jogo.');
+      }, (message) => {
+        recordingRef.current?.discard();
+        recordingRef.current = null;
+        setRecordingState('idle');
+        showRecordingMessage(message);
+      });
+      setRecordingState('recording');
+      showRecordingMessage('Gravando somente a imagem do jogo, sem áudio.');
+    } catch (error) {
+      showRecordingMessage(error instanceof Error ? error.message : 'Não foi possível iniciar a gravação.');
+    }
+  };
 
   const refreshSlots = async () => {
     try {
@@ -350,7 +403,13 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         {aiActive && <button type="button" onClick={() => setShowAiPanel((value) => !value)}>
           {showAiPanel ? 'Ocultar IA' : 'Mostrar IA'}
         </button>}
+        <button type="button" onClick={toggleRecording} disabled={recordingState === 'finalizing' || (!ready && recordingState !== 'recording')}
+          aria-pressed={recordingState === 'recording'}>
+          {recordingState === 'recording' ? 'Parar gravação' : recordingState === 'finalizing' ? 'Finalizando…' : 'Gravar vídeo'}
+        </button>
+        {video && <a href={video.url} download={video.filename}>Baixar vídeo</a>}
         <button type="button" onClick={() => void exitFullscreen()}>Sair da tela cheia</button>
+        {recordingMessage && <span className="recording-message" role="status">{recordingMessage}</span>}
       </div>
     </>
   );
@@ -416,7 +475,24 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
           <button
             type="button"
-            onClick={onClose}
+            disabled={recordingState === 'finalizing' || (!ready && recordingState !== 'recording')}
+            onClick={toggleRecording}
+            aria-pressed={recordingState === 'recording'}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:opacity-45"
+          >
+            <Video className="h-4 w-4" />
+            {recordingState === 'recording' ? 'Parar gravação' : recordingState === 'finalizing' ? 'Finalizando…' : 'Gravar vídeo'}
+          </button>
+          {video && <a href={video.url} download={video.filename}
+            className="inline-flex min-h-[40px] items-center rounded-lg border border-[#6ee7b7] bg-[#0d2420] px-3 text-xs font-bold text-[#6ee7b7]">
+            Baixar vídeo
+          </a>}
+          <button
+            type="button"
+            onClick={() => {
+              if ((recordingState !== 'idle' || video) && !window.confirm('A gravação ainda pode não ter sido baixada. Fechar o jogo?')) return;
+              onClose();
+            }}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078]"
           >
             <X className="h-4 w-4" />
@@ -466,7 +542,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
-        <span>{footMessage}</span>
+        <span>{footMessage}{recordingMessage && <> · <span role="status">{recordingMessage}</span></>}</span>
         <span className="font-mono-data text-[11px]">{system === 'gba' ? 'GBA' : system === 'snes' ? 'SNES' : '—'}</span>
       </div>
 

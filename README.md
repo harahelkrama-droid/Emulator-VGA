@@ -92,15 +92,34 @@ que foram associados a URLs temporárias não podem ser recuperados automaticame
 As gravações normais do jogo (quando suportadas pelo núcleo) também usam um nome
 estável para ROMs locais. Abra o site em HTTPS para identificar ROMs locais.
 
+## Gravação de vídeo do jogo
+
+Com o jogo iniciado, toque em **Gravar vídeo** na página ou na barra de tela cheia.
+Toque em **Parar gravação** e depois em **Baixar vídeo** antes de fechar o jogo.
+O vídeo contém somente a imagem do jogo, sem áudio, controles sobrepostos ou painel
+da IA. É criado localmente no navegador e não é enviado automaticamente. Envie o
+arquivo baixado na conversa se quiser compartilhá-lo. Prefira trechos curtos: a
+captura fica na memória até o download e é perdida ao fechar ou trocar de jogo.
+O formato é WebM ou MP4 conforme o suporte do navegador; caso a gravação não seja
+suportada, o player informa o erro. Confira o arquivo no aparelho antes de enviá-lo.
+
 ## IA autônoma interna
 
 A IA roda **100% no navegador**, sobre o EmulatorJS — não há backend nem chamada a API externa. Ela é
 disponibilizada no player pelo botão **"Jogar com IA (Tela Cheia)"** (o jogo manual com teclado e
-Controle Visual continua funcionando normalmente). **Durante a jogatina a IA caminha sem atirar**.
-A única exceção de salto é na sala 36019, na rota de retorno autorizada pelo usuário e somente
-após confirmar que o temporizador está diminuindo. A tecla de salto é lida da configuração do
-jogo e deve ser distinta da tecla de tiro; se não puder identificá-la, a IA pede ajuda manual.
-Fora dessa exceção não pula, combate ou abre portas e pode ficar parada quando precisar dessas ações. O menu automático tenta selecionar PORTUGUÊS e FÁCIL
+Controle Visual continua funcionando normalmente). A IA caminha e tem ações experimentais
+restritas de salto e tiro em bloco durante a fuga temporizada.
+Na sala 36019 a IA usa o salto na rota de retorno após confirmar o temporizador decrescente.
+Em outras salas durante uma fuga temporizada, uma heurística experimental tenta saltar pequenos
+degraus quando há chão estável e espaço acima. Ela exige confirmação do temporizador, posição
+confiável e dados de cenário; não identifica todas as cenas nem garante completar a fuga.
+A tecla de salto é lida da configuração do jogo e deve ser distinta da tecla de tiro; se não
+puder identificá-la, o salto não ocorre. O tiro comum experimental só é enviado quando a fuga
+está comprovadamente temporizada, um bloco de tiro é detectado e confirmado em linha reta,
+não há inimigo na trajetória, a arma comum está selecionada e a configuração identifica A
+como tiro (distinto do salto). São até três pulsos; a detecção usa o tilemap de Super Metroid
+e pode não funcionar nesta ROM. Não dispara mísseis nem combate, e pode precisar de ajuda
+manual. O menu automático tenta selecionar PORTUGUÊS e FÁCIL
 por reconhecimento visual; se a leitura da tela ou da memória falhar, selecione manualmente.
 Ao iniciar a IA, os botões pendentes são liberados uma vez.
 
@@ -109,13 +128,23 @@ A sequência de referência fornecida pelo usuário também pede **Controles GBA
 entrada nos demais menus ainda devem ser feitas manualmente: o auto-menu atual não
 as reconhece nem altera.
 
-Para os passos **12–18**, a IA compara localmente o quadro atual do jogo com versões
+Para os passos **12–28**, a IA compara localmente o quadro atual do jogo com versões
 reduzidas das imagens de referência, ignorando o HUD, linhas turquesa, avisos e a
-personagem nas referências. Reconhece o início após duas observações compatíveis e
-segue as direções indicadas em ordem, começando pela esquerda; usa apenas caminhada
-e solta a direção durante quedas detectadas. A posição da personagem precisa ser
-obtida com segurança da WRAM, mas não exige números de sala pré-cadastrados. Ao perder
-semelhança, aguarda; após dez segundos sem reconhecimento volta à navegação geral.
+personagem nas referências. Reconhece o início do passo 12 ou 19 após duas observações
+compatíveis e segue as direções em ordem; no passo 12 começa à esquerda e no passo 22
+vai à esquerda. O roteiro usa apenas caminhada e solta a direção durante as quedas
+detectadas nos passos 14–17. A posição da personagem precisa ser obtida com segurança
+da WRAM, mas não exige números de sala pré-cadastrados. Ao perder semelhança, aguarda;
+após dez segundos sem reconhecimento volta à navegação geral.
+
+Os passos **29–74** ainda não têm roteiro visual individual. O salto temporizado adicional
+é genérico e não interpreta os desenhos dessas imagens; pode não funcionar em paredes altas,
+vãos ou cenas que exijam outro movimento. O combate, o desvio do ataque do olho e a coleta
+dirigida de fragmentos ainda **não estão implementados**. A imagem 45 mostra o bloco já
+aberto; o tiro nele não foi validado e depende da detecção de bloco no tilemap. As imagens
+do olho seguro e da animação de ataque têm frames amarelos semelhantes: não é seguro presumir
+o estado a partir de um quadro isolado. Quando a heurística não reconhecer um obstáculo ou
+for necessário outro tipo de tiro, é preciso ajudar manualmente.
 A rota anterior da sala 36019 tem prioridade e continua com a exceção de salto
 somente no retorno com temporizador confirmado. O painel mostra a ação, a sala e
 X, Y quando a WRAM está disponível.
@@ -166,9 +195,12 @@ manualmente ou calibrar a comparação e as distâncias após teste na partida.
   heurística local, não um detector de objetos treinado: movimento de câmera, inimigos e fundos
   podem confundir a posição. Sem WRAM, não inventa recompensa ou posição mundial.
 - **Controlador** (`aiController.ts`): loop ~30 Hz, retomada do núcleo, turbo e telemetria.
-  Na jogatina, a barreira de entrada (`emulatorBridge.ts`) permite esquerda/direita e, apenas
-  na rota de fuga autorizada na sala 36019, a tecla de salto identificada com contagem regressiva
-  confirmada. Sem WRAM, permite somente esquerda/direita. Com posição disponível na WRAM, se uma direção não produzir movimento
+  Na jogatina, a barreira de entrada (`emulatorBridge.ts`) permite esquerda/direita e, na fuga
+  com contagem regressiva confirmada, o salto identificado e o tiro comum A para um bloco
+  alinhado confirmado. Sem WRAM, permite somente esquerda/direita. Ao detectar troca de sala
+  com posição e direção recentes, evita voltar pela entrada enquanto estiver nas proximidades;
+  um roteiro visual explícito tem prioridade sobre essa proteção. Com posição disponível na WRAM,
+  se uma direção não produzir movimento
   por vários ciclos, tenta a outra. Mantém a direção enquanto ela está disponível para evitar
   inversões rápidas, e solta o controle horizontal ao detectar uma queda planejada. Se detectar
   repetidas inversões nos mesmos pontos, libera os botões e informa que precisa de ajuda. Retoma

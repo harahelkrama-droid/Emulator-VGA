@@ -30,7 +30,7 @@ export function referenceDistance(frame: Uint8Array | Uint8ClampedArray, step: n
 type Decision = { step: number; direction: WalkDirection | null; reason: string };
 
 /**
- * Roteiro visual experimental, baseado nos passos 12–18. Sem sequência ou
+ * Roteiro visual experimental, baseado nos passos 12–28. Sem sequência ou
  * confiança suficiente, não inventa posição nem usa pulo/tiro. As direções são
  * explícitas, não extraídas automaticamente da linha desenhada.
  */
@@ -59,9 +59,10 @@ export class VisualRoute {
     }
     const player = { x: vision.playerX, y: vision.playerY };
     // Só admite o início, ou a próxima imagem após progresso no estágio atual.
-    let candidates: number[] = this.step === 0 ? [12] : [this.step];
+    let candidates: number[] = this.step === 0 ? [12, 19] : [this.step];
     if (this.step === 13) candidates = [12, 13, 14];
     else if (this.step >= 14 && this.step < 18 && snap.samusY >= this.startY + 32) candidates.push(this.step + 1);
+    else if (this.step >= 18 && this.step < 28) candidates.push(this.step + 1);
     const scored = candidates.map((step) => ({ step, distance: referenceDistance(vision.framePixels!, step, player) }))
       .sort((a, b) => a.distance - b.distance);
     const best = scored[0];
@@ -91,7 +92,7 @@ export class VisualRoute {
       this.lastY = snap.samusY;
       if (this.falling) return { step: this.step, direction: null, reason: 'soltando direção durante a queda' };
     }
-    const direction: WalkDirection = this.step === 12 || this.step === 14 || this.step === 16 ? 'LEFT' : 'RIGHT';
+    const direction: WalkDirection = this.step === 12 || this.step === 14 || this.step === 16 || this.step === 22 ? 'LEFT' : 'RIGHT';
     return { step: this.step, direction, reason: 'seguindo referência visual' };
   }
 }

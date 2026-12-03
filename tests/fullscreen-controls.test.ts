@@ -70,7 +70,39 @@ test('controles aparecem na tela cheia do player e do próprio EmulatorJS', asyn
     await act(async () => { aiButton.click(); await new Promise((resolve) => setTimeout(resolve, 50)); });
     assert.ok(controls());
     assert.ok(Array.from(win.document.querySelectorAll('button')).some((button) => button.textContent === 'Mostrar IA'));
+
+    // Erros de gravação devem ficar visíveis também dentro da tela cheia.
+    const canvas = win.document.createElement('canvas');
+    mount.append(canvas);
+    const fsRecord = () => Array.from(win.document.querySelectorAll('.fullscreen-toolbar button')).find((button) => button.textContent?.includes('grava') || button.textContent?.includes('Gravar')) as unknown as HTMLButtonElement;
+    await act(async () => fsRecord().click());
+    assert.match(win.document.querySelector('.fullscreen-toolbar [role="status"]')?.textContent ?? '', /não suporta/);
+
+    // A gravação está acessível em tela cheia e o download permanece disponível na página normal.
+    let stopped = 0;
+    const fakeTrack = { stop: () => { stopped++; } };
+    class Recorder {
+      static isTypeSupported(type: string) { return type === 'video/webm'; }
+      state = 'inactive'; mimeType = 'video/webm';
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['vídeo']) });
+        this.onstop?.();
+      }
+    }
+    Object.defineProperty(win, 'MediaRecorder', { configurable: true, value: Recorder });
+    Object.defineProperty(canvas, 'captureStream', { value: () => ({ getVideoTracks: () => [fakeTrack], getTracks: () => [fakeTrack] }) });
+    await act(async () => fsRecord().click());
+    assert.equal(fsRecord().textContent, 'Parar gravação');
+    await act(async () => fsRecord().click());
+    assert.equal(fsRecord().textContent, 'Gravar vídeo');
+    assert.equal(stopped, 1);
+    assert.ok(win.document.querySelector('.fullscreen-toolbar a[download$=".webm"]'));
     await change(null);
+    assert.ok(win.document.querySelector('a[download$=".webm"]'));
   } finally {
     await act(async () => root.unmount());
     for (const key of keys) {

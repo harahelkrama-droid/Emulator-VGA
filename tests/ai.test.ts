@@ -9,12 +9,15 @@ import { WalkRecovery } from '../src/lib/walkRecovery';
 import { WalkIntent } from '../src/lib/walkIntent';
 import { MovementReward } from '../src/lib/movementReward';
 import { RoomRoute, configuredJumpKey, ROUTE_ROOM } from '../src/lib/roomRoute';
+import { EscapeJump } from '../src/lib/escapeJump';
+import { EscapeBlockShot } from '../src/lib/escapeBlockShot';
+import { DoorProgress } from '../src/lib/doorProgress';
 import { normalizeMenuWord, parseOcrWords } from '../src/lib/menuOcr';
 import { classifyScreen, decideMenuStep, emptyProgress, inferMenuPhase, menuMovementState, type ScreenObservation } from '../src/lib/menuNavigator';
 import { resetWramCache, type Enemy, type WramSnapshot } from '../src/lib/wramReader';
 import { chooseWalkDirection, walkingInputs, walkingActionId, shouldLockToWalking } from '../src/lib/walkingPolicy';
 import { AiController } from '../src/lib/aiController';
-import { releaseAllGameInputs, releaseAiGameInputs, clearEmulatorInputs, sendGameInput, syncGameInputs, syncEscapeRoomInputs } from '../src/lib/emulatorBridge';
+import { releaseAllGameInputs, releaseAiGameInputs, clearEmulatorInputs, sendGameInput, syncGameInputs, syncEscapeRoomInputs, syncTimedEscapeJumpInputs, syncEscapeBlockShot } from '../src/lib/emulatorBridge';
 import type { VisionData } from '../src/lib/visionSensor';
 
 function word(ram: Uint8Array, offset: number, value: number) { ram[offset] = value & 255; ram[offset + 1] = value >>> 8; }
@@ -940,4 +943,260 @@ test('controlador aplica referência visual com caminhada e sem disparar outros 
     Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
     Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
   }
+});
+
+function escapeFixture() {
+  const snap = { ...snapshot(), roomId: 123, timerStatus: 6, timerBcd: 0x0100 };
+  word(snap.ram, 0x09b2, 0x0080); // tiro A
+  word(snap.ram, 0x09b4, 0x8000); // salto B
+  const radarCells = Array(165).fill('.');
+  radarCells[5 * 15 + 7] = 'P'; radarCells[5 * 15 + 8] = '#'; radarCells[6 * 15 + 7] = '#';
+  const scene = { ...analyzeScene(snap), roomWidth: 12, roomHeight: 8, radarCells, ceilingBlocked: false,
+    hazardAhead: false, grayDoorRight: false, grayDoorLeft: false, walkRightBlocked: false,
+    hasPath: true, pathDirX: 1 };
+  const vision = { isBlackScreen: false, playerPositionReliable: true, openRight: 1, openLeft: 0 } as VisionData;
+  return { snap, scene, vision };
+}
+
+test('salto na fuga exige temporizador decrescente, chão estável e degrau baixo', () => {
+  const { snap, scene, vision } = escapeFixture(), jump = new EscapeJump();
+  const decide = (time: number, bcd: number, overrides = {}) =>
+    jump.decide({ ...snap, timerBcd: bcd, ...overrides }, scene, vision, 'RIGHT', [], time);
+  assert.equal(decide(0, 0x0100), null);
+  assert.deepEqual(decide(1000, 0x0059), { direction: 'RIGHT', jump: false });
+  assert.deepEqual(decide(1180, 0x0059), { direction: 'RIGHT', jump: false });
+  assert.deepEqual(decide(1360, 0x0059), { direction: 'RIGHT', jump: true });
+  assert.deepEqual(decide(1540, 0x0059), { direction: 'RIGHT', jump: true });
+  assert.deepEqual(decide(1720, 0x0059), { direction: 'RIGHT', jump: false });
+  assert.equal(decide(1900, 0x0100), null); // timer aumentando invalida confirmação
+  assert.equal(decide(2000, 0x0059, { roomId: ROUTE_ROOM }), null);
+  assert.equal(decide(2100, 0x0059, { gameState: 9 }), null);
+});
+
+test('salto de fuga rejeita porta cinza, parede alta, perigo, queda e mapeamento ambíguo', () => {
+  const cases: Array<(f: ReturnType<typeof escapeFixture>) => void> = [
+    (f) => { f.scene.grayDoorRight = true; },
+    (f) => { f.scene.radarCells[4 * 15 + 8] = '#'; },
+    (f) => { f.scene.hazardAhead = true; },
+    (f) => { f.scene.radarCells[6 * 15 + 7] = '.'; },
+    (f) => { f.vision.playerPositionReliable = false; },
+    (f) => { word(f.snap.ram, 0x09b4, 0x0080); },
+  ];
+  for (const change of cases) {
+    const f = escapeFixture(), jump = new EscapeJump(); change(f);
+    jump.decide(f.snap, f.scene, f.vision, 'RIGHT', [], 0);
+    for (const now of [1000, 1180, 1360, 1540, 1720]) {
+      assert.equal(jump.decide({ ...f.snap, timerBcd: 0x0059 }, f.scene, f.vision, 'RIGHT', [], now), null);
+    }
+  }
+});
+
+test('ponte de salto temporizado não usa tecla de tiro nem permite sala original sem sua rota', () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const { snap } = escapeFixture();
+    syncTimedEscapeJumpInputs(snap, 'RIGHT', false);
+    assert.deepEqual(sent, [{ index: 7, value: 1 }]);
+    syncTimedEscapeJumpInputs(snap, 'RIGHT', true);
+    assert.deepEqual(sent.at(-1), { index: 0, value: 1 });
+    syncTimedEscapeJumpInputs({ ...snap, roomId: ROUTE_ROOM }, 'RIGHT', true);
+    assert.deepEqual(sent.at(-1), { index: 0, value: 0 });
+    assert.ok(sent.every((e) => e.index !== 8));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador aplica salto de fuga e solta o botão quando temporizador fica inválido', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document, previousPerformance = globalThis.performance;
+  let now = 0;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const { snap, scene, vision } = escapeFixture();
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: typeof scene, gm: object, delay: number) => Promise<void> };
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    for (now of [1000, 1180, 1360]) await internal.runGameplay({ ...snap, timerBcd: 0x0059 }, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /salto experimental/);
+    assert.ok(sent.some((e) => e.index === 0 && e.value === 1));
+    now += 180;
+    await internal.runGameplay({ ...snap, timerStatus: 0 }, vision, scene, {}, 0);
+    assert.ok(sent.some((e) => e.index === 0 && e.value === 0));
+    assert.ok(sent.every((e) => [0, 6, 7].includes(e.index)));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('tentativas de salto são limitadas e uma leitura perdida exige nova confirmação do timer', () => {
+  const { snap, scene, vision } = escapeFixture(), jump = new EscapeJump();
+  const call = (at: number, bcd: number, v = vision) => jump.decide({ ...snap, timerBcd: bcd }, scene, v, 'RIGHT', [], at);
+  call(0, 0x0100); call(1000, 0x0059); call(1180, 0x0059);
+  assert.equal(call(1360, 0x0059)?.jump, true);
+  call(1720, 0x0059);
+  assert.equal(call(2300, 0x0058)?.jump, true);
+  call(2660, 0x0058);
+  assert.equal(call(3200, 0x0057)?.jump, true);
+  call(3560, 0x0057);
+  assert.equal(call(4100, 0x0056), null);
+  assert.equal(call(4200, 0x0056, { ...vision, isBlackScreen: true }), null);
+  assert.equal(call(4300, 0x0056), null);
+});
+
+test('após trocar de sala, evita regressar pela porta de entrada, mas só perto dela', () => {
+  const guard = new DoorProgress(), snap = snapshot();
+  assert.deepEqual(guard.observe(snap, 0), []);
+  guard.remember(snap, 'RIGHT', 0);
+  const next = { ...snap, roomId: 2, samusX: 32, samusY: 80 };
+  assert.deepEqual(guard.observe(next, 500), ['LEFT']);
+  assert.deepEqual(guard.observe(next, 9000), ['LEFT']);
+  assert.deepEqual(guard.observe({ ...next, samusX: 110 }, 9100), []);
+  assert.deepEqual(guard.observe(next, 9200), ['LEFT']);
+  guard.reset(); guard.observe(snap, 0); guard.remember(snap, 'RIGHT', 0);
+  assert.deepEqual(guard.observe(next, 6000), []); // direção antiga não comprova transição
+});
+
+function shotFixture() {
+  const f = escapeFixture();
+  f.scene.radarCells[5 * 15 + 8] = 's';
+  return f;
+}
+
+test('tiro comum só após timer comprovado e bloco alinhado em duas observações', () => {
+  const { snap, scene, vision } = shotFixture();
+  const shot = new EscapeBlockShot();
+  const decide = (time: number, bcd: number) => shot.decide({ ...snap, timerBcd: bcd }, scene, vision, time);
+  assert.equal(decide(0, 0x0100), null);
+  assert.deepEqual(decide(1000, 0x0059), { shoot: false, direction: 'RIGHT' });
+  assert.deepEqual(decide(1040, 0x0059), { shoot: true, direction: 'RIGHT' });
+  assert.deepEqual(decide(1140, 0x0059), { shoot: false, direction: 'RIGHT' });
+  assert.deepEqual(decide(1540, 0x0059), { shoot: true, direction: 'RIGHT' });
+  scene.radarCells[5 * 15 + 8] = '.';
+  assert.equal(decide(1580, 0x0059), null); // bloco aberto: solta imediatamente
+});
+
+test('tiro no bloco é rejeitado para inimigo na trajetória, míssil ou obstáculos', () => {
+  const cases: Array<(f: ReturnType<typeof shotFixture>) => void> = [
+    f => { f.snap.selectedHudItem = 1; },
+    f => { f.snap.enemies = [enemy(f.snap.samusX + 16, f.snap.samusY)]; },
+    f => { f.scene.radarCells[5 * 15 + 8] = 'D'; },
+    f => { f.vision.playerPositionReliable = false; },
+    f => { word(f.snap.ram, 0x09b2, 0x0040); },
+    f => { word(f.snap.ram, 0x09b4, 0x0080); },
+    f => { f.snap.facing = 0; },
+  ];
+  for (const modify of cases) {
+    const f = shotFixture(); modify(f); const shot = new EscapeBlockShot();
+    shot.decide(f.snap, f.scene, f.vision, 0);
+    for (const time of [1000, 1040, 1100])
+      assert.equal(shot.decide({ ...f.snap, timerBcd: 0x0059 }, f.scene, f.vision, time), null);
+  }
+});
+
+test('barreira do tiro de bloco preserva controles manuais e não usa míssil', () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const { snap } = shotFixture();
+    syncEscapeBlockShot(snap, false);
+    assert.equal(sent.length, 0);
+    syncEscapeBlockShot(snap, true);
+    assert.deepEqual(sent, [{ index: 8, value: 1 }]);
+    syncEscapeBlockShot({ ...snap, selectedHudItem: 1 }, true);
+    assert.deepEqual(sent.at(-1), { index: 8, value: 0 });
+    syncEscapeBlockShot({ ...snap, roomId: ROUTE_ROOM }, true);
+    assert.equal(sent.length, 2);
+    assert.ok(sent.every(e => e.index === 8));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador atira no bloco e libera o botão quando o bloco some', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document, previousPerformance = globalThis.performance;
+  let now = 0;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const { snap, scene, vision } = shotFixture();
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: typeof scene, gm: object, delay: number) => Promise<void> };
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    now = 1000; await internal.runGameplay({ ...snap, timerBcd: 0x0059 }, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /confirmando bloco/);
+    now = 1040; await internal.runGameplay({ ...snap, timerBcd: 0x0059 }, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /atirar no bloco/);
+    assert.ok(sent.some(e => e.index === 8 && e.value === 1));
+    scene.radarCells[5 * 15 + 8] = '.';
+    now = 1080; await internal.runGameplay({ ...snap, timerBcd: 0x0059 }, vision, scene, {}, 0);
+    assert.ok(sent.some(e => e.index === 8 && e.value === 0));
+    assert.ok(sent.every(e => [6, 7, 8].includes(e.index)));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador mantém progresso depois de transição e não volta pela porta de entrada', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document, previousPerformance = globalThis.performance;
+  let now = 0;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const snap = snapshot();
+    const vision = { isBlackScreen: false, playerPositionReliable: true, openLeft: 0, openRight: 1 } as VisionData;
+    const right = { ...analyzeScene(snap), hasPath: true, pathDirX: 1, walkLeftBlocked: false, walkRightBlocked: false };
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: typeof right, gm: object, delay: number) => Promise<void> };
+    await internal.runGameplay(snap, vision, right, {}, 0);
+    assert.match(internal.currentAction, /direita/);
+    now = 500;
+    const next = { ...snap, roomId: 2, samusX: 32 };
+    const left = { ...right, pathDirX: -1 };
+    await internal.runGameplay(next, vision, left, {}, 0);
+    assert.doesNotMatch(internal.currentAction, /esquerda/);
+    assert.equal(sent.some(e => e.index === 6 && e.value === 1), false);
+    now = 6000;
+    await internal.runGameplay(next, vision, left, {}, 0);
+    assert.equal(sent.some(e => e.index === 6 && e.value === 1), false);
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('tiro de bloco é limitado a três pulsos e para sem confirmação de contagem', () => {
+  const { snap, scene, vision } = shotFixture(); const shot = new EscapeBlockShot();
+  const see = (at: number, bcd: number) => shot.decide({ ...snap, timerBcd: bcd }, scene, vision, at);
+  see(0, 0x0100); see(1000, 0x0059);
+  assert.equal(see(1040, 0x0059)?.shoot, true);
+  assert.equal(see(1140, 0x0059)?.shoot, false);
+  assert.equal(see(1540, 0x0059)?.shoot, true);
+  assert.equal(see(1640, 0x0059)?.shoot, false);
+  assert.equal(see(2040, 0x0058)?.shoot, true);
+  assert.equal(see(2140, 0x0058), null);
+  assert.equal(see(2400, 0x0059), null); // relógio subiu: confirmação invalidada
 });

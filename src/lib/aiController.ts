@@ -1,7 +1,7 @@
 // Controlador da IA + Auto-Menu em 1× travado em PT-BR.
 //
-// Loop de controle com caminhada horizontal e exceção de salto na sala de fuga.
-// Menu inicial isolado; tiro permanece desativado.
+// Loop de controle com caminhada horizontal e saltos experimentais na fuga temporizada.
+// Menu inicial isolado; tiro comum restrito a blocos alinhados durante a fuga.
 
 import type { GameKey } from '../types/emulator';
 import {
@@ -10,6 +10,8 @@ import {
   getCoreVideoSize,
   syncGameInputs,
   syncEscapeRoomInputs,
+  syncTimedEscapeJumpInputs,
+  syncEscapeBlockShot,
   releaseAllGameInputs,
   releaseAiGameInputs,
   clearEmulatorInputs,
@@ -30,6 +32,9 @@ import { WalkIntent } from './walkIntent';
 import { MovementReward } from './movementReward';
 import { RoomRoute, configuredJumpKey } from './roomRoute';
 import { VisualRoute } from './visualRoute';
+import { EscapeJump } from './escapeJump';
+import { EscapeBlockShot } from './escapeBlockShot';
+import { DoorProgress } from './doorProgress';
 import {
   observe,
   emptyProgress,
@@ -117,6 +122,9 @@ export class AiController {
   private movementReward = new MovementReward();
   private roomRoute = new RoomRoute();
   private visualRoute = new VisualRoute();
+  private escapeJump = new EscapeJump();
+  private escapeBlockShot = new EscapeBlockShot();
+  private doorProgress = new DoorProgress();
   private lastWalkDirection: WalkDirection | null = null;
   private lastMovedPos: { x: number; y: number } | null = null;
   private lastBossHp = 0;
@@ -257,6 +265,9 @@ export class AiController {
     this.movementReward.reset();
     this.roomRoute.reset();
     this.visualRoute.reset();
+    this.escapeJump.reset();
+    this.escapeBlockShot.reset();
+    this.doorProgress.reset();
     this.lastWalkDirection = null;
     this.lastMovedPos = null;
     this.pendingTransition = null;
@@ -290,6 +301,9 @@ export class AiController {
     this.movementReward.reset();
     this.roomRoute.reset();
     this.visualRoute.reset();
+    this.escapeJump.reset();
+    this.escapeBlockShot.reset();
+    this.doorProgress.reset();
     this.lastWalkDirection = null;
     if (this.releaseFrameTask) {
       this.releaseFrameTask();
@@ -379,6 +393,9 @@ export class AiController {
       this.movementReward.reset();
       this.roomRoute.reset();
       this.visualRoute.reset();
+      this.escapeJump.reset();
+      this.escapeBlockShot.reset();
+      this.doorProgress.reset();
       this.lastWalkDirection = null;
       this.episodeMaxRoom = 0;
       this.exploreBonus = 0;
@@ -461,6 +478,8 @@ export class AiController {
       this.movementReward.reset();
       this.roomRoute.reset();
       this.visualRoute.reset();
+      this.escapeJump.reset();
+      this.escapeBlockShot.reset();
       this.lastWalkDirection = null;
       this.stuckTicks = 0;
       this.lastMovedPos = null;
@@ -622,6 +641,8 @@ export class AiController {
       this.movementReward.reset();
       this.roomRoute.reset();
       this.visualRoute.reset();
+      this.escapeJump.reset();
+      this.escapeBlockShot.reset();
       this.lastWalkDirection = null;
       const direction = chooseWalkDirection(null, vision, 'RIGHT', null, this.lastSpatial?.preferredDirection);
       this.syncAiInputs(walkingInputs(direction ? [direction] : []));
@@ -666,6 +687,9 @@ export class AiController {
     }
 
     const avoided = this.walkRecovery.observe(snap, performance.now());
+    const entryBlocked = vision && !vision.isBlackScreen && vision.playerPositionReliable
+      ? this.doorProgress.observe(snap, performance.now()) : [];
+    const generalAvoided: WalkDirection[] = [...new Set([...avoided, ...entryBlocked])];
     if (vision?.isBlackScreen) this.movementReward.reset();
     const movement = vision?.isBlackScreen ? { idle: false, loop: false, frontier: 0 }
       : this.movementReward.observe(snap);
@@ -718,15 +742,32 @@ export class AiController {
     const route = this.roomRoute.decide(snap, scene, performance.now(), Boolean(vision?.isBlackScreen));
     const visualRoute = route ? null : this.visualRoute.decide(snap, vision, performance.now());
     const desired = terminated ? null : chooseWalkDirection(scene, vision,
-      snap.facing === 8 ? 'RIGHT' : 'LEFT', learned, this.lastSpatial?.preferredDirection, avoided);
-    // A rota indicada tem prioridade, mas continua respeitando travamentos reais.
+      snap.facing === 8 ? 'RIGHT' : 'LEFT', learned, this.lastSpatial?.preferredDirection, generalAvoided);
+    // A rota indicada tem prioridade sobre a proteção da porta de entrada.
     let direction = terminated ? null : route ? route.direction : visualRoute ? visualRoute.direction
-      : this.walkIntent.choose(snap, scene, desired, avoided, Boolean(vision?.isBlackScreen));
+      : this.walkIntent.choose(snap, scene, desired, generalAvoided, Boolean(vision?.isBlackScreen));
     if ((route || visualRoute) && direction && avoided.includes(direction)) direction = null;
     if (visualRoute && direction && (direction === 'LEFT' ? scene.walkLeftBlocked : scene.walkRightBlocked)) direction = null;
+    // Tiro de bloco exige alvo alinhado e confirmado; a imagem 45 disponível
+    // mostra o caminho já aberto, portanto esta heurística não a identifica.
+    let blockShot: { direction: WalkDirection; shoot: boolean } | null = null;
+    if (!terminated && !route && !visualRoute) {
+      blockShot = this.escapeBlockShot.decide(snap, scene, vision, performance.now());
+      if (blockShot && entryBlocked.includes(blockShot.direction)) blockShot = null;
+    } else this.escapeBlockShot.reset();
+    // Em outras salas da fuga, tenta superar apenas um degrau baixo comprovado.
+    let escapeJump: { direction: WalkDirection; jump: boolean } | null = null;
+    if (!terminated && !route && !visualRoute && !blockShot) {
+      const intended = this.lastWalkDirection ?? (snap.facing === 8 ? 'RIGHT' : 'LEFT');
+      escapeJump = this.escapeJump.decide(snap, scene, vision, intended, generalAvoided, performance.now());
+      if (escapeJump) direction = escapeJump.direction;
+    } else this.escapeJump.reset();
+    if (blockShot) direction = null;
     const missingJump = route?.phase === 'escape' && route.jump && !configuredJumpKey(snap);
     if (missingJump) direction = null;
     this.walkRecovery.setDirection(direction);
+    if (vision && !vision.isBlackScreen && vision.playerPositionReliable)
+      this.doorProgress.remember(snap, direction, performance.now());
     if (direction !== this.lastWalkDirection) {
       this.stuckTicks = 0;
       this.lastWalkDirection = direction;
@@ -737,6 +778,13 @@ export class AiController {
       this.currentAction = missingJump ? 'salto não identificado — controle manual'
         : route.jump && direction ? 'rota vermelha: pular e andar'
         : direction ? `rota vermelha: andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'rota vermelha: aguardando caminho';
+    } else if (blockShot) {
+      syncEscapeBlockShot(snap, blockShot.shoot);
+      this.currentAction = blockShot.shoot ? 'fuga: atirar no bloco alinhado' : 'fuga: confirmando bloco';
+    } else if (escapeJump) {
+      if (escapeJump.jump) syncTimedEscapeJumpInputs(snap, escapeJump.direction, true);
+      else this.syncAiInputs([escapeJump.direction]);
+      this.currentAction = `fuga: ${escapeJump.jump ? 'salto experimental' : 'preparando salto'} ${escapeJump.direction === 'RIGHT' ? 'direita' : 'esquerda'}`;
     } else {
       this.syncAiInputs(walkingInputs(direction ? [direction] : []));
       this.currentAction = route?.phase === 'verify' ? 'confirmando temporizador'

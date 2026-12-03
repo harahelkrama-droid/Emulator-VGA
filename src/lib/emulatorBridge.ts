@@ -162,6 +162,26 @@ export function syncEscapeRoomInputs(snap: WramSnapshot, direction: 'LEFT' | 'RI
   syncAiKeySet(desired);
 }
 
+/** Salto adicional apenas durante a fuga confirmada; nunca usa a tecla de tiro. */
+export function syncTimedEscapeJumpInputs(snap: WramSnapshot, direction: 'LEFT' | 'RIGHT',
+  countdownConfirmed: boolean): void {
+  const desired = new Set<GameKey>(walkingInputs([direction]));
+  const status = snap.timerStatus & 0xff;
+  const key = configuredJumpKey(snap);
+  if (countdownConfirmed && snap.roomId !== ROUTE_ROOM && snap.roomId !== 0 && snap.gameState === 8 &&
+      status >= 4 && status <= 6 && key) desired.add(key);
+  syncAiKeySet(desired);
+}
+
+/** Só libera o tiro comum configurado em A, durante a fuga e sem míssil selecionado. */
+export function syncEscapeBlockShot(snap: WramSnapshot, confirmedTarget: boolean): void {
+  const status = snap.timerStatus & 0xff;
+  const shot = snap.ram.length > 0x09b3 ? snap.ram[0x09b2] | (snap.ram[0x09b3] << 8) : 0;
+  const allowed = confirmedTarget && snap.gameState === 8 && snap.roomId !== 0 && snap.roomId !== ROUTE_ROOM &&
+    status >= 4 && status <= 6 && snap.selectedHudItem === 0 && shot === 0x0080 && !!configuredJumpKey(snap);
+  syncAiKeySet(new Set<GameKey>(allowed ? ['A'] : []));
+}
+
 function syncAiKeySet(desiredSet: Set<GameKey>): void {
   for (const key of [...aiHeldKeys]) {
     if (!desiredSet.has(key)) {
