@@ -1,5 +1,7 @@
 import type { GameKey } from '../types/emulator';
 import { walkingInputs } from './walkingPolicy';
+import { configuredJumpKey, ROUTE_ROOM } from './roomRoute';
+import type { WramSnapshot } from './wramReader';
 import { detectRomFormat, coreForFormat, type GameSystem } from './rom';
 
 interface EJSGameManager {
@@ -147,7 +149,20 @@ export function ensureSafeWakeLock(): void {
 
 /** Entrada da IA tem allowlist no limite do emulador, independente da tela. */
 export function syncGameInputs(desired: readonly GameKey[]): void {
-  const desiredSet = new Set<GameKey>(walkingInputs(desired));
+  syncAiKeySet(new Set<GameKey>(walkingInputs(desired)));
+}
+
+/** Exceção restrita: salto configurado somente na sala e na contagem confirmada. */
+export function syncEscapeRoomInputs(snap: WramSnapshot, direction: 'LEFT' | 'RIGHT' | null,
+  jump: boolean, countdownConfirmed: boolean): void {
+  const desired = new Set<GameKey>(walkingInputs(direction ? [direction] : []));
+  const status = snap.timerStatus & 0xff;
+  const key = configuredJumpKey(snap);
+  if (jump && countdownConfirmed && snap.roomId === ROUTE_ROOM && snap.gameState === 8 && status >= 4 && status <= 6 && key) desired.add(key);
+  syncAiKeySet(desired);
+}
+
+function syncAiKeySet(desiredSet: Set<GameKey>): void {
   for (const key of [...aiHeldKeys]) {
     if (!desiredSet.has(key)) {
       aiHeldKeys.delete(key);

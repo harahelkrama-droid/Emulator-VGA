@@ -59,6 +59,8 @@ export interface VisionData {
   /** Origem da estimativa visual; movimento pode incluir câmera ou inimigos. */
   playerPositionSource: 'memory' | 'motion' | 'center';
   previewPixels: Uint8ClampedArray; // RGBA VISION_W*VISION_H*4
+  /** Quadro do jogo sem as cores de diagnóstico do preview, para comparação local. */
+  framePixels?: Uint8ClampedArray;
 
   // --- Análise de menus (auto-menu por reconhecimento de tela) ---
   /** Linhas que contêm uma faixa horizontal acesa (item de menu selecionado). */
@@ -764,6 +766,7 @@ export class VisionSensor {
         playerPositionReliable,
         playerPositionSource,
         previewPixels: preview,
+        framePixels: new Uint8ClampedArray(data),
         frameDelta,
         menuLayout,
         menuCursorTop,

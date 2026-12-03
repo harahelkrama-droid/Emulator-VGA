@@ -96,11 +96,34 @@ estável para ROMs locais. Abra o site em HTTPS para identificar ROMs locais.
 
 A IA roda **100% no navegador**, sobre o EmulatorJS — não há backend nem chamada a API externa. Ela é
 disponibilizada no player pelo botão **"Jogar com IA (Tela Cheia)"** (o jogo manual com teclado e
-Controle Visual continua funcionando normalmente). **Nesta etapa, durante a jogatina a IA só
-pressiona esquerda ou direita**: não pula, atira, combate ou abre portas. Pode ficar parada
-quando o caminho exigir outra ação. O menu automático tenta selecionar PORTUGUÊS e FÁCIL
+Controle Visual continua funcionando normalmente). **Durante a jogatina a IA caminha sem atirar**.
+A única exceção de salto é na sala 36019, na rota de retorno autorizada pelo usuário e somente
+após confirmar que o temporizador está diminuindo. A tecla de salto é lida da configuração do
+jogo e deve ser distinta da tecla de tiro; se não puder identificá-la, a IA pede ajuda manual.
+Fora dessa exceção não pula, combate ou abre portas e pode ficar parada quando precisar dessas ações. O menu automático tenta selecionar PORTUGUÊS e FÁCIL
 por reconhecimento visual; se a leitura da tela ou da memória falhar, selecione manualmente.
 Ao iniciar a IA, os botões pendentes são liberados uma vez.
+
+A sequência de referência fornecida pelo usuário também pede **Controles GBA: ON** e
+**Corrida Autom.: ON** antes de iniciar no modo Fácil. Essas duas configurações e a
+entrada nos demais menus ainda devem ser feitas manualmente: o auto-menu atual não
+as reconhece nem altera.
+
+Para os passos **12–18**, a IA compara localmente o quadro atual do jogo com versões
+reduzidas das imagens de referência, ignorando o HUD, linhas turquesa, avisos e a
+personagem nas referências. Reconhece o início após duas observações compatíveis e
+segue as direções indicadas em ordem, começando pela esquerda; usa apenas caminhada
+e solta a direção durante quedas detectadas. A posição da personagem precisa ser
+obtida com segurança da WRAM, mas não exige números de sala pré-cadastrados. Ao perder
+semelhança, aguarda; após dez segundos sem reconhecimento volta à navegação geral.
+A rota anterior da sala 36019 tem prioridade e continua com a exceção de salto
+somente no retorno com temporizador confirmado. O painel mostra a ação, a sala e
+X, Y quando a WRAM está disponível.
+
+Esse reconhecimento é **experimental**, sensível ao enquadramento, animação, câmera
+e semelhança entre plataformas. Os testes usam as imagens fornecidas e quadros
+simulados; não comprovam o percurso na ROM real. Pode ser necessário ajudar
+manualmente ou calibrar a comparação e as distâncias após teste na partida.
 
 - **Visão** (`visionSensor.ts`): captura o canvas em 64×48 na proporção real do núcleo (4:3 no SNES,
   3:2 no GBA), ignorando o HUD. Ancora o personagem pela **posição da WRAM (mundo − câmera)**, então
@@ -114,11 +137,16 @@ Ao iniciar a IA, os botões pendentes são liberados uma vez.
   Ao entrar numa sala, a porta de entrada fica
   temporariamente fora dos objetivos para evitar ping-pong entre duas salas. Inclui radar 15×11 e
   guarda contra tilemaps corrompidos. Para Super Metroid, usa informações de PLMs para reconhecer
-  tampas de portas: cinzas próximas bloqueiam apenas o lado em que estão; a IA tenta o outro
-  lado quando disponível. Azuis, vermelhas, verdes e amarelas são tratadas como portas que
+  tampas de portas: cinzas próximas bloqueiam apenas o lado em que estão, a menos que uma
+  transição próxima e os blocos da tampa indiquem passagem livre; nesse caso, tenta atravessar.
+  Se estiver bloqueada, tenta o outro lado quando disponível. Azuis, vermelhas, verdes e amarelas são tratadas como portas que
   abrem com tiro comum, conforme a regra desta versão do jogo. Contudo,
   nesta etapa a IA não atira e portanto não abre portas fechadas. Outros jogos ou hacks
   podem exigir armas diferentes ou alterar os PLMs, e podem não ser reconhecidos corretamente.
+  Quando não há alvo horizontal claro, procura uma abertura para descer no tilemap e pode
+  caminhar até ela; isso é uma heurística, não uma garantia de aterrissagem segura. Na sala
+  36019, tenta seguir à direita e cair na primeira passagem; com contagem regressiva confirmada,
+  tenta subir pela rota de retorno. Os pontos são aproximados e precisam de validação na ROM real.
 - **Memória** (`wramReader.ts`): decodifica a WRAM real do save-state do snes9x com parser binário por
   tamanho de bloco (`RAM:131072:`), com fallback para base64/gzip. Entrega estado do jogo, posição,
   câmera, itens, vida, inimigos/chefes e identificadores de sala/área, além de eventos de dano a
@@ -138,12 +166,19 @@ Ao iniciar a IA, os botões pendentes são liberados uma vez.
   heurística local, não um detector de objetos treinado: movimento de câmera, inimigos e fundos
   podem confundir a posição. Sem WRAM, não inventa recompensa ou posição mundial.
 - **Controlador** (`aiController.ts`): loop ~30 Hz, retomada do núcleo, turbo e telemetria.
-  Na jogatina, a barreira de entrada (`emulatorBridge.ts`) permite somente esquerda/direita,
-  inclusive sem WRAM. Com posição disponível na WRAM, se uma direção não produzir movimento
-  por vários ciclos, tenta a outra;
-  se ambas falharem, aguarda antes de tentar novamente. Sem deslocamento, cada direção recebe
-  no máximo uma punição de travamento até haver novo movimento; danos e outros eventos continuam
-  contando. Não usa teclado sintético se o núcleo não está pronto. Ao iniciar a IA
+  Na jogatina, a barreira de entrada (`emulatorBridge.ts`) permite esquerda/direita e, apenas
+  na rota de fuga autorizada na sala 36019, a tecla de salto identificada com contagem regressiva
+  confirmada. Sem WRAM, permite somente esquerda/direita. Com posição disponível na WRAM, se uma direção não produzir movimento
+  por vários ciclos, tenta a outra. Mantém a direção enquanto ela está disponível para evitar
+  inversões rápidas, e solta o controle horizontal ao detectar uma queda planejada. Se detectar
+  repetidas inversões nos mesmos pontos, libera os botões e informa que precisa de ajuda. Retoma
+  ao mudar de sala, após uma mudança consistente do cenário, ou se o usuário mover a personagem.
+  É uma heurística que depende da posição na WRAM e pode não identificar todos os ciclos.
+  Enquanto a partida está ativa, ficar sem deslocamento ou repetir o trajeto de ida e volta não
+  ganha nem perde pontos de movimento. No treino, uma tentativa sem progresso é registrada como
+  retorno zero e pode orientar a escolha da alternativa. Distância já percorrida não gera novamente
+  bônus de progresso horizontal. Danos e outros eventos continuam contando; sem WRAM não se inventa
+  posição nem progresso. Não usa teclado sintético se o núcleo não está pronto. Ao iniciar a IA
   e após restaurar estados, libera entradas pendentes no núcleo. A IA pode ficar parada diante
   de obstáculos que exigem pulo ou tiro. No modo **Treino**, pode restaurar um estado inicial.
 - **Menu automático** (`menuNavigator.ts`, `menuOcr.ts`): usa OCR local nas telas de idioma e
@@ -191,6 +226,9 @@ src/
 │   ├── neuralAgent.ts       # MLP + Q-table + persistência
 │   ├── walkingPolicy.ts     # Política e filtro de comandos de caminhada
 │   ├── walkRecovery.ts      # Evita repetir direção sem progresso
+│   ├── walkIntent.ts        # Mantém direção e interrompe caminhada na queda
+│   ├── movementReward.ts   # Detecta inatividade e trajetos repetidos
+│   ├── roomRoute.ts        # Rota indicada e salto restrito durante contagem regressiva
 │   ├── spatialAnalyzer.ts   # Posições aproximadas extraídas da imagem
 │   ├── navigationMemory.ts  # Recompensas por região e direção
 │   ├── menuNavigator.ts     # Classificação de tela + orientação de menu

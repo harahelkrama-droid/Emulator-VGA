@@ -20,6 +20,9 @@ export class NavigationMemory {
     const left = this.entries.get(this.key(snap, 'LEFT'));
     const right = this.entries.get(this.key(snap, 'RIGHT'));
     if (!left && !right) return null;
+    // Uma direção já testada sem retorno não supera a alternativa inédita.
+    if (left && !right && Math.abs(left.value) < 0.1) return 'RIGHT';
+    if (right && !left && Math.abs(right.value) < 0.1) return 'LEFT';
     const l = left?.value ?? 0, r = right?.value ?? 0;
     if (Math.abs(l - r) < 0.1) return null;
     return l > r ? 'LEFT' : 'RIGHT';

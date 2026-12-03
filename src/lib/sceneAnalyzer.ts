@@ -28,6 +28,8 @@ export interface SceneAnalysis {
   walkRightBlocked: boolean;
   grayDoorLeft: boolean;
   grayDoorRight: boolean;
+  /** Direção de uma abertura para descer, inferida do tilemap; null se ambígua. */
+  dropDirection: 'LEFT' | 'RIGHT' | null;
   secretPassage: SecretPassage | null;
   visitedTileKeys: string;
   navDirX: number;
@@ -108,6 +110,7 @@ export function analyzeScene(
     walkRightBlocked: false,
     grayDoorLeft: false,
     grayDoorRight: false,
+    dropDirection: null,
     secretPassage: null,
     visitedTileKeys: '',
     navDirX: 0,
@@ -140,6 +143,7 @@ export function analyzeScene(
   const totalTiles = roomWidth * roomHeight;
   const grid: BlockKind[] = new Array(totalTiles).fill('empty');
   const blueDoorTiles = new Uint8Array(totalTiles);
+  const transitionTiles = new Uint8Array(totalTiles);
   for (let i = 0; i < totalTiles; i++) {
     let current = i;
     let seen: Set<number> | null = null;
@@ -149,6 +153,7 @@ export function analyzeScene(
       const type = (u16(ram, TILE_BASE + current * 2) >> 12) & 0x0f;
       const bts = ram[BTS_BASE + current];
       if (type !== 0x05 && type !== 0x0d) {
+        if (type === 0x09) transitionTiles[i] = 1;
         // Shootable air é atravessável, salvo a tampa azul BTS 40..43.
         kind = type === 0x04 && !(bts >= 0x40 && bts <= 0x43) ? 'empty' : classify(type);
         if (kind === 'shot' && bts >= 0x40 && bts <= 0x43) {
@@ -179,6 +184,23 @@ export function analyzeScene(
   // Cabeçalhos clássicos do Super Metroid: cinza, amarelo, verde, vermelho e azul.
   // Hacks podem alterá-los; nesse caso não se inventa uma cor.
   const caps: { tx: number; ty: number; state: DoorState }[] = [];
+  const collisionGrid = grid.slice();
+  const grayCapIsOpen = (tx: number, ty: number): boolean => {
+    // A cor/PLM, sozinha, não informa se a passagem está livre. Exige uma
+    // transição real nas proximidades e os quatro blocos da tampa livres no
+    // tilemap original, antes de sobrepor a marca da porta no grid.
+    if (ty + 3 >= roomHeight) return false;
+    for (let y = ty; y <= ty + 3; y++) {
+      const idx = y * roomWidth + tx;
+      if ((collisionGrid[idx] !== 'empty' && !transitionTiles[idx]) || blueDoorTiles[idx]) return false;
+    }
+    for (let y = Math.max(0, ty - 2); y <= Math.min(roomHeight - 1, ty + 5); y++) {
+      for (let x = Math.max(0, tx - 2); x <= Math.min(roomWidth - 1, tx + 2); x++) {
+        if (transitionTiles[y * roomWidth + x]) return true;
+      }
+    }
+    return false;
+  };
   for (let slot = 0; slot < 40; slot++) {
     const off = slot * 2;
     const id = u16(ram, PLM_HEADERS + off);
@@ -198,7 +220,10 @@ export function analyzeScene(
     const location = u16(ram, PLM_LOCATIONS + off);
     if (location % 2 !== 0 || location / 2 >= totalTiles) continue;
     const tile = location / 2;
-    caps.push({ tx: tile % roomWidth, ty: Math.floor(tile / roomWidth), state });
+    const tx = tile % roomWidth, ty = Math.floor(tile / roomWidth);
+    // Tampas horizontais (para cima/baixo) não usam uma coluna de quatro tiles.
+    if (state === 'gray' && (id === 0xc842 || id === 0xc848) && grayCapIsOpen(tx, ty)) state = 'open';
+    caps.push({ tx, ty, state });
     // A tampa é o alvo acessível antes do tile de transição atrás dela.
     grid[tile] = 'door';
   }
@@ -239,6 +264,31 @@ export function analyzeScene(
   };
   const walkLeftBlocked = grayDoorLeft || preventsWalking(samusTx - 1);
   const walkRightBlocked = grayDoorRight || preventsWalking(samusTx + 1);
+
+  // Procura uma abertura de pelo menos dois tiles junto ao piso atual. Só usa
+  // tiles vazios para o poço e rejeita paredes, portas e perigos; não pressupõe
+  // que existe uma plataforma de chegada dentro da tela ou no tilemap.
+  const floorY = [1, 2, 3].map((dy) => samusTy + dy)
+    .find((y) => y < roomHeight && at(samusTx, y) === 'solid');
+  const findDrop = (step: -1 | 1): number | null => {
+    if (floorY === undefined || floorY + 3 >= roomHeight) return null;
+    if (step < 0 ? walkLeftBlocked : walkRightBlocked) return null;
+    for (let distance = 1; distance <= 6; distance++) {
+      const x = samusTx + step * distance;
+      const outer = x + step;
+      if (x < 0 || outer < 0 || x >= roomWidth || outer >= roomWidth) return null;
+      if (at(x, samusTy) !== 'empty' || at(x, samusTy - 1) !== 'empty') return null;
+      if (at(x, floorY) === 'solid') continue;
+      for (let y = floorY; y <= floorY + 3; y++) {
+        if (at(x, y) !== 'empty' || at(outer, y) !== 'empty') return null;
+      }
+      return distance;
+    }
+    return null;
+  };
+  const leftDrop = findDrop(-1), rightDrop = findDrop(1);
+  const dropDirection = leftDrop !== null && (rightDrop === null || leftDrop < rightDrop) ? 'LEFT'
+    : rightDrop !== null && (leftDrop === null || rightDrop < leftDrop) ? 'RIGHT' : null;
 
   // Caminho até o objetivo mais próximo (porta/passagem), com predecessores.
   // Isto dá à IA o PRÓXIMO passo real do trajeto — não só o sinal da direção —
@@ -357,7 +407,9 @@ export function analyzeScene(
 
   // Rótulo de resumo.
   let summaryLabel = 'Explorando';
-  if (nearestDoor) {
+  if (dropDirection && (!hasPath || pathDirY > 0)) {
+    summaryLabel = dropDirection === 'LEFT' ? 'Abertura abaixo à esquerda' : 'Abertura abaixo à direita';
+  } else if (nearestDoor) {
     summaryLabel = pathDirX < 0 ? 'Porta à esquerda' : pathDirX > 0 ? 'Porta à direita' : pathDirY < 0 ? 'Porta acima' : pathDirY > 0 ? 'Porta abaixo' : 'Porta próxima';
   } else if (nearestSecret) {
     summaryLabel =
@@ -429,6 +481,7 @@ export function analyzeScene(
     walkRightBlocked,
     grayDoorLeft,
     grayDoorRight,
+    dropDirection,
     secretPassage: nearestSecret,
     visitedTileKeys: '',
     navDirX,

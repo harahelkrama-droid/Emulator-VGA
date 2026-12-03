@@ -20,7 +20,10 @@ export function chooseWalkDirection(
   const path = scene?.hasPath && scene.pathDirX !== 0 ? (scene.pathDirX > 0 ? 'RIGHT' : 'LEFT') : null;
   const visualFallback = vision && vision.openRight > vision.openLeft + 0.02 ? 'RIGHT'
     : vision && vision.openLeft > vision.openRight + 0.02 ? 'LEFT' : null;
-  const candidates: Array<WalkDirection | null> = [learned, path, visual, visualFallback, fallback,
+  // Sem objetivo alcançável, uma abertura inferior é uma opção de exploração.
+  const drop = scene && (!scene.hasPath || scene.pathDirY > 0) ? scene.dropDirection : null;
+  const openDoorPath = scene?.nearestDoor?.state === 'open' ? path : null;
+  const candidates: Array<WalkDirection | null> = [drop, openDoorPath, learned, path, visual, visualFallback, fallback,
     fallback === 'LEFT' ? 'RIGHT' : 'LEFT'];
   return candidates.find((direction): direction is WalkDirection => direction !== null && available(direction)) ?? null;
 }

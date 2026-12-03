@@ -161,13 +161,14 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             {status.running ? 'Ativa' : 'Pausada'}
           </span>
         </div>
-        <p className="mt-2 text-[11px] font-semibold text-[#6ee7b7]">Jogatina: somente andar · sem pular ou atirar</p>
+        <p className="mt-2 text-[11px] font-semibold text-[#6ee7b7]">Jogatina: andar · salto só na rota de fuga autorizada · sem tiro</p>
         <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
           <Metric icon={<Gauge className="h-3.5 w-3.5" />} label="FPS" value={String(status.fps)} />
           <Metric icon={<Cpu className="h-3.5 w-3.5" />} label="Ação" value={status.action || '—'} />
           <Metric icon={<Heart className="h-3.5 w-3.5" />} label="Vida" value={`${status.health}/${status.maxHealth}`} />
           <Metric icon={<Crosshair className="h-3.5 w-3.5" />} label="Chefe" value={status.bossHp ? String(status.bossHp) : '—'} />
           <Metric label="Sala" value={String(status.roomId)} />
+          <Metric label="Posição X, Y" value={status.samusX === null || status.samusY === null ? '—' : `${status.samusX}, ${status.samusY}`} />
           <Metric label="Estado" value={String(status.gameState)} />
           <Metric label="Missiles" value={String(status.missiles)} />
           <Metric label="Recompensa" value={String(Math.round(stats.reward))} />

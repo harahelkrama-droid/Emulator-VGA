@@ -1,7 +1,7 @@
 // Controlador da IA + Auto-Menu em 1× travado em PT-BR.
 //
-// Loop de controle a ~30 Hz, com jogatina limitada a caminhar para os lados.
-// Menu inicial isolado; durante a jogatina a IA só envia esquerda/direita.
+// Loop de controle com caminhada horizontal e exceção de salto na sala de fuga.
+// Menu inicial isolado; tiro permanece desativado.
 
 import type { GameKey } from '../types/emulator';
 import {
@@ -9,6 +9,7 @@ import {
   getEmulatorCanvas,
   getCoreVideoSize,
   syncGameInputs,
+  syncEscapeRoomInputs,
   releaseAllGameInputs,
   releaseAiGameInputs,
   clearEmulatorInputs,
@@ -25,6 +26,10 @@ import { chooseWalkDirection, walkingInputs, walkingActionId, shouldLockToWalkin
 import { MenuOcr, directionToWord } from './menuOcr';
 import { analyzeImagePositions, type SpatialObservation } from './spatialAnalyzer';
 import { WalkRecovery } from './walkRecovery';
+import { WalkIntent } from './walkIntent';
+import { MovementReward } from './movementReward';
+import { RoomRoute, configuredJumpKey } from './roomRoute';
+import { VisualRoute } from './visualRoute';
 import {
   observe,
   emptyProgress,
@@ -43,6 +48,9 @@ export interface AiControllerStatus {
   autoMenu: boolean;
   gameState: number;
   roomId: number;
+  /** Posição mundial lida da WRAM; ausente quando a leitura não está disponível. */
+  samusX: number | null;
+  samusY: number | null;
   health: number;
   maxHealth: number;
   missiles: number;
@@ -105,6 +113,10 @@ export class AiController {
 
   private stuckTicks = 0;
   private walkRecovery = new WalkRecovery();
+  private walkIntent = new WalkIntent();
+  private movementReward = new MovementReward();
+  private roomRoute = new RoomRoute();
+  private visualRoute = new VisualRoute();
   private lastWalkDirection: WalkDirection | null = null;
   private lastMovedPos: { x: number; y: number } | null = null;
   private lastBossHp = 0;
@@ -116,8 +128,6 @@ export class AiController {
   private exploreBonus = 0;
   private ticksSinceSave = 0;
   private gameplayStarted = false;
-  private prevHadPath = false;
-  private prevPathPotential = 0;
   private baselineState: Uint8Array | null = null;
   private capturingBaseline = false;
   private restoringBaseline = false;
@@ -150,6 +160,8 @@ export class AiController {
     autoMenu: true,
     gameState: 0,
     roomId: 0,
+    samusX: null,
+    samusY: null,
     health: 0,
     maxHealth: 0,
     missiles: 0,
@@ -241,11 +253,13 @@ export class AiController {
     this.menuOcr.invalidate();
     this.stuckTicks = 0;
     this.walkRecovery.reset();
+    this.walkIntent.reset();
+    this.movementReward.reset();
+    this.roomRoute.reset();
+    this.visualRoute.reset();
     this.lastWalkDirection = null;
     this.lastMovedPos = null;
     this.pendingTransition = null;
-    this.prevHadPath = false;
-    this.prevPathPotential = 0;
     this.lastDeathReset = 0;
     this.entryAvoid = null;
     this.entryAvoidUntil = 0;
@@ -272,6 +286,10 @@ export class AiController {
     this.loopGeneration++;
     this.pendingTransition = null;
     this.walkRecovery.reset();
+    this.walkIntent.reset();
+    this.movementReward.reset();
+    this.roomRoute.reset();
+    this.visualRoute.reset();
     this.lastWalkDirection = null;
     if (this.releaseFrameTask) {
       this.releaseFrameTask();
@@ -301,8 +319,6 @@ export class AiController {
     this.menuActive = false;
     this.agent.resetEpisode();
     this.baselineState = null;
-    this.prevHadPath = false;
-    this.prevPathPotential = 0;
     this.lastDeathReset = 0;
     this.entryAvoid = null;
     this.entryAvoidUntil = 0;
@@ -327,8 +343,6 @@ export class AiController {
     this.lastWram = null;
     this.agent.resetEpisode();
     this.baselineState = null;
-    this.prevHadPath = false;
-    this.prevPathPotential = 0;
     this.entryAvoid = null;
     this.entryAvoidUntil = 0;
     this.onNotify(`Save state ${slot} carregado.`);
@@ -361,13 +375,15 @@ export class AiController {
       this.lastMovedPos = null;
       this.stuckTicks = 0;
       this.walkRecovery.reset();
+      this.walkIntent.reset();
+      this.movementReward.reset();
+      this.roomRoute.reset();
+      this.visualRoute.reset();
       this.lastWalkDirection = null;
       this.episodeMaxRoom = 0;
       this.exploreBonus = 0;
       this.lastBossHp = 0;
       this.noDamageTicks = 0;
-      this.prevHadPath = false;
-      this.prevPathPotential = 0;
       this.entryAvoid = null;
       this.entryAvoidUntil = 0;
       ensureEmulatorRunning();
@@ -441,11 +457,14 @@ export class AiController {
     if (snap && menuState) {
       // Nenhuma ação de caminhada está sendo executada durante o menu.
       this.walkRecovery.reset();
+      this.walkIntent.reset();
+      this.movementReward.reset();
+      this.roomRoute.reset();
+      this.visualRoute.reset();
       this.lastWalkDirection = null;
       this.stuckTicks = 0;
       this.lastMovedPos = null;
       this.pendingTransition = null;
-      this.prevHadPath = false;
       if (this.autoMenu && !this.gameplayStarted) {
         // Só age nos dois menus visualmente reconhecidos antes da jogatina.
         this.runMenu(snap, vision, scene);
@@ -599,8 +618,11 @@ export class AiController {
       this.lastMovedPos = null;
       this.stuckTicks = 0;
       this.walkRecovery.reset();
+      this.walkIntent.reset();
+      this.movementReward.reset();
+      this.roomRoute.reset();
+      this.visualRoute.reset();
       this.lastWalkDirection = null;
-      this.prevHadPath = false;
       const direction = chooseWalkDirection(null, vision, 'RIGHT', null, this.lastSpatial?.preferredDirection);
       this.syncAiInputs(walkingInputs(direction ? [direction] : []));
       this.currentAction = direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'aguardando';
@@ -644,27 +666,18 @@ export class AiController {
     }
 
     const avoided = this.walkRecovery.observe(snap, performance.now());
-    let shaping = 0;
-    if (moved >= 4 && scene.hasPath && this.prevHadPath) {
-      shaping = 0.99 * -scene.pathLength - this.prevPathPotential;
-      shaping = Math.max(-3, Math.min(3, shaping));
-    }
-    this.prevHadPath = scene.hasPath;
-    this.prevPathPotential = scene.hasPath ? -scene.pathLength : 0;
-
+    if (vision?.isBlackScreen) this.movementReward.reset();
+    const movement = vision?.isBlackScreen ? { idle: false, loop: false, frontier: 0 }
+      : this.movementReward.observe(snap);
     const events = diffWramSnapshots(this.lastWram, snap);
     this.lastEvents = events;
-    // Não acumula custo por tempo parado. Mesmo nas tentativas periódicas,
-    // cada direção só recebe uma penalidade até haver novo deslocamento.
-    let reward = this.pendingTransition && moved >= 4 ? shaping - 0.02 : 0;
-    let terminated = false;
-    if (this.pendingTransition && this.stuckTicks >= 8 &&
-        this.walkRecovery.markStuckPenalty(this.pendingTransition.action === 4 ? 'RIGHT' : 'LEFT')) {
-      reward -= 0.5;
-    } else if (moved >= 4 && this.pendingTransition &&
-      ((dx > 0 && this.pendingTransition.action === 4) || (dx < 0 && this.pendingTransition.action === 5))) {
-      reward += 0.3;
+    // Parar e voltar sobre o mesmo caminho não soma nem desconta pontos de movimento.
+    let reward = 0;
+    if (this.pendingTransition && moved >= 4 &&
+        ((dx > 0 && this.pendingTransition.action === 4) || (dx < 0 && this.pendingTransition.action === 5))) {
+      reward += movement.frontier;
     }
+    let terminated = false;
     for (const ev of events) {
       const r = this.eventReward(ev);
       reward += r;
@@ -696,22 +709,42 @@ export class AiController {
         reward, nextFeatures: features, done: terminated });
       this.agent.learnTile(previous.snap, previous.dir, previous.action, reward, snap,
         navDir === 'right' ? 'E' : navDir === 'left' ? 'W' : 'N');
-      // Mudanças mínimas de recompensa não são prova de que uma direção é ruim.
-      if (Math.abs(reward) >= 0.1) {
+      // Uma tentativa sem progresso é observação neutra, não ponto negativo.
+      if (Math.abs(reward) >= 0.1 || movement.idle || movement.loop) {
         this.agent.navigation.learn(previous.snap, previous.action === 4 ? 'RIGHT' : 'LEFT', reward);
       }
     }
     const learned = this.agent.navigation.preferred(snap);
-    const direction = terminated ? null : chooseWalkDirection(scene, vision,
+    const route = this.roomRoute.decide(snap, scene, performance.now(), Boolean(vision?.isBlackScreen));
+    const visualRoute = route ? null : this.visualRoute.decide(snap, vision, performance.now());
+    const desired = terminated ? null : chooseWalkDirection(scene, vision,
       snap.facing === 8 ? 'RIGHT' : 'LEFT', learned, this.lastSpatial?.preferredDirection, avoided);
+    // A rota indicada tem prioridade, mas continua respeitando travamentos reais.
+    let direction = terminated ? null : route ? route.direction : visualRoute ? visualRoute.direction
+      : this.walkIntent.choose(snap, scene, desired, avoided, Boolean(vision?.isBlackScreen));
+    if ((route || visualRoute) && direction && avoided.includes(direction)) direction = null;
+    if (visualRoute && direction && (direction === 'LEFT' ? scene.walkLeftBlocked : scene.walkRightBlocked)) direction = null;
+    const missingJump = route?.phase === 'escape' && route.jump && !configuredJumpKey(snap);
+    if (missingJump) direction = null;
     this.walkRecovery.setDirection(direction);
     if (direction !== this.lastWalkDirection) {
       this.stuckTicks = 0;
       this.lastWalkDirection = direction;
     }
     const actionIdx = direction ? walkingActionId(direction) : null;
-    this.syncAiInputs(walkingInputs(direction ? [direction] : []));
-    this.currentAction = direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'aguardando caminho';
+    if (route?.phase === 'escape' && !terminated) {
+      syncEscapeRoomInputs(snap, direction, Boolean(direction && route.jump), true);
+      this.currentAction = missingJump ? 'salto não identificado — controle manual'
+        : route.jump && direction ? 'rota vermelha: pular e andar'
+        : direction ? `rota vermelha: andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'rota vermelha: aguardando caminho';
+    } else {
+      this.syncAiInputs(walkingInputs(direction ? [direction] : []));
+      this.currentAction = route?.phase === 'verify' ? 'confirmando temporizador'
+        : route?.phase === 'blue' ? (direction ? 'rota azul: andar direita' : 'rota azul: aguardando')
+        : visualRoute ? `passo ${visualRoute.step}: ${direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : visualRoute.direction ? 'caminho bloqueado — aguardando' : visualRoute.reason}`
+        : direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}`
+        : this.walkIntent.cycling ? 'ciclo detectado — ajude a encontrar caminho' : 'aguardando caminho';
+    }
 
     if (this.mode === 'train') {
       this.pendingTransition = actionIdx === null ? null : {
@@ -729,8 +762,6 @@ export class AiController {
       this.agent.resetEpisode();
       this.pendingTransition = null;
       this.episodeMaxRoom = 0;
-      this.prevHadPath = false;
-      this.prevPathPotential = 0;
       if (this.mode === 'train' && this.baselineState && !this.restoringBaseline) {
         const now = performance.now();
         if (now - this.lastDeathReset > 1500) {
@@ -832,6 +863,8 @@ export class AiController {
       autoMenu: this.autoMenu,
       gameState: snap?.gameState ?? 0,
       roomId: snap?.roomId ?? 0,
+      samusX: snap?.samusX ?? null,
+      samusY: snap?.samusY ?? null,
       health: snap?.health ?? 0,
       maxHealth: snap?.maxHealth ?? 0,
       missiles: snap?.missiles ?? 0,

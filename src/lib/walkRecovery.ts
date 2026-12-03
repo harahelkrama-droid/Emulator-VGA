@@ -8,7 +8,6 @@ export class WalkRecovery {
   private direction: WalkDirection | null = null;
   private stagnant = 0;
   private avoidUntil: Partial<Record<WalkDirection, number>> = {};
-  private penalized = new Set<WalkDirection>();
 
   reset(): void {
     this.region = '';
@@ -16,7 +15,6 @@ export class WalkRecovery {
     this.direction = null;
     this.stagnant = 0;
     this.avoidUntil = {};
-    this.penalized.clear();
   }
 
   observe(snap: WramSnapshot, now: number): WalkDirection[] {
@@ -29,7 +27,6 @@ export class WalkRecovery {
     const distance = Math.abs(snap.samusX - this.origin.x) + Math.abs(snap.samusY - this.origin.y);
     if (distance >= 4) {
       this.stagnant = 0;
-      this.penalized.clear();
       this.origin = { x: snap.samusX, y: snap.samusY };
     } else if (this.direction) {
       this.stagnant++;
@@ -39,13 +36,6 @@ export class WalkRecovery {
       }
     }
     return (['LEFT', 'RIGHT'] as const).filter((direction) => (this.avoidUntil[direction] ?? 0) > now);
-  }
-
-  /** Uma penalidade por direção enquanto não houver novo deslocamento. */
-  markStuckPenalty(direction: WalkDirection): boolean {
-    if (this.penalized.has(direction)) return false;
-    this.penalized.add(direction);
-    return true;
   }
 
   setDirection(direction: WalkDirection | null): void {

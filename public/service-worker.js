@@ -1,7 +1,7 @@
-// v9: runtime/núcleos/fontes/idioma servidos 100% pelo próprio site (sem CDN).
+// v10: atualiza o app e as referências visuais locais da IA.
 // O service worker guarda esses arquivos na primeira visita, então o emulador
 // abre mesmo com a rede filtrada, lenta ou offline.
-const CACHE_NAME = 'retroplay-offline-v9';
+const CACHE_NAME = 'retroplay-offline-v10';
 const APP_SHELL = [
   './',
   './index.html',

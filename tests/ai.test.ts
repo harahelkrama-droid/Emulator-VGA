@@ -6,12 +6,15 @@ import { AI_ACTIONS, NeuralAgent, loadBrain, saveBrain } from '../src/lib/neural
 import { analyzeImagePositions } from '../src/lib/spatialAnalyzer';
 import { NavigationMemory } from '../src/lib/navigationMemory';
 import { WalkRecovery } from '../src/lib/walkRecovery';
+import { WalkIntent } from '../src/lib/walkIntent';
+import { MovementReward } from '../src/lib/movementReward';
+import { RoomRoute, configuredJumpKey, ROUTE_ROOM } from '../src/lib/roomRoute';
 import { normalizeMenuWord, parseOcrWords } from '../src/lib/menuOcr';
 import { classifyScreen, decideMenuStep, emptyProgress, inferMenuPhase, menuMovementState, type ScreenObservation } from '../src/lib/menuNavigator';
 import { resetWramCache, type Enemy, type WramSnapshot } from '../src/lib/wramReader';
 import { chooseWalkDirection, walkingInputs, walkingActionId, shouldLockToWalking } from '../src/lib/walkingPolicy';
 import { AiController } from '../src/lib/aiController';
-import { releaseAllGameInputs, releaseAiGameInputs, clearEmulatorInputs, sendGameInput, syncGameInputs } from '../src/lib/emulatorBridge';
+import { releaseAllGameInputs, releaseAiGameInputs, clearEmulatorInputs, sendGameInput, syncGameInputs, syncEscapeRoomInputs } from '../src/lib/emulatorBridge';
 import type { VisionData } from '../src/lib/visionSensor';
 
 function word(ram: Uint8Array, offset: number, value: number) { ram[offset] = value & 255; ram[offset + 1] = value >>> 8; }
@@ -361,7 +364,7 @@ test('recompensas aprendidas mudam direção por região e persistem no cérebro
   assert.equal(loaded.navigation.preferred(snap), 'LEFT');
 });
 
-test('penalidade de travamento altera comando emitido no próximo passo', async () => {
+test('tentativa sem progresso orienta escolha após recuperação', async () => {
   const sent: Array<{ index: number; value: number }> = [];
   const previousWindow = globalThis.window, previousDocument = globalThis.document;
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
@@ -375,8 +378,9 @@ test('penalidade de travamento altera comando emitido no próximo passo', async 
     await controller.runGameplay(snap, vision, scene, {}, 0);
     controller.stuckTicks = 8;
     await controller.runGameplay(snap, vision, scene, {}, 0);
+    for (let i = 0; i < 20; i++) await controller.runGameplay(snap, vision, scene, {}, 0);
     const presses = sent.filter((event) => event.value === 1).map((event) => event.index);
-    assert.deepEqual(presses, [7, 6]);
+    assert.deepEqual(presses.slice(0, 2), [7, 6]);
   } finally {
     releaseAllGameInputs();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
@@ -457,7 +461,7 @@ test('recuperação evita direção travada em treino e jogo, sem repetir indefi
   assert.deepEqual(recovery.observe(snap, 9000), []); // nova região limpa tentativas antigas
 });
 
-test('sem ação possível, esperar não acumula penalidade de travamento', async () => {
+test('sem ação possível, inatividade mantém recompensa estável', async () => {
   const previousWindow = globalThis.window, previousDocument = globalThis.document;
   const sent: Array<{ index: number; value: number }> = [];
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
@@ -507,7 +511,7 @@ test('em modo jogo o controlador troca de lado quando fica travado, sem pular', 
   }
 });
 
-test('tentativas repetidas sem movimento não acumulam pontos negativos para sempre', async () => {
+test('sem movimento não se ganha nem perde recompensa, mesmo após recuperação', async () => {
   const previousWindow = globalThis.window, previousDocument = globalThis.document;
   const previousPerformance = globalThis.performance;
   let now = 0;
@@ -534,14 +538,405 @@ test('tentativas repetidas sem movimento não acumulam pontos negativos para sem
     await internal.runGameplay(snap, vision, scene, {}, 0);
     assert.ok(controller.getEpisodeStats().reward < stableReward);
     // Progresso rearma o aprendizado de travamento para um novo obstáculo.
-    snap = { ...snap, samusX: snap.samusX + 8 };
+    snap = { ...snap, samusX: snap.samusX + 40 };
     now += 180; await internal.runGameplay(snap, vision, scene, {}, 0);
     const afterMovement = controller.getEpisodeStats().reward;
     for (let i = 0; i < 70; i++) { now += 180; await internal.runGameplay(snap, vision, scene, {}, 0); }
-    assert.ok(controller.getEpisodeStats().reward < afterMovement);
+    assert.equal(controller.getEpisodeStats().reward, afterMovement);
   } finally {
     releaseAllGameInputs();
     Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+function dropRoom(): WramSnapshot {
+  const snap = snapshot();
+  word(snap.ram, 0x07a7, 12);
+  snap.samusX = 8 * 16; snap.samusY = 3 * 16;
+  for (let x = 6; x < 12; x++) word(snap.ram, 0x10002 + (4 * 12 + x) * 2, 0x8000);
+  addCap(snap, 0xc842, 10, 3);
+  return snap;
+}
+
+test('identifica abertura inferior próxima e dá preferência a ela sem pular', () => {
+  const snap = dropRoom();
+  const scene = analyzeScene(snap);
+  assert.equal(scene.dropDirection, 'LEFT');
+  assert.equal(scene.grayDoorRight, true);
+  assert.equal(chooseWalkDirection(scene, null, 'RIGHT', 'RIGHT'), 'LEFT');
+  assert.deepEqual(walkingInputs([chooseWalkDirection(scene, null, 'RIGHT')!]), ['LEFT']);
+  // Um tile perigoso ou piso inexistente não é considerado uma abertura válida.
+  word(snap.ram, 0x10002 + (6 * 12 + 5) * 2, 0xa000);
+  assert.equal(analyzeScene(snap).dropDirection, null);
+  const unsupported = snapshot(); word(unsupported.ram, 0x07a7, 12);
+  assert.equal(analyzeScene(unsupported).dropDirection, null);
+});
+
+test('mantém direção apesar da preferência oscilar e libera se houver bloqueio', () => {
+  const snap = snapshot(), scene = analyzeScene(snap), intent = new WalkIntent();
+  assert.equal(intent.choose(snap, scene, 'LEFT', [], false), 'LEFT');
+  for (let i = 0; i < 100; i++) {
+    assert.equal(intent.choose(snap, scene, i % 2 ? 'LEFT' : 'RIGHT', [], false), 'LEFT');
+  }
+  assert.equal(intent.choose(snap, { ...scene, walkLeftBlocked: true }, 'RIGHT', [], false), 'RIGHT');
+  assert.equal(intent.choose(snap, scene, 'LEFT', ['RIGHT'], false), 'LEFT');
+  assert.equal(intent.choose(snap, scene, 'RIGHT', [], true), null);
+});
+
+test('controlador anda em direção ao poço e solta a direção durante a queda', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    let snap = dropRoom();
+    const vision = { isBlackScreen: false, openLeft: 0, openRight: 1 } as VisionData;
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    for (const x of [128, 120, 112, 104, 96, 88]) {
+      snap = { ...snap, samusX: x };
+      await internal.runGameplay(snap, vision, analyzeScene(snap), {}, 0);
+    }
+    assert.deepEqual(sent.filter((e) => e.value === 1).map((e) => e.index), [6]);
+    snap = { ...snap, samusY: 51 };
+    await internal.runGameplay(snap, vision, analyzeScene(snap), {}, 0);
+    snap = { ...snap, samusY: 59 };
+    await internal.runGameplay(snap, vision, analyzeScene(snap), {}, 0);
+    assert.deepEqual(sent, [{ index: 6, value: 1 }, { index: 6, value: 0 }]);
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('porta de PLM cinza com passagem livre é tratada como aberta, não como bloqueio', () => {
+  const snap = snapshot(); addCap(snap, 0xc842, 6, 2);
+  // Evidência de transição real junto à tampa, cujos quatro blocos estão livres.
+  word(snap.ram, 0x10002 + (3 * 12 + 7) * 2, 0x9000);
+  const scene = analyzeScene(snap);
+  assert.equal(scene.grayDoorRight, false);
+  assert.equal(scene.walkRightBlocked, false);
+  assert.equal(scene.nearestDoor?.state, 'open');
+  assert.equal(chooseWalkDirection(scene, null, 'RIGHT', 'LEFT'), 'RIGHT');
+  const intent = new WalkIntent();
+  assert.equal(intent.choose(snap, scene, 'RIGHT', [], false), 'RIGHT');
+  const progressed = { ...snap, samusX: snap.samusX + 8 };
+  assert.equal(intent.choose(progressed, analyzeScene(progressed), 'LEFT', [], false), 'RIGHT');
+  // Uma tampa sólida não é liberada só pela presença de transição próxima.
+  word(snap.ram, 0x10002 + (3 * 12 + 6) * 2, 0x8000);
+  const closed = analyzeScene(snap);
+  assert.equal(closed.grayDoorRight, true);
+  assert.equal(closed.walkRightBlocked, true);
+  assert.equal(chooseWalkDirection(closed, null, 'RIGHT'), 'LEFT');
+  assert.equal(intent.choose(snap, closed, 'LEFT', [], false), 'LEFT');
+});
+
+test('não presume porta cinza aberta quando faltam dados de transição', () => {
+  const snap = snapshot(); addCap(snap, 0xc842, 6, 2);
+  const scene = analyzeScene(snap);
+  assert.equal(scene.grayDoorRight, true);
+  assert.equal(scene.walkRightBlocked, true);
+});
+
+test('detecta voltas repetidas e retoma quando o ambiente muda ou há ajuda manual', () => {
+  const snap = snapshot(), scene = analyzeScene(snap), intent = new WalkIntent();
+  assert.equal(intent.choose(snap, scene, 'RIGHT', [], false), 'RIGHT');
+  for (let i = 0; i < 5; i++) {
+    const direction = i % 2 === 0 ? 'LEFT' : 'RIGHT';
+    const position = { ...snap, samusX: i % 2 === 0 ? 160 : 64 };
+    const result = intent.choose(position, scene, direction, [direction === 'LEFT' ? 'RIGHT' : 'LEFT'], false);
+    if (i < 4) assert.equal(result, direction);
+    else assert.equal(result, null);
+  }
+  assert.equal(intent.cycling, true);
+  for (let i = 0; i < 50; i++) assert.equal(intent.choose({ ...snap, samusX: 160 }, scene, 'LEFT', [], false), null);
+  const changed = { ...scene, grayDoorRight: true };
+  assert.equal(intent.choose({ ...snap, samusX: 160 }, changed, 'LEFT', [], false), null);
+  assert.equal(intent.choose({ ...snap, samusX: 160 }, scene, 'LEFT', [], false), null); // ruído não libera
+  assert.equal(intent.choose({ ...snap, samusX: 160 }, changed, 'LEFT', [], false), null);
+  assert.equal(intent.choose({ ...snap, samusX: 160 }, changed, 'LEFT', [], false), null);
+  assert.equal(intent.choose({ ...snap, samusX: 160 }, changed, 'LEFT', [], false), 'LEFT');
+  assert.equal(intent.cycling, false);
+});
+
+test('a direção de descida não alterna se a estimativa do vão oscila', () => {
+  const snap = snapshot(), scene = { ...analyzeScene(snap), dropDirection: 'LEFT' as const };
+  const intent = new WalkIntent();
+  assert.equal(intent.choose(snap, scene, 'LEFT', [], false), 'LEFT');
+  const flipped = { ...scene, dropDirection: 'RIGHT' as const };
+  for (let i = 0; i < 40; i++) assert.equal(intent.choose(snap, flipped, 'RIGHT', [], false), 'LEFT');
+  assert.equal(intent.choose(snap, flipped, 'RIGHT', ['LEFT'], false), 'RIGHT');
+});
+
+test('controlador interrompe vaivém entre obstáculos e aceita ajuda manual', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document, previousPerformance = globalThis.performance;
+  let now = 0, held: number | null = null;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => {
+    sent.push({ index, value }); if (value === 1) held = index; else if (held === index) held = null;
+  } }, started: true } } });
+  try {
+    let snap = snapshot(); const scene = analyzeScene(snap);
+    const vision = { isBlackScreen: false, openLeft: 0, openRight: 1 } as VisionData;
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { walkIntent: WalkIntent; currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    for (let i = 0; i < 600 && !internal.walkIntent.cycling; i++) {
+      now += 180;
+      await internal.runGameplay(snap, vision, scene, {}, 0);
+      snap = { ...snap, samusX: Math.max(64, Math.min(160, snap.samusX + (held === 7 ? 4 : held === 6 ? -4 : 0))) };
+    }
+    assert.equal(internal.walkIntent.cycling, true);
+    assert.match(internal.currentAction, /ciclo detectado/);
+    assert.equal(held, null);
+    const pressCount = sent.filter((event) => event.value === 1).length;
+    for (let i = 0; i < 100; i++) { now += 180; await internal.runGameplay(snap, vision, scene, {}, 0); }
+    assert.equal(sent.filter((event) => event.value === 1).length, pressCount);
+    snap = { ...snap, samusY: snap.samusY + 40 }; // movimento manual/descida
+    now += 180; await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.equal(internal.walkIntent.cycling, false);
+    assert.ok(sent.every((event) => event.index === 6 || event.index === 7));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('detector registra inatividade sem penalidade e reinicia ao haver progresso', () => {
+  const monitor = new MovementReward(), snap = snapshot();
+  assert.equal(monitor.observe(snap).idle, false);
+  for (let i = 0; i < 19; i++) assert.equal(monitor.observe(snap).idle, false);
+  assert.equal(monitor.observe(snap).idle, true);
+  const moved = { ...snap, samusX: snap.samusX + 20 };
+  assert.equal(monitor.observe(moved).frontier, 0.3);
+  for (let i = 0; i < 19; i++) assert.equal(monitor.observe(moved).idle, false);
+  assert.equal(monitor.observe(moved).idle, true);
+  assert.equal(monitor.observe({ ...moved, roomId: 2 }).idle, false);
+  monitor.reset();
+  assert.equal(monitor.observe(snap).idle, false);
+});
+
+test('vai e volta repetido é detectado sem bônus por refazer caminho', () => {
+  const monitor = new MovementReward(), snap = snapshot();
+  monitor.observe(snap);
+  let loops = 0, bonus = 0;
+  for (const x of [80, 96, 112, 96, 80, 64, 80, 96, 112, 96, 80, 64, 80, 96, 112, 96]) {
+    const result = monitor.observe({ ...snap, samusX: x });
+    loops += Number(result.loop);
+    bonus += result.frontier;
+  }
+  assert.equal(bonus, 0.8999999999999999); // apenas os três novos limites à direita
+  assert.ok(loops >= 2);
+  const newRoom = monitor.observe({ ...snap, roomId: 2 });
+  assert.equal(newRoom.loop, false);
+});
+
+test('tela preta não acumula penalidade de inatividade', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: () => {} }, started: true } } });
+  try {
+    const snap = { ...snapshot(), roomId: 0 };
+    const scene = analyzeScene(snap);
+    const vision = { isBlackScreen: true } as VisionData;
+    const controller = new AiController();
+    const internal = controller as unknown as { capturingBaseline: boolean; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    internal.capturingBaseline = true;
+    for (let i = 0; i < 50; i++) await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.equal(controller.getEpisodeStats().reward, 0);
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador não ganha nem perde recompensa por ida e volta repetido durante treino', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: () => {} }, started: true } } });
+  try {
+    const snap = snapshot(), scene = analyzeScene(snap);
+    const vision = { isBlackScreen: false, openLeft: 0, openRight: 1 } as VisionData;
+    const controller = new AiController();
+    const internal = controller as unknown as { capturingBaseline: boolean; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    internal.capturingBaseline = true;
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    for (const x of [80, 96, 112, 96, 80, 64]) await internal.runGameplay({ ...snap, samusX: x }, vision, scene, {}, 0);
+    const afterOneReturn = controller.getEpisodeStats().reward;
+    for (const x of [80, 96, 112, 96, 80, 64, 80, 96, 112, 96]) await internal.runGameplay({ ...snap, samusX: x }, vision, scene, {}, 0);
+    assert.equal(controller.getEpisodeStats().reward, afterOneReturn);
+    assert.ok(controller.getAgent().navigation.export().every(([, value]) => value.value >= 0));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('rota azul caminha à direita e pausa ao cair, sem liberar salto', () => {
+  let snap = { ...snapshot(), roomId: ROUTE_ROOM };
+  const route = new RoomRoute(), scene = analyzeScene(snap);
+  assert.deepEqual(route.decide(snap, scene, 0, false), { phase: 'blue', direction: 'RIGHT', jump: false });
+  snap = { ...snap, samusY: snap.samusY + 4 };
+  assert.deepEqual(route.decide(snap, scene, 180, false), { phase: 'blue', direction: null, jump: false });
+  snap = { ...snap, samusY: snap.samusY + 4 };
+  assert.equal(route.decide(snap, scene, 360, false)?.direction, null);
+  route.decide(snap, scene, 540, false); route.decide(snap, scene, 720, false);
+  assert.equal(route.decide(snap, scene, 900, false)?.direction, 'RIGHT');
+  assert.equal(route.decide({ ...snap, roomId: 1 }, scene, 1000, false), null);
+});
+
+test('rota vermelha exige contagem decrescente comprovada e localização específica', () => {
+  const snap = { ...snapshot(), roomId: ROUTE_ROOM, timerStatus: 6, timerBcd: 0x0100 };
+  const scene = analyzeScene(snap), route = new RoomRoute();
+  assert.deepEqual(route.decide(snap, scene, 0, false), { phase: 'verify', direction: null, jump: false });
+  const next = { ...snap, timerBcd: 0x0059 };
+  const red = route.decide(next, scene, 1000, false);
+  assert.deepEqual(red, { phase: 'escape', direction: 'RIGHT', jump: true });
+  assert.equal(route.decide(next, scene, 4001, false)?.phase, 'verify');
+  assert.equal(route.decide({ ...next, roomId: 7 }, scene, 4100, false), null);
+  assert.equal(route.decide(next, scene, 4200, true), null);
+  assert.equal(route.decide({ ...next, timerStatus: 3 }, scene, 4300, false)?.phase, 'verify');
+  assert.equal(route.decide({ ...next, timerBcd: 0x00fa }, scene, 4400, false)?.phase, 'verify');
+});
+
+test('tecla de salto da rota é configurada, limitada e nunca igual à tecla de tiro', () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const snap = { ...snapshot(), roomId: ROUTE_ROOM, timerStatus: 6, timerBcd: 0x0059 };
+    word(snap.ram, 0x09b2, 0x0040); word(snap.ram, 0x09b4, 0x8000); // tiro X, pulo B
+    assert.equal(configuredJumpKey(snap), 'B');
+    syncEscapeRoomInputs(snap, 'RIGHT', true, false);
+    assert.deepEqual(sent, [{ index: 7, value: 1 }]);
+    syncEscapeRoomInputs(snap, 'RIGHT', true, true);
+    assert.deepEqual(sent.slice(-1), [{ index: 0, value: 1 }]);
+    syncEscapeRoomInputs({ ...snap, roomId: 1 }, 'RIGHT', true, true);
+    assert.deepEqual(sent.slice(-1), [{ index: 0, value: 0 }]);
+    syncEscapeRoomInputs({ ...snap, timerStatus: 0 }, 'RIGHT', true, true);
+    assert.equal(sent.filter((e) => e.index === 0 && e.value === 1).length, 1);
+    word(snap.ram, 0x09b4, 0x0040); // mesmo botão configurado como tiro: falha segura
+    assert.equal(configuredJumpKey(snap), null);
+    syncEscapeRoomInputs(snap, 'RIGHT', true, true);
+    assert.ok(sent.every((e) => e.index === 7 || e.index === 0));
+    word(snap.ram, 0x09b4, 0x0080); // pulo A
+    assert.equal(configuredJumpKey(snap), 'A');
+    syncEscapeRoomInputs(snap, 'RIGHT', true, true);
+    assert.deepEqual(sent.slice(-1), [{ index: 8, value: 1 }]);
+    // Uma entrada manual mantida não é solta ao liberar a IA.
+    sendGameInput('A', true);
+    releaseAiGameInputs();
+    assert.equal(sent.at(-1)?.index, 7);
+    sendGameInput('A', false);
+    assert.deepEqual(sent.at(-1), { index: 8, value: 0 });
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador só aciona salto após confirmar contagem na sala indicada e solta ao sair', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document, previousPerformance = globalThis.performance;
+  let now = 0;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'performance', { configurable: true, value: { now: () => now } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    let snap = { ...snapshot(), roomId: ROUTE_ROOM };
+    word(snap.ram, 0x09b2, 0x0040); word(snap.ram, 0x09b4, 0x8000);
+    const scene = analyzeScene(snap), vision = { isBlackScreen: false, openLeft: 1, openRight: 0 } as VisionData;
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /rota azul/);
+    assert.deepEqual(sent, [{ index: 7, value: 1 }]);
+    snap = { ...snap, timerStatus: 6, timerBcd: 0x0100 }; now += 180;
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /confirmando/);
+    assert.equal(sent.some((e) => e.index === 0 && e.value === 1), false);
+    snap = { ...snap, timerBcd: 0x0059 }; now += 1000;
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /pular/);
+    assert.ok(sent.some((e) => e.index === 0 && e.value === 1));
+    snap = { ...snap, roomId: 2 }; now += 180;
+    await internal.runGameplay(snap, vision, analyzeScene(snap), {}, 0);
+    assert.ok(sent.some((e) => e.index === 0 && e.value === 0));
+    assert.ok(sent.every((e) => [0, 6, 7].includes(e.index)));
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: previousPerformance });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('memória pode explorar alternativa quando tentativa conhecida não rendeu pontos', () => {
+  const memory = new NavigationMemory(), snap = snapshot();
+  assert.equal(memory.preferred(snap), null);
+  memory.learn(snap, 'RIGHT', 0);
+  assert.equal(memory.preferred(snap), 'LEFT');
+  memory.learn(snap, 'LEFT', 1);
+  assert.equal(memory.preferred(snap), 'LEFT');
+  const persisted = new NavigationMemory();
+  persisted.import(memory.export());
+  assert.equal(persisted.preferred(snap), 'LEFT');
+});
+
+test('treino registra retorno zero para direção executada sem progresso', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: () => {} }, started: true } } });
+  try {
+    const snap = snapshot(), scene = analyzeScene(snap);
+    const vision = { isBlackScreen: false, openLeft: 0, openRight: 1 } as VisionData;
+    const controller = new AiController();
+    const internal = controller as unknown as { capturingBaseline: boolean; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    internal.capturingBaseline = true;
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    const before = controller.getEpisodeStats().reward;
+    for (let i = 0; i < 20; i++) await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.equal(controller.getEpisodeStats().reward, before);
+    const entries = controller.getAgent().navigation.export();
+    assert.ok(entries.some(([key, value]) => key.endsWith(':RIGHT') && value.value === 0));
+    assert.equal(controller.getAgent().navigation.preferred(snap), 'LEFT');
+  } finally {
+    releaseAllGameInputs();
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
+  }
+});
+
+test('controlador aplica referência visual com caminhada e sem disparar outros botões', async () => {
+  const { PNG } = await import('pngjs');
+  const { readFileSync } = await import('node:fs');
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  const sent: Array<{ index: number; value: number }> = [];
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => ({ getContext: () => null }) } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { EJS_emulator: { gameManager: { simulateInput: (_p: number, index: number, value: number) => sent.push({ index, value }) }, started: true } } });
+  try {
+    const snap = snapshot(), scene = analyzeScene(snap);
+    const vision = { isBlackScreen: false, openLeft: 1, openRight: 0, playerPositionReliable: true, playerX: 32, playerY: 35,
+      framePixels: new Uint8ClampedArray(PNG.sync.read(readFileSync('tests/fixtures/visual-route/12.png')).data) } as unknown as VisionData;
+    const controller = new AiController(); controller.setMode('play');
+    const internal = controller as unknown as { currentAction: string; runGameplay: (s: WramSnapshot, v: VisionData, sc: ReturnType<typeof analyzeScene>, gm: object, delay: number) => Promise<void> };
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    await internal.runGameplay(snap, vision, scene, {}, 0);
+    assert.match(internal.currentAction, /passo 12: andar esquerda/);
+    assert.ok(sent.some((e) => e.index === 6 && e.value === 1));
+    assert.ok(sent.every((e) => [6, 7].includes(e.index)));
+  } finally {
+    releaseAllGameInputs();
     Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
     Object.defineProperty(globalThis, 'document', { configurable: true, value: previousDocument });
   }
