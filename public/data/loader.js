@@ -1,4 +1,6 @@
 (async function() {
+    // Uma inicialização cancelada não deve montar um jogo antigo após outra seleção.
+    const generation = window.__retroplayLoadGeneration;
     const scripts = [
         "emulator.js",
         "nipplejs.js",
@@ -69,15 +71,22 @@
         }
     }
 
-    if (("undefined" != typeof EJS_DEBUG_XX && true === EJS_DEBUG_XX)) {
-        for (let i = 0; i < scripts.length; i++) {
-            await loadScript(scripts[i]);
-        }
-        await loadStyle("emulator.css");
-    } else {
-        await loadScript("emulator.min.js");
-        await loadStyle("emulator.min.css");
+    // Reutiliza os scripts globais em novos jogos sem redeclará-los.
+    if (!window.__retroplayRuntimePromise) {
+        window.__retroplayRuntimePromise = (async () => {
+            if (("undefined" != typeof EJS_DEBUG_XX && true === EJS_DEBUG_XX)) {
+                for (let i = 0; i < scripts.length; i++) {
+                    await loadScript(scripts[i]);
+                }
+                await loadStyle("emulator.css");
+            } else {
+                await loadScript("emulator.min.js");
+                await loadStyle("emulator.min.css");
+            }
+        })();
     }
+    await window.__retroplayRuntimePromise;
+    if (generation !== window.__retroplayLoadGeneration) return;
     const config = {};
     config.gameUrl = window.EJS_gameUrl;
     config.dataPath = scriptPath;
@@ -147,6 +156,7 @@
         }
     }
 
+    if (generation !== window.__retroplayLoadGeneration) return;
     window.EJS_emulator = new EmulatorJS(EJS_player, config);
     window.EJS_adBlocked = (url, del) => window.EJS_emulator.adBlocked(url, del);
     if (typeof window.EJS_ready === "function") {

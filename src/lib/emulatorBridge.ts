@@ -1,4 +1,6 @@
 import type { GameKey } from '../types/emulator';
+import { walkingInputs } from './walkingPolicy';
+import { detectRomFormat, coreForFormat, type GameSystem } from './rom';
 
 interface EJSGameManager {
   getState?: () => Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>;
@@ -23,6 +25,8 @@ declare global {
     EJS_player?: string;
     EJS_core?: string;
     EJS_gameUrl?: string;
+    EJS_gameName?: string;
+    __retroplayLoadGeneration?: number;
     EJS_pathtodata?: string;
     EJS_startOnLoaded?: boolean;
     EJS_language?: string;
@@ -53,21 +57,8 @@ export const KEYBOARD_MAP: Record<Exclude<GameKey, 'NONE'>, { key: string; code:
 };
 
 // Teclas atualmente pressionadas (para entradas diferenciais contínuas).
-const heldKeys = new Set<Exclude<GameKey, 'NONE'>>();
-
-// Formatos de ROM aceitos.
-export const ROM_FORMATS = ['gba', 'sfc', 'smc', 'fig', 'swc', 'bs', 'zip', '7z'] as const;
-
-/** Detecta o formato de uma ROM a partir do nome do arquivo (não do URL blob:). */
-export function detectRomFormat(fileName: string): string | null {
-  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
-  return (ROM_FORMATS as readonly string[]).includes(ext) ? ext : null;
-}
-
-/** Determina o núcleo do EmulatorJS para um formato: 'gba' para .gba, 'snes' para os demais. */
-export function coreForFormat(format: string): 'gba' | 'snes' {
-  return format === 'gba' ? 'gba' : 'snes';
-}
+const aiHeldKeys = new Set<Exclude<GameKey, 'NONE'>>();
+const manualHeldKeys = new Set<Exclude<GameKey, 'NONE'>>();
 
 /**
  * Proteção contra WakeLock em iframes restritos: envolve
@@ -154,36 +145,67 @@ export function ensureSafeWakeLock(): void {
   });
 }
 
-/**
- * Entradas diferenciais contínuas: mantém um Set das teclas pressionadas e
- * envia via `gameManager.simulateInput` apenas o delta (soltar só o que saiu,
- * pressionar só o que entrou). Evita picotar corrida, pulo e direção.
- */
+/** Entrada da IA tem allowlist no limite do emulador, independente da tela. */
 export function syncGameInputs(desired: readonly GameKey[]): void {
-  const desiredSet = new Set(desired.filter((k) => k !== 'NONE'));
-
-  // Solta teclas que não estão mais desejadas.
-  for (const key of [...heldKeys]) {
+  const desiredSet = new Set<GameKey>(walkingInputs(desired));
+  for (const key of [...aiHeldKeys]) {
     if (!desiredSet.has(key)) {
-      sendGameInput(key, false);
-      heldKeys.delete(key);
+      aiHeldKeys.delete(key);
+      if (!manualHeldKeys.has(key)) emitGameInput(key, false, false);
     }
   }
-  // Pressiona teclas que são novas.
   for (const key of desiredSet) {
-    if (!heldKeys.has(key)) {
-      sendGameInput(key, true);
-      heldKeys.add(key);
+    if (key !== 'NONE' && !aiHeldKeys.has(key)) {
+      if (manualHeldKeys.has(key) || emitGameInput(key, true, false)) aiHeldKeys.add(key);
     }
   }
 }
 
-/** Libera todas as teclas pressionadas (limpa o estado de entrada diferencial). */
+/** Solta somente teclas da IA, preservando toques manuais ainda ativos. */
+export function releaseAiGameInputs(): void { syncGameInputs([]); }
+
+/** Solta as teclas rastreadas pelos controles da aplicação. */
 export function releaseAllGameInputs(): void {
-  for (const key of [...heldKeys]) {
-    sendGameInput(key, false);
+  for (const key of new Set([...aiHeldKeys, ...manualHeldKeys])) emitGameInput(key, false, true);
+  aiHeldKeys.clear();
+  manualHeldKeys.clear();
+}
+
+/** Limpa entradas no núcleo inclusive as que vieram de teclado/gamepad ou de outro estado. */
+export function clearEmulatorInputs(): void {
+  aiHeldKeys.clear();
+  manualHeldKeys.clear();
+  const gm = getEmulatorGameManager();
+  if (!gm?.simulateInput) return;
+  for (let index = 0; index < 24; index++) {
+    try { gm.simulateInput(0, index, 0); } catch { /* núcleo ainda inicializando */ }
   }
-  heldKeys.clear();
+}
+
+/** Sessão exclusiva de menu: pode ser trancada, e nunca usa teclado sintético. */
+export function createMenuInputSession() {
+  let locked = false;
+  let active: 'UP' | 'DOWN' | 'A' | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const release = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if (active && !manualHeldKeys.has(active)) emitGameInput(active, false, false);
+    active = null;
+  };
+  return {
+    pulse(key: 'UP' | 'DOWN' | 'A', final = false): boolean {
+      if (locked || active || manualHeldKeys.has(key)) return false;
+      if (!emitGameInput(key, true, false)) return false;
+      active = key;
+      if (final) locked = true;
+      timer = setTimeout(release, key === 'A' ? 40 : 80);
+      return true;
+    },
+    lock(): void { locked = true; release(); },
+    get busy(): boolean { return active !== null; },
+    get locked(): boolean { return locked; },
+  };
 }
 
 /** Retorna o número do frame atual do núcleo (se disponível). */
@@ -318,12 +340,6 @@ export function refreshEmulatorLayout(): void {
   }
 }
 
-// O runtime do EmulatorJS (loader.js + emulator.min.js) declara const globais
-// no escopo do script clássico; reinjetar o arquivo em um remount causa
-// "SyntaxError: Identifier já declarado" e aborta o núcleo. Uma vez carregado,
-// reaproveitamos o runtime em vez de injetar de novo.
-let ejsRuntimeInjected = false;
-
 export function ensureWebGLPreserveBuffer(): void {
   if (typeof window === 'undefined' || window.__retroplayGlPatched) return;
   window.__retroplayGlPatched = true;
@@ -412,6 +428,7 @@ export function restartEmulatorGame(): boolean {
 
 export function destroyEmulator(): void {
   releaseAllGameInputs();
+  window.__retroplayLoadGeneration = (window.__retroplayLoadGeneration ?? 0) + 1;
   try {
     const emu = window.EJS_emulator;
     if (emu) {
@@ -425,9 +442,6 @@ export function destroyEmulator(): void {
   }
   const oldScript = document.getElementById('ejs-script');
   if (oldScript) oldScript.remove();
-  document.head
-    .querySelectorAll('script[src*="/data/loader.js"], script[src*="/data/emulator.min.js"], script[src*="/data/src/"]')
-    .forEach((s) => s.remove());
   const mount = document.getElementById('emulator-mount');
   if (mount) mount.innerHTML = '';
   delete window.EJS_emulator;
@@ -438,12 +452,20 @@ export function mountEmulator(options: {
   mountElement: HTMLElement;
   gameUrl: string;
   fileName: string;
+  system?: GameSystem | null;
+  gameName?: string;
   onReady: () => void;
   onError: (message: string) => void;
 }): () => void {
   const format = detectRomFormat(options.fileName);
   if (!format) {
     options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc, .fig, .swc, .bs, .zip ou .7z.');
+    return () => {};
+  }
+
+  const system = options.system ?? coreForFormat(format);
+  if (!system) {
+    options.onError('Sistema não identificado. Informe system: gba ou snes para ROMs compactadas no catálogo.');
     return () => {};
   }
 
@@ -454,11 +476,12 @@ export function mountEmulator(options: {
 
   options.mountElement.innerHTML = '<div id="emulator"></div>';
   window.EJS_player = '#emulator';
-  window.EJS_core = coreForFormat(format);
+  window.__retroplayLoadGeneration = (window.__retroplayLoadGeneration ?? 0) + 1;
+  window.EJS_core = system;
+  window.EJS_gameName = options.gameName;
   window.EJS_gameUrl = options.gameUrl;
-  // Runtime e núcleos servidos localmente em /data (vendor do EmulatorJS),
-  // com fallbacks de CDN apenas para o loader. Caminho relativo para funcionar
-  // no dev server e no GitHub Pages (subpasta).
+  // Runtime e núcleos servidos localmente, com caminho relativo para
+  // funcionar também no GitHub Pages em subpasta.
   window.EJS_pathtodata = 'data/';
   window.EJS_startOnLoaded = true;
   window.EJS_language = 'pt-BR';
@@ -518,22 +541,9 @@ export function mountEmulator(options: {
 
   const loadLocalRuntime = () => {
     if (cancelled) return;
-    if (ejsRuntimeInjected) {
-      // Runtime já carregado nesta página: não reinjetar scripts (o loader
-      // declara classes no escopo global e reinjetar aborta o núcleo). Se
-      // houver um núcleo vivo, reinicia o jogo; senão o poll de prontidão
-      // acompanha a inicialização em andamento.
-      const gm = getEmulatorGameManager();
-      if (gm && typeof gm.restart === 'function') gm.restart();
-      if (isEmulatorReady()) options.onReady();
-      return;
-    }
     const script = document.createElement('script');
     script.id = 'ejs-script';
     script.src = LOCAL_RUNTIME;
-    script.onload = () => {
-      ejsRuntimeInjected = true;
-    };
     script.onerror = () => {
       window.clearInterval(pollId);
       if (cancelled) return;
@@ -554,33 +564,28 @@ export function mountEmulator(options: {
   };
 }
 
+/** Controles manuais são independentes e continuam permitindo todos os botões. */
 export function sendGameInput(key: GameKey, pressed: boolean): void {
-  if (key === 'NONE') return;
+  if (key === 'NONE' || !KEYBOARD_MAP[key]) return;
+  const wasDown = manualHeldKeys.has(key) || aiHeldKeys.has(key);
+  if (pressed) manualHeldKeys.add(key);
+  else manualHeldKeys.delete(key);
+  const isDown = manualHeldKeys.has(key) || aiHeldKeys.has(key);
+  if (wasDown !== isDown) emitGameInput(key, isDown, true);
+}
+
+function emitGameInput(key: Exclude<GameKey, 'NONE'>, pressed: boolean, manual: boolean): boolean {
   const mapping = KEYBOARD_MAP[key];
-  if (!mapping) return;
-
-  // Rastreia o estado pressionado para entradas diferenciais / liberação.
-  if (pressed) heldKeys.add(key);
-  else heldKeys.delete(key);
-
   const gm = getEmulatorGameManager();
   if (gm && typeof gm.simulateInput === 'function') {
-    try {
-      gm.simulateInput(0, mapping.ejsIndex, pressed ? 1 : 0);
-      return;
-    } catch {
-      // Core ainda inicializando: cai no caminho de evento de teclado.
-    }
+    try { gm.simulateInput(0, mapping.ejsIndex, pressed ? 1 : 0); return true; } catch { /* não envia teclado sintético pela IA */ }
   }
-
+  if (!manual || typeof KeyboardEvent === 'undefined') return false;
   const event = new KeyboardEvent(pressed ? 'keydown' : 'keyup', {
-    key: mapping.key,
-    code: mapping.code,
-    bubbles: true,
-    cancelable: true,
-    composed: true,
+    key: mapping.key, code: mapping.code, bubbles: true, cancelable: true, composed: true,
   });
   Object.defineProperty(event, 'keyCode', { get: () => mapping.keyCode });
   Object.defineProperty(event, 'which', { get: () => mapping.keyCode });
   document.dispatchEvent(event);
+  return true;
 }

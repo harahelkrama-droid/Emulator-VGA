@@ -1,3 +1,5 @@
+import type { GameSystem } from '../lib/rom';
+
 export interface GameItem {
   title: string;
   file: string;
@@ -7,6 +9,10 @@ export interface GameItem {
   cover?: string;
   description?: string;
   isLocalBlob?: boolean;
+  /** Sistema explícito, obrigatório para arquivos compactados no catálogo. */
+  system?: GameSystem;
+  /** Identificador estável dos saves de ROMs locais. */
+  saveKey?: string;
 }
 
 /** Teclas que o emulador entende (mapeadas no `src/lib/emulatorBridge.ts`). */

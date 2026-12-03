@@ -6,6 +6,8 @@
 
 import type { WramSnapshot } from './wramReader';
 
+export type DoorState = 'blue' | 'red' | 'green' | 'yellow' | 'gray' | 'open';
+
 export type BlockKind = 'solid' | 'door' | 'hazard' | 'crumble' | 'shot' | 'bomb' | 'empty';
 
 export interface SecretPassage {
@@ -19,7 +21,8 @@ export interface SceneAnalysis {
   roomHeight: number;
   samusTx: number;
   samusTy: number;
-  nearestDoor: { tx: number; ty: number } | null;
+  nearestDoor: { tx: number; ty: number; state: DoorState } | null;
+  blockedDoors: number;
   secretPassage: SecretPassage | null;
   visitedTileKeys: string;
   navDirX: number;
@@ -38,7 +41,11 @@ export interface SceneAnalysis {
   radarCells: string[]; // grade 15×11 (165 células) com letras de bloco
 }
 
-const TILE_BASE = 0x10000;
+const TILE_BASE = 0x10002; // $7F:0002: início das palavras de level data
+const BTS_BASE = 0x16402; // $7F:6402
+const PLM_HEADERS = 0x1c37;
+const PLM_LOCATIONS = 0x1c87;
+const PLM_INSTRUCTIONS = 0x1d27;
 const ROOM_W_OFF = 0x07a5;
 const ROOM_H_OFF = 0x07a7;
 const TILE_SIZE = 16;
@@ -52,7 +59,7 @@ function u16(ram: Uint8Array, off: number): number {
 function classify(block: number): BlockKind {
   switch (block) {
     case 0x08:
-    case 0x0f:
+    case 0x0e:
       return 'solid';
     case 0x09:
       return 'door';
@@ -60,9 +67,10 @@ function classify(block: number): BlockKind {
       return 'hazard';
     case 0x0b:
       return 'crumble';
+    case 0x04:
     case 0x0c:
       return 'shot';
-    case 0x0e:
+    case 0x0f:
       return 'bomb';
     default:
       return 'empty';
@@ -90,6 +98,7 @@ export function analyzeScene(
     samusTx: 0,
     samusTy: 0,
     nearestDoor: null,
+    blockedDoors: 0,
     secretPassage: null,
     visitedTileKeys: '',
     navDirX: 0,
@@ -111,25 +120,97 @@ export function analyzeScene(
   const roomHeight = u16(ram, ROOM_H_OFF);
   if (roomWidth <= 0 || roomHeight <= 0) return empty;
   // Proteção contra leitura corrompida: um tilemap absurdo travaria o tick.
-  if (roomWidth * roomHeight > MAX_TILES) return empty;
+  if (roomWidth * roomHeight > MAX_TILES || TILE_BASE + roomWidth * roomHeight * 2 > ram.length) return empty;
 
   const samusTx = Math.floor(snap.samusX / TILE_SIZE);
   const samusTy = Math.floor(snap.samusY / TILE_SIZE);
 
-  // Lê o tilemap: cada tile é uma palavra 16-bit; block = nibble superior.
+  // $7F:0002 contém os tiles; $7F:6402 contém BTS. Tipos 5 e D são
+  // extensões com deslocamento assinado, não ar vazio. Um ciclo ou referência
+  // inválida é tratado como sólido para não traçar caminho através de paredes.
   const totalTiles = roomWidth * roomHeight;
   const grid: BlockKind[] = new Array(totalTiles).fill('empty');
+  const blueDoorTiles = new Uint8Array(totalTiles);
   for (let i = 0; i < totalTiles; i++) {
-    const off = TILE_BASE + i * 2;
-    if (off + 1 >= ram.length) break;
-    const word = u16(ram, off);
-    grid[i] = classify((word >> 12) & 0x0f);
+    let current = i;
+    let seen: Set<number> | null = null;
+    let kind: BlockKind = 'solid';
+    for (let step = 0; step < 64; step++) {
+      if (seen?.has(current)) break;
+      const type = (u16(ram, TILE_BASE + current * 2) >> 12) & 0x0f;
+      const bts = ram[BTS_BASE + current];
+      if (type !== 0x05 && type !== 0x0d) {
+        // Shootable air é atravessável, salvo a tampa azul BTS 40..43.
+        kind = type === 0x04 && !(bts >= 0x40 && bts <= 0x43) ? 'empty' : classify(type);
+        if (kind === 'shot' && bts >= 0x40 && bts <= 0x43) {
+          kind = 'door';
+          blueDoorTiles[i] = 1;
+        }
+        break;
+      }
+      if (!seen) seen = new Set<number>();
+      seen.add(current);
+      const delta = bts < 0x80 ? bts : bts - 0x100;
+      const x = current % roomWidth;
+      const y = Math.floor(current / roomWidth);
+      const nx = x + (type === 0x05 ? delta : 0);
+      const ny = y + (type === 0x0d ? delta : 0);
+      if (nx < 0 || ny < 0 || nx >= roomWidth || ny >= roomHeight) break;
+      current = ny * roomWidth + nx;
+    }
+    grid[i] = kind;
   }
 
   const at = (tx: number, ty: number): BlockKind => {
     if (tx < 0 || ty < 0 || tx >= roomWidth || ty >= roomHeight) return 'solid';
     return grid[ty * roomWidth + tx];
   };
+
+  // PLMs são objetos da sala, independentes do tipo de colisão do tile.
+  // Cabeçalhos clássicos do Super Metroid: cinza, amarelo, verde, vermelho e azul.
+  // Hacks podem alterá-los; nesse caso não se inventa uma cor.
+  const caps: { tx: number; ty: number; state: DoorState }[] = [];
+  for (let slot = 0; slot < 40; slot++) {
+    const off = slot * 2;
+    const id = u16(ram, PLM_HEADERS + off);
+    let state: DoorState | null = null;
+    if (id === 0xbaf4 || [0xc842, 0xc848, 0xc84e, 0xc854].includes(id)) {
+      const instruction = u16(ram, PLM_INSTRUCTIONS + off);
+      // Depois de liberar uma cinza, o PLM entra na lista da porta azul.
+      state = instruction >= 0xc4b1 && instruction <= 0xc54c ? 'blue' : 'gray';
+    } else if ([0xc85a, 0xc860, 0xc866, 0xc86c].includes(id)) state = 'yellow';
+    else if ([0xc872, 0xc878, 0xc87e, 0xc884].includes(id)) state = 'green';
+    else if ([0xc88a, 0xc890, 0xc896, 0xc89c].includes(id)) state = 'red';
+    else if ([0xc8a2, 0xc8a8, 0xc8ae, 0xc8b4].includes(id)) state = 'blue';
+    if (!state) continue;
+    // Depois de desbloqueadas, tampas coloridas também executam a lista azul.
+    const instruction = u16(ram, PLM_INSTRUCTIONS + off);
+    if (instruction >= 0xc4b1 && instruction <= 0xc54c) state = 'blue';
+    const location = u16(ram, PLM_LOCATIONS + off);
+    if (location % 2 !== 0 || location / 2 >= totalTiles) continue;
+    const tile = location / 2;
+    caps.push({ tx: tile % roomWidth, ty: Math.floor(tile / roomWidth), state });
+    // A tampa é o alvo acessível antes do tile de transição atrás dela.
+    grid[tile] = 'door';
+  }
+  const doorStates = new Map<number, DoorState>();
+  const doorState = (idx: number): DoorState => {
+    const cached = doorStates.get(idx);
+    if (cached) return cached;
+    const x = idx % roomWidth;
+    const y = Math.floor(idx / roomWidth);
+    // A tampa pode ficar um ou dois blocos ao lado da transição da porta.
+    const nearby = caps.filter((c) => Math.abs(c.tx - x) <= 2 && Math.abs(c.ty - y) <= 3)
+      .sort((a, b) => (Math.abs(a.tx - x) + Math.abs(a.ty - y)) - (Math.abs(b.tx - x) + Math.abs(b.ty - y)));
+    const bts = ram[BTS_BASE + idx];
+    const state: DoorState = nearby.length ? nearby[0].state : blueDoorTiles[idx] || (bts >= 0x40 && bts <= 0x43) ? 'blue' : 'open';
+    doorStates.set(idx, state);
+    return state;
+  };
+  // Nesta versão do jogo, toda porta colorida abre com o tiro comum.
+  const canUseDoor = (state: DoorState): boolean => state !== 'gray';
+  const blockedDoors = grid.reduce((count, kind, idx) =>
+    count + (kind === 'door' && !canUseDoor(doorState(idx)) ? 1 : 0), 0);
 
   // Caminho até o objetivo mais próximo (porta/passagem), com predecessores.
   // Isto dá à IA o PRÓXIMO passo real do trajeto — não só o sinal da direção —
@@ -142,8 +223,10 @@ export function analyzeScene(
   ];
   const startIdx = samusTy * roomWidth + samusTx;
   const inBounds = samusTx >= 0 && samusTy >= 0 && samusTx < roomWidth && samusTy < roomHeight;
-  const isGoalTile = (kind: BlockKind): boolean =>
-    kind === 'door' || kind === 'shot' || kind === 'bomb' || kind === 'crumble';
+  const isGoalTile = (idx: number): boolean => {
+    const kind = grid[idx];
+    return (kind === 'door' && canUseDoor(doorState(idx))) || kind === 'shot' || kind === 'crumble';
+  };
 
   const isAvoidedGoal = (idx: number): boolean => {
     if (!avoid) return false;
@@ -159,6 +242,7 @@ export function analyzeScene(
   const findPath = (
     allowHazard: boolean,
     useAvoid: boolean,
+    doorsOnly: boolean,
   ): { prev: Int32Array; dist: Int32Array; goal: number } | null => {
     if (!inBounds) return null;
     const dist = new Int32Array(totalTiles).fill(-1);
@@ -168,7 +252,7 @@ export function analyzeScene(
     let head = 0;
     while (head < queue.length) {
       const cur = queue[head++];
-      if (cur !== startIdx && isGoalTile(grid[cur]) && (!useAvoid || !isAvoidedGoal(cur))) {
+      if (cur !== startIdx && isGoalTile(cur) && (!doorsOnly || grid[cur] === 'door') && (!useAvoid || !isAvoidedGoal(cur))) {
         return { prev, dist, goal: cur };
       }
       const cx = cur % roomWidth;
@@ -181,7 +265,7 @@ export function analyzeScene(
         const ni = ny * roomWidth + nx;
         if (dist[ni] !== -1) continue;
         const kind = grid[ni];
-        if (kind === 'solid') continue;
+        if (kind === 'solid' || kind === 'bomb' || (kind === 'door' && !canUseDoor(doorState(ni)))) continue;
         if (kind === 'hazard' && !allowHazard) continue;
         dist[ni] = nd;
         prev[ni] = cur;
@@ -191,11 +275,12 @@ export function analyzeScene(
     return null;
   };
 
-  const path = avoid
-    ? findPath(false, true) ?? findPath(true, true) ?? findPath(false, false) ?? findPath(true, false)
-    : findPath(false, false) ?? findPath(true, false);
+  const path = findPath(false, Boolean(avoid), true) ?? findPath(true, Boolean(avoid), true)
+    ?? findPath(false, Boolean(avoid), false) ?? findPath(true, Boolean(avoid), false)
+    ?? (avoid ? findPath(false, false, true) ?? findPath(true, false, true)
+      ?? findPath(false, false, false) ?? findPath(true, false, false) : null);
 
-  let nearestDoor: { tx: number; ty: number } | null = null;
+  let nearestDoor: { tx: number; ty: number; state: DoorState } | null = null;
   let nearestSecret: SecretPassage | null = null;
   let pathDirX = 0;
   let pathDirY = 0;
@@ -216,7 +301,7 @@ export function analyzeScene(
     const goalKind = grid[path.goal];
     const gx = path.goal % roomWidth;
     const gy = (path.goal / roomWidth) | 0;
-    if (goalKind === 'door') nearestDoor = { tx: gx, ty: gy };
+    if (goalKind === 'door') nearestDoor = { tx: gx, ty: gy, state: doorState(path.goal) };
     else if (goalKind === 'shot' || goalKind === 'bomb' || goalKind === 'crumble') {
       nearestSecret = { tx: gx, ty: gy, kind: goalKind };
     }
@@ -232,7 +317,7 @@ export function analyzeScene(
   }
 
   // Direção de navegação: segue o caminho; sem caminho, usa o facing (8 = dir).
-  const navDirX = hasPath ? pathDirX : snap.facing === 8 ? 1 : 0;
+  const navDirX = hasPath ? pathDirX : 0;
   const navDirY = hasPath ? pathDirY : 0;
 
   // Bloqueios à frente (baseado na direção de navegação).
@@ -253,6 +338,8 @@ export function analyzeScene(
         : nearestSecret.kind === 'bomb'
           ? 'Passagem secreta (bomba)'
           : 'Passagem secreta (piso)';
+  } else if (blockedDoors > 0) {
+    summaryLabel = 'Porta cinza bloqueada — procurando outro caminho';
   } else if (wallAhead) {
     summaryLabel = 'Parede à frente';
   }
@@ -289,7 +376,10 @@ export function analyzeScene(
         letter = enemyMarks.get(idx) as string;
       } else if (!inRoom) {
         letter = '·';
-      } else if (kind === 'door' || kind === 'shot' || kind === 'bomb' || kind === 'crumble') {
+      } else if (kind === 'door') {
+        const state = doorState(idx);
+        letter = state === 'gray' ? 'G' : state === 'red' ? 'R' : state === 'green' ? 'V' : state === 'yellow' ? 'Y' : 'D';
+      } else if (kind === 'shot' || kind === 'bomb' || kind === 'crumble') {
         letter = BLOCK_LETTER[kind];
       } else if (pathTiles?.has(idx)) {
         letter = 'o';
@@ -306,6 +396,7 @@ export function analyzeScene(
     samusTx,
     samusTy,
     nearestDoor,
+    blockedDoors,
     secretPassage: nearestSecret,
     visitedTileKeys: '',
     navDirX,

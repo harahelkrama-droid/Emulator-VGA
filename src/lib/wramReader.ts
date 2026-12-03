@@ -321,7 +321,8 @@ export async function readWram(gm: {
     const samusX = u16(ram, OFF.samusX);
     const samusY = u16(ram, OFF.samusY);
     const nearest = nearestEnemy(enemies, samusX, samusY);
-    const bossTarget = nearest && detectBoss(nearest) ? nearest : null;
+    const bossTarget = enemies.filter(detectBoss).sort((a, b) => a.dist - b.dist)[0] ?? null;
+    void nearest;
 
     return {
       gameState: u16(ram, OFF.gameState),

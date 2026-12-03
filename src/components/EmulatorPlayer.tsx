@@ -2,17 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
+  clearEmulatorInputs,
   getEmulatorFailureMessage,
   hasEmulatorFailed,
   isEmulatorReady,
   mountEmulator,
   refreshEmulatorLayout,
   restartEmulatorGame,
-  detectRomFormat,
 } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
 import { AiController, type AiControllerStatus } from '../lib/aiController';
 import type { GameItem, SaveSlotSummary } from '../types/emulator';
+import { systemForGame, systemLabel } from '../lib/rom';
 import { TouchControls } from './TouchControls';
 import { InternalAiPanel } from './InternalAiPanel';
 
@@ -50,11 +51,12 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   // a extensão. Usado para detectar o formato/núcleo.
   const romName = game.fileName ?? game.file;
   const fileName = romName;
-  const isGba = detectRomFormat(romName) === 'gba';
+  const system = systemForGame(game);
+  const saveKey = game.saveKey ?? game.file;
 
   const refreshSlots = async () => {
     try {
-      const summary = await getSaveSummary(game.file);
+      const summary = await getSaveSummary(saveKey);
       setSlots(summary);
     } catch {
       // Ignore
@@ -100,7 +102,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     controller.onNotify = (m) => notifyRef.current(m);
     aiControllerRef.current = controller;
     return () => {
-      controller.stop();
+      controller.dispose();
       aiControllerRef.current = null;
     };
   }, []);
@@ -195,6 +197,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         mountElement: mountRef.current,
         gameUrl: targetUrl,
         fileName,
+        system,
+        gameName: game.saveKey ? `${game.saveKey}.${fileName.split('.').pop()?.toLowerCase()}` : undefined,
         onReady: () => {
           window.clearTimeout(watchdog);
           setReady(true);
@@ -220,51 +224,61 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   }, [game.file]);
 
   const performSaveSlot = async (slot: 1 | 2, force = false) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
+    try {
+      if (!isEmulatorReady()) {
+        onNotify('Aguarde o emulador terminar de iniciar.');
+        return;
+      }
+      const existing = await readSaveSlot(saveKey, slot);
+      if (existing && !force) {
+        setPendingOverwriteSlot(slot);
+        return;
+      }
+      setPendingOverwriteSlot(null);
+      const gm = getEmulatorGameManager();
+      if (!gm || typeof gm.getState !== 'function') {
+        onNotify('Núcleo sem suporte a save state.');
+        return;
+      }
+      const resolvedState = await Promise.resolve(gm.getState());
+      if (!resolvedState) {
+        onNotify('Nenhum dado retornado para salvar.');
+        return;
+      }
+      const bytes = resolvedState instanceof Uint8Array ? resolvedState : new Uint8Array(resolvedState);
+      await writeSaveSlot(saveKey, slot, bytes);
+      await refreshSlots();
+      onNotify(`Slot ${slot} salvo neste navegador.`);
+    } catch {
+      onNotify('Não foi possível salvar. Verifique o armazenamento do navegador.');
     }
-    const existing = await readSaveSlot(game.file, slot);
-    if (existing && !force) {
-      setPendingOverwriteSlot(slot);
-      return;
-    }
-    setPendingOverwriteSlot(null);
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.getState !== 'function') {
-      onNotify('Núcleo sem suporte a save state.');
-      return;
-    }
-    const resolvedState = await Promise.resolve(gm.getState());
-    if (!resolvedState) {
-      onNotify('Nenhum dado retornado para salvar.');
-      return;
-    }
-    const bytes = resolvedState instanceof Uint8Array ? resolvedState : new Uint8Array(resolvedState);
-    await writeSaveSlot(game.file, slot, bytes);
-    await refreshSlots();
-    onNotify(`Slot ${slot} salvo neste navegador.`);
   };
 
   const performLoadSlot = async (slot: 1 | 2) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
+    try {
+      if (!isEmulatorReady()) {
+        onNotify('Aguarde o emulador terminar de iniciar.');
+        return;
+      }
+      const saved = await readSaveSlot(saveKey, slot);
+      if (!saved) {
+        onNotify(`O slot ${slot} está vazio.`);
+        return;
+      }
+      const gm = getEmulatorGameManager();
+      if (!gm || typeof gm.loadState !== 'function') {
+        onNotify('Núcleo sem suporte para carregar save state.');
+        return;
+      }
+      const bytes = saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state);
+      await gm.loadState(bytes);
+      if (aiStatus?.running) clearEmulatorInputs();
+      onNotify(`Slot ${slot} carregado.`);
+    } catch {
+      onNotify('Não foi possível carregar o save neste navegador.');
     }
-    const saved = await readSaveSlot(game.file, slot);
-    if (!saved) {
-      onNotify(`O slot ${slot} está vazio.`);
-      return;
-    }
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.loadState !== 'function') {
-      onNotify('Núcleo sem suporte para carregar save state.');
-      return;
-    }
-    const bytes = saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state);
-    await gm.loadState(bytes);
-    onNotify(`Slot ${slot} carregado.`);
   };
+
 
   const handleFullscreenToggle = () => {
     if (document.fullscreenElement) {
@@ -320,7 +334,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
           <p className="text-xs text-[#94a3bf]">
-            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
+            {systemLabel(system)} ·{' '}
             {ready ? 'Núcleo ativo' : 'Carregando núcleo'}
           </p>
         </div>
@@ -435,7 +449,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       {/* Barra de controles */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span>{footMessage}</span>
-        <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
+        <span className="font-mono-data text-[11px]">{system === 'gba' ? 'GBA' : system === 'snes' ? 'SNES' : '—'}</span>
       </div>
 
       {/* Save States locais + reinício do jogo */}

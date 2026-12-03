@@ -1,22 +1,10 @@
 // Reconhecimento de telas + navegação de menus.
 //
-// O auto-menu não é mais um roteiro fixo de teclas: ele **identifica o tipo de
-// tela** a cada tick (boot, título, menu, cutscene, jogo) e escolhe a agenda da
-// fase certa. Dentro de cada fase a navegação é adaptativa:
-//
-//   - a lista de idiomas desce só até o alvo configurado, ou até o fim da lista
-//     quando a visão reconhece uma lista curta;
-//   - se uma tela não responde no tempo previsto, entra a varredura de resgate,
-//     que percorre opções alternando as teclas de confirmação;
-//   - telas de cutscene/intro são avançadas, nunca navegadas.
-//
-// Medido no Super Metroid X-Fusion 1.3 (o ROM que vem no projeto):
-//   gs 0 → boot | gs 2 → título/menu inicial | gs 3 → SAMUS DATA → LANGUAGE
-//   SETTING → OPTION MODE | gs 0x21-0x24 → intro | gs >= 4 (fora 0x1a-0x27) →
-//   jogo. O estado da WRAM não muda entre os submenus de gs 3, então a
-//   progressão dentro da fase é feita pela agenda, não por sinal de tela.
+// A orientação de menu busca PORTUGUÊS e FÁCIL por OCR local.
+// Sem palavra ou cursor reconhecido, aguarda o usuário.
 
 import type { VisionData } from './visionSensor';
+import { directionToWord, type WordMatch } from './menuOcr';
 
 export type ScreenKind = 'boot' | 'title' | 'menu-list' | 'cutscene' | 'game';
 
@@ -39,6 +27,10 @@ export interface ScreenObservation {
   layout: 'dark' | 'list-tall' | 'list-short' | 'none';
   /** Assinatura grosseira da tela. */
   signature: number;
+  /** Resultado OCR para a imagem atual. */
+  words: readonly WordMatch[];
+  /** Centro estimado do cursor, normalizado na tela (0..1). */
+  cursorY: number | null;
 }
 
 export type MenuIntent = 'pick-language' | 'start-game' | 'advance' | 'auto';
@@ -74,7 +66,7 @@ export const PHASE_BUDGET: Record<MenuPhase, number> = {
   sweep: 40,
 };
 
-const PHASE_ORDER: MenuPhase[] = ['slot', 'language', 'option', 'start', 'sweep'];
+const PHASE_ORDER: MenuPhase[] = ['slot', 'language', 'option', 'start'];
 
 /**
  * Primeira fase do plano para um estado da WRAM.
@@ -135,16 +127,18 @@ export function classifyScreen(vision: VisionData | null, gameState: number): Sc
   return 'game';
 }
 
-export function observe(vision: VisionData | null, gameState: number): ScreenObservation {
+export function observe(vision: VisionData | null, gameState: number, words: readonly WordMatch[] = []): ScreenObservation {
   return {
     kind: classifyScreen(vision, gameState),
     gameState,
     selected: vision?.menuSelectedIndex ?? -1,
     itemCount: vision?.menuItemCount ?? 0,
     textRows: vision?.textRowCount ?? 0,
-    barTop: vision?.menuBarTop ?? -1,
+    barTop: vision?.menuCursorTop ?? -1,
     layout: vision?.menuLayout ?? 'none',
     signature: screenSignature(vision, gameState),
+    words,
+    cursorY: vision && vision.menuCursorTop >= 0 ? (vision.menuCursorTop + 8 + 2) / 48 : null,
   };
 }
 
@@ -154,71 +148,26 @@ export function observe(vision: VisionData | null, gameState: number): ScreenObs
  */
 export function inferMenuPhase(obs: ScreenObservation, current: MenuPhase): MenuPhase {
   if (obs.kind !== 'menu-list' || current === 'sweep') return current;
-  if (obs.layout === 'dark') return 'slot';
+  if (obs.layout === 'dark') return current === 'slot' || current === 'start' ? 'slot' : current;
   if (obs.layout === 'list-tall') return 'language';
-  if (obs.layout === 'list-short') return 'option';
+  if (obs.layout === 'list-short') return current === 'language' || current === 'option' ? 'option' : current;
   if (obs.itemCount >= 8 || obs.textRows >= 9) return 'language';
-  if (obs.itemCount >= 3 && obs.itemCount <= 7 && obs.textRows >= 3) return 'option';
+  if (obs.itemCount >= 3 && obs.itemCount <= 7 && obs.textRows >= 3 && (current === 'language' || current === 'option')) return 'option';
   return current;
 }
 
-/** Índice alvo (0-based) da fase, limitado ao que a tela realmente mostra. */
-export function targetIndexFor(
-  phase: MenuPhase,
-  obs: ScreenObservation,
-  plan: { languageTarget: number; difficultyTarget: number },
-): number {
-  if (phase === 'slot') return 0;
-  if (phase === 'language') {
-    const max = obs.itemCount > plan.languageTarget ? obs.itemCount - 1 : plan.languageTarget;
-    return Math.max(0, Math.min(plan.languageTarget, max));
-  }
-  if (phase === 'option') {
-    const wanted = plan.difficultyTarget === 1 ? 1 : 2;
-    const max = obs.itemCount > wanted ? obs.itemCount - 1 : wanted;
-    return Math.max(0, Math.min(wanted, max));
-  }
-  return -1;
-}
-
-/**
- * Agenda de teclas da fase.
- *
- * Cada fase devolve uma lista curta e explícita; o controlador executa uma tecla
- * por passo. Os DOWNs da fase de idioma vêm do alvo configurado
- * (`languageTarget`), então trocar a lista de idiomas é mudar uma constante —
- * não reescrever um roteiro.
- */
-function scheduleFor(phase: MenuPhase, plan: { languageTarget: number; difficultyTarget: number }): MenuKey[] {
-  if (phase === 'slot') {
-    // Menu de slots: a opção útil (slot vazio) é a primeira.
-    return ['A', 'START'];
-  }
-  if (phase === 'language') {
-    // Lista de idiomas: desce até o alvo configurado e confirma. O alvo vem de
-    // LANGUAGE_PT_INDEX (7ª linha = Português), a única informação que depende
-    // da ROM; a navegação em si é contada em teclas.
-    return [...Array<MenuKey>(Math.max(1, plan.languageTarget)).fill('DOWN'), 'A', 'START'];
-  }
-  if (phase === 'option') {
-    // Dificuldade: desce até o alvo e confirma (2º Fácil ou 3º Normal).
-    return [...Array<MenuKey>(Math.max(0, plan.difficultyTarget)).fill('DOWN'), 'A', 'START'];
-  }
-  if (phase === 'start') {
-    // Confirmações alternadas até a tela sair do menu (vira intro/jogo).
-    return ['A', 'START', 'A', 'START', 'A', 'START'];
-  }
-  // Plano B seguro: volta ao topo, confirma e desce no máximo até o 3º item.
-  return [
-    'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'UP', 'A', 'START',
-    'DOWN', 'DOWN', 'A', 'START',
-    'UP', 'UP', 'UP', 'UP', 'A', 'START',
-  ];
+/** Aguarda o cursor reagir antes de enviar outra direção. */
+export function menuMovementState(
+  selectedBefore: number,
+  selectedNow: number,
+  elapsedMs: number,
+): 'changed' | 'waiting' | 'stalled' {
+  if (selectedNow >= 0 && selectedNow !== selectedBefore) return 'changed';
+  return elapsedMs >= 1500 ? 'stalled' : 'waiting';
 }
 
 export function decideMenuStep(
   obs: ScreenObservation,
-  plan: { languageTarget: number; difficultyTarget: number },
   p: MenuProgress,
 ): MenuDecision {
   if (obs.kind !== 'menu-list') {
@@ -228,63 +177,35 @@ export function decideMenuStep(
   }
 
   const intent: MenuIntent = p.phase === 'language' ? 'pick-language' : p.phase === 'sweep' ? 'auto' : 'start-game';
-  const target = targetIndexFor(p.phase, obs, plan);
 
-  if (p.phase !== 'sweep' && p.phase !== 'start' && obs.selected >= 0 && target >= 0) {
-    if (obs.selected !== target) {
-      const key: MenuKey = obs.selected < target ? 'DOWN' : 'UP';
-      return {
-        key,
-        intent,
-        reason: `${p.phase}: item ${obs.selected + 1} → alvo ${target + 1} · ${key}`,
-        advance: false,
-      };
+  if (p.phase === 'language' || p.phase === 'option') {
+    const word = p.phase === 'language' ? 'PORTUGUES' : 'FACIL';
+    const target = obs.words.find((item) => item.word === word);
+    const direction = target ? directionToWord(target, obs.cursorY) : null;
+    if (!target || !direction) {
+      return { key: null, intent, reason: `Não identifiquei ${word === 'FACIL' ? 'FÁCIL' : 'PORTUGUÊS'} e o cursor. Selecione manualmente.`, advance: false };
+    }
+    if (p.phase === 'language') {
+      // Nesta versão PORTUGUÊS é a 7ª opção. O OCR e o cursor devem
+      // concordar com a lista: não confirme um cabeçalho reconhecido na 2ª.
+      if (obs.itemCount < 7 || obs.selected < 0 || obs.selected >= obs.itemCount) {
+        return { key: null, intent, reason: 'Não consegui conferir a 7ª opção. Escolha PORTUGUÊS manualmente.', advance: false };
+      }
+      if (obs.selected !== 6) {
+        return { key: obs.selected < 6 ? 'DOWN' : 'UP', intent, reason: 'Buscando PORTUGUÊS na 7ª opção', advance: false };
+      }
+      if (direction !== 'SELECT') {
+        return { key: null, intent, reason: 'A 7ª opção não coincide com PORTUGUÊS. Selecione manualmente.', advance: false };
+      }
+    }
+    if (direction !== 'SELECT') {
+      return { key: direction, intent, reason: `Buscando ${word} · ${direction}`, advance: false };
     }
     if (!p.confirmed) {
-      return {
-        key: 'A',
-        intent,
-        reason: `${p.phase}: alvo ${target + 1} selecionado · confirmar`,
-        advance: false,
-        confirmed: true,
-      };
+      return { key: 'A', intent, reason: `${word} identificado · confirmar`, advance: false, confirmed: true };
     }
-    return {
-      key: 'START',
-      intent,
-      reason: `${p.phase}: alvo ${target + 1} confirmado · avançar`,
-      advance: true,
-    };
+    return { key: null, intent, reason: `${word} confirmado · aguardando mudança de tela`, advance: false };
   }
 
-  const schedule = scheduleFor(p.phase, plan);
-  const step = p.step % schedule.length;
-  const key = schedule[step];
-  const last = p.step + 1 >= schedule.length;
-
-  return {
-    key,
-    intent,
-    reason: `${p.phase} ${p.step + 1}/${schedule.length} · ${key}`,
-    advance: last,
-  };
+  return { key: null, intent, reason: 'Palavra do menu não identificada. Selecione manualmente.', advance: false };
 }
-
-/**
- * Ordem dos idiomas na tela do X-Fusion / Super Metroid PT-BR patch. A 7ª linha
- * é Português (índice 6), contada a partir do topo da lista.
- */
-export const LANGUAGE_ROWS = [
-  'English',
-  'Français',
-  '日本語',
-  'Deutsch',
-  'Italiano',
-  'Español',
-  'Português',
-  'Русский',
-  '简体中文',
-  '繁體中文',
-] as const;
-
-export const LANGUAGE_PT_INDEX = LANGUAGE_ROWS.indexOf('Português');

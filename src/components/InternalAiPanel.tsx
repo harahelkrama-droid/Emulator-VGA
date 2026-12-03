@@ -39,7 +39,11 @@ const PHASE_LABEL: Record<string, string> = {
 
 const RADAR_LEGEND: Record<string, string> = {
   '#': 'solido',
-  D: 'porta',
+  D: 'porta azul ou aberta',
+  G: 'porta cinza bloqueada',
+  R: 'porta vermelha (tiro comum)',
+  V: 'porta verde (tiro comum)',
+  Y: 'porta amarela (tiro comum)',
   '^': 'poço',
   c: 'crumble',
   s: 'tiro',
@@ -95,15 +99,6 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
 
   const handleToggleAutoMenu = () => {
     controller.setAutoMenu(!status.autoMenu);
-  };
-
-  const handleDifficulty = (difficulty: 'easy' | 'normal') => {
-    controller.setDifficulty(difficulty);
-    onNotify(
-      difficulty === 'easy'
-        ? 'Dificuldade da IA: 2º modo (Fácil).'
-        : 'Dificuldade da IA: 3º modo (Normal).',
-    );
   };
 
   const handleReset = () => {
@@ -166,6 +161,7 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             {status.running ? 'Ativa' : 'Pausada'}
           </span>
         </div>
+        <p className="mt-2 text-[11px] font-semibold text-[#6ee7b7]">Jogatina: somente andar · sem pular ou atirar</p>
         <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
           <Metric icon={<Gauge className="h-3.5 w-3.5" />} label="FPS" value={String(status.fps)} />
           <Metric icon={<Cpu className="h-3.5 w-3.5" />} label="Ação" value={status.action || '—'} />
@@ -200,39 +196,12 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
       </div>
 
       <div className="rounded-xl border border-[#24314a] bg-[#111827] p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-[11px] font-semibold text-[#eef3fb]">Dificuldade no menu</div>
-            <div className="text-[10px] text-[#94a3bf]">Português fixo · Hard nunca é selecionado</div>
-          </div>
-          <div className="flex gap-1 rounded-lg bg-[#0b1120] p-1">
-            <button
-              type="button"
-              onClick={() => handleDifficulty('easy')}
-              className={`min-h-[32px] rounded-md px-3 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                status.difficulty === 'easy'
-                  ? 'bg-[#6ee7b7] text-[#07151a]'
-                  : 'text-[#94a3bf] hover:text-[#eef3fb]'
-              }`}
-            >
-              2º Fácil
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDifficulty('normal')}
-              className={`min-h-[32px] rounded-md px-3 text-[11px] font-bold whitespace-nowrap transition-colors ${
-                status.difficulty === 'normal'
-                  ? 'bg-[#6ee7b7] text-[#07151a]'
-                  : 'text-[#94a3bf] hover:text-[#eef3fb]'
-              }`}
-            >
-              3º Normal
-            </button>
-          </div>
-        </div>
+        <div className="text-[11px] font-semibold text-[#eef3fb]">Alvos do menu automático</div>
+        <p className="mt-1 text-[10px] text-[#94a3bf]">Idioma: PORTUGUÊS (7ª) · Dificuldade: FÁCIL</p>
+        <p className="mt-1 text-[10px] text-[#94a3bf]">Seleciona apenas ao reconhecer o menu e cursor; caso contrário, selecione manualmente.</p>
       </div>
 
-      {/* Controles: modos + turbo + menu automático */}
+      {/* Controles: modos + turbo + orientação do menu */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -296,6 +265,14 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
                   className={`flex h-[10px] w-[10px] items-center justify-center font-bold ${
                     c === 'P'
                       ? 'bg-[#eef3fb] text-[#07151a]'
+                      : c === 'G'
+                        ? 'text-[#94a3bf]'
+                        : c === 'R'
+                          ? 'text-[#f87171]'
+                          : c === 'V'
+                            ? 'text-[#6ee7b7]'
+                            : c === 'Y'
+                              ? 'text-[#facc15]'
                       : c === 'B'
                         ? 'text-[#f59a3a]'
                         : c === 'E'
@@ -317,7 +294,7 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             </div>
           </div>
           <div className="mt-1.5 text-center text-[9px] text-[#94a3bf]">
-            P Samus · o caminho · E inimigo · B chefe
+            P Samus · o caminho · E inimigo · B chefe · G bloqueada · R/V/Y coloridas
           </div>
         </div>
 
@@ -358,26 +335,6 @@ export function InternalAiPanel({ controller, onNotify, onStop }: InternalAiPane
             </div>
           </div>
         </div>
-      </div>
-
-      {/* Sliders de parâmetros */}
-      <div className="space-y-2 rounded-xl border border-[#24314a] bg-[#111827] p-3">
-        <Slider
-          label="Épsilon (exploração)"
-          value={status.epsilon}
-          min={0}
-          max={0.5}
-          step={0.01}
-          onChange={(v) => controller.setEpsilon(v)}
-        />
-        <Slider
-          label="Agressividade (combate)"
-          value={status.aggression}
-          min={0}
-          max={1}
-          step={0.05}
-          onChange={(v) => controller.setAggression(v)}
-        />
       </div>
 
       {/* Eventos recentes + Q-table */}
@@ -504,40 +461,6 @@ function CheckToggle({
         className="h-3.5 w-3.5 accent-[#6ee7b7]"
       />
       {label}
-    </label>
-  );
-}
-
-function Slider({
-  label,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <label className="block">
-      <div className="mb-1 flex items-center justify-between text-[11px]">
-        <span className="text-[#94a3bf]">{label}</span>
-        <span className="font-mono-data text-[#eef3fb]">{value.toFixed(2)}</span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="w-full accent-[#6ee7b7]"
-      />
     </label>
   );
 }

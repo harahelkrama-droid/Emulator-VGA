@@ -1,17 +1,18 @@
 // Controlador da IA + Auto-Menu em 1× travado em PT-BR.
 //
-// Loop de controle a ~30 Hz (34ms ao vivo / 24ms no Turbo 4×), pulso rápido do
-// X, arcos de pulo/corrida, polling adaptativo da WRAM e correção determinística
-// do idioma PT-BR e Modo 2/3 (Fácil/Normal, nunca Hard).
+// Loop de controle a ~30 Hz, com jogatina limitada a caminhar para os lados.
+// Menu inicial isolado; durante a jogatina a IA só envia esquerda/direita.
 
 import type { GameKey } from '../types/emulator';
 import {
   getEmulatorGameManager,
   getEmulatorCanvas,
   getCoreVideoSize,
-  getEmulatorFrameNum,
   syncGameInputs,
   releaseAllGameInputs,
+  releaseAiGameInputs,
+  clearEmulatorInputs,
+  createMenuInputSession,
   setFastForward,
   addFrameTask,
   ensureEmulatorRunning,
@@ -19,33 +20,26 @@ import {
 import { readWram, diffWramSnapshots, resetWramCache, type WramSnapshot, type WramEvent } from './wramReader';
 import { analyzeScene, type SceneAnalysis } from './sceneAnalyzer';
 import { VisionSensor, type VisionData } from './visionSensor';
-import { NeuralAgent, AI_ACTIONS, saveBrain, loadBrain, type NavDir } from './neuralAgent';
+import { NeuralAgent, saveBrain, loadBrain, type NavDir } from './neuralAgent';
+import { chooseWalkDirection, walkingInputs, walkingActionId, shouldLockToWalking } from './walkingPolicy';
+import { MenuOcr, directionToWord } from './menuOcr';
+import { analyzeImagePositions, type SpatialObservation } from './spatialAnalyzer';
 import {
   observe,
-  decideMenuStep,
   emptyProgress,
-  nextPhase,
-  inferMenuPhase,
-  targetIndexFor,
-  LANGUAGE_PT_INDEX,
-  LANGUAGE_ROWS,
   type ScreenKind,
   type ScreenObservation,
-  type MenuIntent,
-  type MenuKey,
   type MenuPhase,
   type MenuProgress,
 } from './menuNavigator';
 
 export type AiMode = 'train' | 'play';
-export type AiDifficulty = 'easy' | 'normal';
 
 export interface AiControllerStatus {
   running: boolean;
   mode: AiMode;
   turbo: boolean;
   autoMenu: boolean;
-  difficulty: AiDifficulty;
   gameState: number;
   roomId: number;
   health: number;
@@ -71,9 +65,9 @@ export interface AiControllerStatus {
   bestReward: number;
   /** Está usando só visão (sem WRAM, ex.: GBA). */
   visionOnly: boolean;
-  /** Tela reconhecida pelo auto-menu. */
+  /** Tela reconhecida pela orientação de menu. */
   screen: ScreenKind | 'inativo';
-  /** Fase atual do auto-menu (dificuldade → idioma → iniciar). */
+  /** Fase atual reconhecida no menu. */
   menuPhase: MenuPhase | 'inativo';
   /** Item destacado estimado na lista de menu (-1 = desconhecido). */
   menuSelected: number;
@@ -87,35 +81,27 @@ export interface AiControllerStatus {
   menuTarget: string | null;
 }
 
-/** Folga entre teclas do auto-menu (ms). Menus do SNES ignoram auto-repeat. */
-const MENU_STEP_GAP_MS = 220;
-/** Espera após confirmar um item, para a tela de fato mudar antes do START. */
-const MENU_CONFIRM_WAIT_MS = 650;
-
-
-// Script determinístico do menu X-Fusion (PT-BR, Modo 2/3 — nunca Hard).
-// ATENÇÃO: cada linha/coluna é um passo separado, com espera própria, para que
-// o auto-repeat do controle não pule opções (era o que fazia o jogo iniciar em
-// inglês/Hard). A dificuldade desce até o alvo escolhido: 2º Fácil ou 3º Normal.
-
 export class AiController {
   private running = false;
+  private loopGeneration = 0;
   private turbo = false;
   private autoMenu = true;
   private mode: AiMode = 'train';
 
   private vision = new VisionSensor();
+  private menuOcr = new MenuOcr();
+  private menuInput = createMenuInputSession();
+  private menuAwaitCursor: { y: number; since: number } | null = null;
+  private menuAwaitScreen: 'PORTUGUES' | null = null;
+  private menuLastPress = 0;
   private agent = new NeuralAgent();
 
   private lastWram: WramSnapshot | null = null;
   private lastEvents: WramEvent[] = [];
   private lastVision: VisionData | null = null;
   private lastScene: SceneAnalysis | null = null;
+  private lastSpatial: SpatialObservation | null = null;
 
-  // Arcos de pulo/corrida.
-  private jumpArcTicks = 0;
-  private runArcTicks = 0;
-  private shootPulseTick = 0;
   private stuckTicks = 0;
   private lastMovedPos: { x: number; y: number } | null = null;
   private lastBossHp = 0;
@@ -126,7 +112,7 @@ export class AiController {
   private episodeMaxRoom = 0;
   private exploreBonus = 0;
   private ticksSinceSave = 0;
-  private visionDir = 1;
+  private gameplayStarted = false;
   private prevHadPath = false;
   private prevPathPotential = 0;
   private baselineState: Uint8Array | null = null;
@@ -145,35 +131,8 @@ export class AiController {
 
   // Menu state machine (navegação por reconhecimento de tela).
   private menuActive = false;
-  private menuPressed: GameKey | null = null;
-  private menuIntent: MenuIntent = 'auto';
-  /** Progresso do plano de menu (agenda da fase atual). */
   private menuProgress: MenuProgress = emptyProgress();
-  /**
-   * gameState em que o plano atual foi montado. Cada valor de estado abre um
-   * conjunto diferente de telas (gs 2 = título, gs 3 = slots/idioma/opções),
-   * então mudar de estado reinicia a agenda — sem isso a IA gastava a fase de
-   * idioma no título e chegava desalinhada nos menus de verdade.
-   */
-  private menuPlanState = -1;
-  /** Cronômetro do plano de boot (sobrevive a gs 2 → gs 3). */
-  private menuPlanStart = 0;
-  /** Última assinatura de tela vista (para saber se o menu mudou de página). */
-  private menuSignature = 0;
-  /** Atrasos: quando desistir da fase atual e ir para a varredura. */
-  private menuPhaseStart = 0;
-  private menuIntroToggle = false;
   private lastScreen: ScreenObservation | null = null;
-  /** Alvo do idioma (ordem da lista de Metroid/X-Fusion: PT-BR = 6). */
-  private languageTarget = LANGUAGE_PT_INDEX;
-  /** Dificuldade escolhida: 2º Fácil (1) ou 3º Normal (2), nunca Hard. */
-  private difficulty: AiDifficulty = 'normal';
-  private difficultyTarget = 2;
-  private pulseCurrent: GameKey | null = null;
-  private pulseStartFrame = 0;
-  private pulseStartTime = 0;
-  private pulseCooldownTime = 0;
-  private pulseCooldownFrame = 0;
 
   // Stats.
   private fpsWindowFrames = 0;
@@ -186,7 +145,6 @@ export class AiController {
     mode: 'train',
     turbo: false,
     autoMenu: true,
-    difficulty: 'normal',
     gameState: 0,
     roomId: 0,
     health: 0,
@@ -234,18 +192,14 @@ export class AiController {
 
   setAutoMenu(on: boolean): void {
     this.autoMenu = on;
-    if (!on) this.menuActive = false;
-  }
-
-  setDifficulty(difficulty: AiDifficulty): void {
-    this.difficulty = difficulty;
-    this.difficultyTarget = difficulty === 'easy' ? 1 : 2;
-    this.menuProgress = emptyProgress(0x03);
-    this.menuPlanState = -1;
-    this.menuPlanStart = 0;
-    this.menuPhaseStart = 0;
-    this.menuSignature = 0;
-    this.menuActive = false;
+    if (!on) {
+      this.menuActive = false;
+      this.menuInput.lock();
+      this.menuAwaitCursor = null;
+      this.menuAwaitScreen = null;
+    } else if (this.running && !this.gameplayStarted) {
+      this.menuInput = createMenuInputSession();
+    }
   }
 
   setEpsilon(v: number): void {
@@ -275,12 +229,16 @@ export class AiController {
   start(): void {
     if (this.running) return;
     this.running = true;
+    clearEmulatorInputs();
+    if (!this.gameplayStarted) this.menuInput = createMenuInputSession();
     this.agent.resetEpisode();
     this.vision.reset();
     resetWramCache();
     this.menuActive = false;
+    this.menuOcr.invalidate();
     this.stuckTicks = 0;
     this.lastMovedPos = null;
+    this.pendingTransition = null;
     this.prevHadPath = false;
     this.prevPathPotential = 0;
     this.lastDeathReset = 0;
@@ -298,31 +256,41 @@ export class AiController {
     }
     ensureEmulatorRunning();
     this.onNotify('IA iniciada.');
-    void this.loop();
+    void this.loop(++this.loopGeneration);
   }
 
   stop(): void {
     this.running = false;
+    this.menuInput.lock();
+    this.menuAwaitCursor = null;
+    this.menuAwaitScreen = null;
+    this.loopGeneration++;
+    this.pendingTransition = null;
     if (this.releaseFrameTask) {
       this.releaseFrameTask();
       this.releaseFrameTask = null;
     }
     setFastForward(false);
-    releaseAllGameInputs();
+    releaseAiGameInputs();
     // Persiste o que foi aprendido antes de parar (rede + Q-table no IndexedDB).
     void saveBrain(this.agent);
     this.onNotify('IA pausada. Aprendizado salvo neste navegador.');
+  }
+
+  dispose(): void {
+    this.stop();
+    this.menuOcr.dispose();
   }
 
   reset(): void {
     this.stop();
     releaseAllGameInputs();
     this.vision.reset();
+    this.menuOcr.invalidate();
     resetWramCache();
     this.lastWram = null;
     this.lastEvents = [];
-    this.jumpArcTicks = 0;
-    this.runArcTicks = 0;
+    this.gameplayStarted = false;
     this.menuActive = false;
     this.agent.resetEpisode();
     this.baselineState = null;
@@ -342,6 +310,7 @@ export class AiController {
     if (gm && typeof gm.loadState === 'function') {
       try {
         await gm.loadState(bytes);
+        clearEmulatorInputs();
       } catch {
         // Ignore
       }
@@ -378,13 +347,12 @@ export class AiController {
     this.restoringBaseline = true;
     try {
       await gm.loadState(this.baselineState);
+      clearEmulatorInputs();
       this.vision.reset();
       resetWramCache();
       this.lastWram = null;
       this.lastMovedPos = null;
       this.stuckTicks = 0;
-      this.jumpArcTicks = 0;
-      this.runArcTicks = 0;
       this.episodeMaxRoom = 0;
       this.exploreBonus = 0;
       this.lastBossHp = 0;
@@ -400,11 +368,11 @@ export class AiController {
     }
   }
 
-  private async loop(): Promise<void> {
-    while (this.running) {
+  private async loop(generation: number): Promise<void> {
+    while (this.running && generation === this.loopGeneration) {
       const t0 = performance.now();
       try {
-        await this.tick();
+        await this.tick(generation);
       } catch {
         // Ignore tick errors para o loop não cair.
       }
@@ -414,7 +382,7 @@ export class AiController {
     }
   }
 
-  private async tick(): Promise<void> {
+  private async tick(generation: number): Promise<void> {
     const gm = getEmulatorGameManager();
     if (!gm) return;
 
@@ -423,6 +391,16 @@ export class AiController {
 
     // Polling adaptativo da WRAM.
     const snap = await readWram(gm);
+    // Um tick iniciado antes de pausar/reiniciar não pode enviar comandos.
+    if (!this.running || generation !== this.loopGeneration) return;
+    const menuState = snap !== null && this.isMenuState(snap.gameState);
+    if (!this.gameplayStarted && shouldLockToWalking(snap, menuState)) {
+      this.gameplayStarted = true;
+      this.menuInput.lock();
+    }
+
+    if (this.gameplayStarted && !menuState && this.menuInput.busy) this.menuInput.lock();
+
     const inMenu = snap && (snap.gameState < 0x08 || snap.gameState === 0x0f);
     const againstBoss = snap?.bossTarget && snap.bossTarget.hp >= 180;
     const pollMs = inMenu ? 300 : againstBoss ? 120 : 180;
@@ -440,6 +418,7 @@ export class AiController {
     );
     this.lastVision = vision;
     this.lastScene = scene;
+    this.lastSpatial = analyzeImagePositions(vision);
 
     if (snap) {
       // Bônus de novidade: entrar numa sala nova é o sinal mais forte de
@@ -450,14 +429,18 @@ export class AiController {
       }
     }
 
-    if (this.autoMenu && snap && this.isMenuState(snap.gameState)) {
-      // Menu / título / cutscene: script determinístico.
-      this.runMenu(snap, vision, scene);
+    if (snap && menuState) {
+      if (this.autoMenu && !this.gameplayStarted) {
+        // Só age nos dois menus visualmente reconhecidos antes da jogatina.
+        this.runMenu(snap, vision, scene);
+      } else {
+        this.menuActive = false;
+        this.syncAiInputs([]);
+        this.currentAction = 'aguardando transição';
+      }
     } else {
       this.menuActive = false;
-      this.releaseMenuPress();
       setFastForward(this.turbo);
-      if (snap && !this.isMenuState(snap.gameState) && this.menuProgress.presses > 0) this.finishMenu();
       await this.runGameplay(snap, vision, scene, gm, pollMs);
     }
 
@@ -470,7 +453,7 @@ export class AiController {
       this.fpsWindowStart = now;
     }
 
-    this.summary = scene.summaryLabel;
+    if (!this.menuActive && snap && !menuState) this.summary = scene.summaryLabel;
     // Autosave periódico do cérebro (a cada ~2 min de treino).
     this.ticksSinceSave++;
     if (this.mode === 'train' && this.ticksSinceSave >= 3600) {
@@ -501,16 +484,19 @@ export class AiController {
         // Posição da Samus na tela (mundo − câmera) para validar a projeção.
         camera: snap ? { x: snap.cameraX, y: snap.cameraY } : null,
         player: playerScreen,
+        imagePositions: this.lastSpatial,
         groundRow: vision.groundRow,
         playerRow: vision.playerRow,
       };
     }
   }
 
-  /**
-   * Estados de WRAM em que a IA não deve "jogar" (título, cutscene, menu de
-   * arquivo). 0x00-0x02 = boot/título; >= 0x1e = telas especiais/cutscenes.
-   */
+  /** Barreira final para os comandos da IA; controles manuais não passam aqui. */
+  private syncAiInputs(keys: readonly GameKey[]): void {
+    syncGameInputs(walkingInputs(keys));
+  }
+
+  /** Estados de WRAM possivelmente associados a menus ou transições. */
   private isMenuState(gameState: number): boolean {
     // Estados do Super Metroid/X-Fusion que NÃO são jogatina:
     //  0x00-0x03 boot/título/menu de arquivo; 0x1a-0x24 intros, transições de
@@ -520,214 +506,64 @@ export class AiController {
     return gameState <= 0x04 || (gameState >= 0x1a && gameState <= 0x27);
   }
 
-  // --- Auto-menu por reconhecimento de tela ---
+  // --- Orientação por reconhecimento de tela ---
 
-  /**
-   * Planeja a sequência de telas do boot e navega por feedback.
-   *
-   * O auto-menu NÃO usa mais um roteiro fixo de teclas (que só funcionava numa
-   * ROM/ordem de itens). A cada tick:
-   *   1. classifica a tela (título, lista de menu, cutscene) pela WRAM + layout;
-   *   2. estima o item destacado pela faixa de seleção;
-   *   3. escolhe o alvo conforme a fase (dificuldade → idioma → iniciar);
-   *   4. confirma que a tecla mudou a tela; se nada mudou, insiste/troca de lado.
-   *
-   * Fases possíveis em Metroid/X-Fusion e em outros hacks; se uma fase não
-   * existir, a máquina avança sozinha quando percebe a mudança de tela.
-   */
+  /** Menu dedicado: sem OCR e cursor confirmados, não envia nenhum botão. */
   private runMenu(snap: WramSnapshot, vision: VisionData, _scene: SceneAnalysis): void {
-    ensureEmulatorRunning();
     const now = performance.now();
     const obs = observe(vision, snap.gameState);
     this.lastScreen = obs;
-
-    // --- Título / boot ---
-    if (obs.kind === 'boot' || obs.kind === 'title') {
-      setFastForward(true);
+    this.syncAiInputs([]);
+    this.currentAction = 'aguardando menu';
+    if (obs.kind !== 'menu-list' || this.menuInput.locked) {
       this.menuActive = false;
-      if (this.menuPulseActive(now)) return;
-      if (now - this.pulseCooldownTime >= 700) {
-        this.menuPress('START', 'start-game', vision);
-      } else {
-        syncGameInputs([]);
-      }
+      this.summary = 'Tela não reconhecida. Avance manualmente.';
       return;
     }
-
-    // --- Cutscene / transição ---
-    if (obs.kind === 'cutscene') {
-      setFastForward(true);
-      this.menuActive = false;
-      if (this.menuPulseActive(now)) return;
-      if (now - this.pulseCooldownTime >= 450) {
-        this.menuPress(this.menuIntroToggle ? 'START' : 'A', 'advance', vision);
-        this.menuIntroToggle = !this.menuIntroToggle;
-      } else {
-        syncGameInputs([]);
-      }
-      return;
-    }
-
-    // --- Lista de menu ---
-    setFastForward(false);
     this.menuActive = true;
-    if (this.menuPhaseStart === 0) this.menuPhaseStart = now;
-    if (this.menuPlanStart === 0) this.menuPlanStart = now;
-
-    // O plano de boot atravessa os estados de menu (gs 3 → gs 3): ele só é
-    // reiniciado quando o jogo volta para um título/boot ou começa outro plano.
-    if (this.menuPlanState !== snap.gameState && snap.gameState <= 0x02) {
-      this.menuPlanState = snap.gameState;
-      this.menuProgress = emptyProgress(snap.gameState);
-      this.menuPlanStart = now;
-      this.menuPhaseStart = now;
-    }
-
-    if (this.menuPulseActive(now)) return;
-
-    const inferred = inferMenuPhase(obs, this.menuProgress.phase);
-    if (inferred !== this.menuProgress.phase) {
-      this.menuProgress = { phase: inferred, step: 0, presses: 0, confirmed: false };
-      this.menuPhaseStart = now;
-    }
-
-    // A tela mudou de página (novo letreiro/lista): dá nova folga para o passo
-    // seguinte, sem perder a fase em que estamos.
-    if (obs.signature !== this.menuSignature) {
-      this.menuSignature = obs.signature;
-      this.menuPhaseStart = Math.min(this.menuPhaseStart, now - MENU_STEP_GAP_MS);
-    }
-
-    // Rede de segurança: se o plano inteiro não terminou no tempo previsto,
-    // entra a varredura ampla (mais lenta, mas nunca travada).
-    if (now - this.menuPlanStart > 18000 && this.menuProgress.phase !== 'sweep') {
-      this.enterPhase('sweep', now);
-      this.menuPlanStart = now;
-    }
-
-    const decision = decideMenuStep(
-      obs,
-      { languageTarget: this.languageTarget, difficultyTarget: this.difficultyTarget },
-      this.menuProgress,
-    );
-
-    // Folga entre teclas: menus de SNES ignoram auto-repeat. Depois de um A,
-    // espera mais para a tela trocar e a fase ser reconhecida antes do START.
-    const gap = this.menuProgress.confirmed ? MENU_CONFIRM_WAIT_MS : MENU_STEP_GAP_MS;
-    if (now - this.menuPhaseStart < gap) {
-      syncGameInputs([]);
+    if (this.menuInput.busy) return;
+    const source = getEmulatorCanvas(), core = getCoreVideoSize();
+    const reading = this.menuOcr.getReading(now, source, core);
+    if (!reading) {
+      this.menuOcr.request(source, core, now);
+      this.summary = this.menuOcr.hasError ? 'OCR indisponível; selecione manualmente.' : 'Lendo o menu; aguardando identificação segura.';
       return;
     }
-
-    if (!decision.key) {
-      syncGameInputs([]);
-      return;
+    const context = reading.context;
+    if (this.menuAwaitScreen) {
+      if (context === this.menuAwaitScreen) {
+        this.summary = 'Idioma confirmado; aguardando a próxima tela.';
+        return;
+      }
+      this.menuAwaitScreen = null;
     }
-
-    this.menuIntent = decision.intent;
-    this.menuPress(decision.key, decision.intent, vision);
-
-    if (decision.confirmed) {
-      this.menuProgress = {
-        ...this.menuProgress,
-        step: 0,
-        presses: this.menuProgress.presses + 1,
-        confirmed: true,
-      };
-      this.menuPhaseStart = now;
-    } else if (decision.advance) {
-      this.enterPhase(nextPhase(this.menuProgress.phase), now);
+    if (this.menuAwaitCursor) {
+      if (Math.abs(reading.cursorY - this.menuAwaitCursor.y) < 0.025) {
+        this.summary = now - this.menuAwaitCursor.since > 1500 ? 'Cursor não respondeu. Selecione manualmente.' : 'Aguardando cursor.';
+        return;
+      }
+      this.menuAwaitCursor = null;
+    }
+    const target = reading.words.find((word) => word.word === context);
+    const direction = target ? directionToWord(target, reading.cursorY) : null;
+    this.menuProgress = { ...emptyProgress(snap.gameState), phase: context === 'PORTUGUES' ? 'language' : 'option' };
+    this.lastScreen = observe(vision, snap.gameState, reading.words);
+    if (!direction || now - this.menuLastPress < 250) return;
+    if (direction === 'SELECT') {
+      const final = context === 'FACIL';
+      if (!this.menuInput.pulse('A', final)) return;
+      this.summary = `${context === 'FACIL' ? 'FÁCIL' : 'PORTUGUÊS'} identificado; confirmando.`;
+      if (final) {
+        // Após a última confirmação, a sessão não pode enviar mais botões.
+        this.gameplayStarted = true;
+      } else this.menuAwaitScreen = 'PORTUGUES';
     } else {
-      const nextStep = this.menuProgress.step + 1;
-      this.menuProgress = {
-        ...this.menuProgress,
-        step: nextStep,
-        presses: nextStep,
-        confirmed: false,
-      };
+      if (!this.menuInput.pulse(direction)) return;
+      this.menuAwaitCursor = { y: reading.cursorY, since: now };
+      this.summary = `Selecionando ${context === 'FACIL' ? 'FÁCIL' : 'PORTUGUÊS'}.`;
     }
-  }
-
-  /** Troca de fase reiniciando agenda e cronômetro. */
-  private enterPhase(phase: MenuPhase, now: number): void {
-    this.menuProgress = {
-      phase,
-      step: 0,
-      presses: 0,
-      confirmed: false,
-    };
-    this.menuPhaseStart = now;
-  }
-
-  /** True enquanto um pulso de tecla do menu está em andamento. */
-  private menuPulseActive(now: number): boolean {
-    if (!this.pulseCurrent) return false;
-    this.pulseKey(this.pulseCurrent, 5);
-    if (this.pulseCurrent) return true;
-    this.menuPhaseStart = Math.max(this.menuPhaseStart, now - MENU_STEP_GAP_MS);
-    return false;
-  }
-
-  private menuPress(key: MenuKey, intent: MenuIntent, _vision: VisionData): void {
-    this.menuPressed = key;
-    this.menuIntent = intent;
-    this.pulseKey(key, 5);
-  }
-
-  /**
-   * Solta a tecla do menu. O progresso **não** é zerado aqui: uma cutscene no
-   * meio do boot não deve mandar a IA de volta ao começo da navegação.
-   */
-  private releaseMenuPress(): void {
-    if (this.menuPressed) {
-      syncGameInputs([]);
-      this.menuPressed = null;
-    }
-    this.menuPhaseStart = performance.now();
-  }
-
-  /** Zera o plano de menu ao entrar em jogatina de verdade. */
-  private finishMenu(): void {
-    this.releaseMenuPress();
-    this.menuProgress = emptyProgress();
-    this.menuPlanState = -1;
-    this.menuPlanStart = 0;
-    this.menuPhaseStart = 0;
-    this.lastScreen = null;
-  }
-
-  /**
-   * Pressiona uma tecla por N FRAMES DO NÚCLEO (não ticks da IA).
-   *
-   * O loop da IA roda a ~30 Hz, mas o núcleo roda a ~60 Hz de vídeo e, em
-   * máquina virtual, amostra o estado do joypad uma vez por frame. Mandar
-   * "apertou e soltou" dentro do mesmo tick fazia o núcleo nunca ver a tecla —
-   * era por isso que o START do menu automático não pegava. Aqui a tecla fica
-   * segurada até o contador de frames do núcleo avançar.
-   */
-  private pulseKey(key: GameKey, frames = 3): boolean {
-    // Usa tempo real além do contador de frames: em ambiente virtual o núcleo
-    // pode engasgar (ou ficar com o loop pausado) e o contador não avança.
-    const now = performance.now();
-    if (this.pulseCurrent !== key) {
-      this.pulseCurrent = key;
-      this.pulseStartFrame = getEmulatorFrameNum();
-      this.pulseStartTime = now;
-      syncGameInputs([key]);
-      return true;
-    }
-    const frameDone = getEmulatorFrameNum() - this.pulseStartFrame >= frames;
-    const timeDone = now - this.pulseStartTime >= 90;
-    if (!frameDone && !timeDone) {
-      ensureEmulatorRunning();
-      syncGameInputs([key]);
-      return true;
-    }
-    syncGameInputs([]);
-    this.pulseCurrent = null;
-    this.pulseCooldownFrame = getEmulatorFrameNum();
-    this.pulseCooldownTime = now;
-    return false;
+    this.menuLastPress = now;
+    this.menuOcr.invalidate();
   }
 
   // --- Jogatina ---
@@ -739,10 +575,17 @@ export class AiController {
     _pollMs: number,
   ): Promise<void> {
     if (!snap) {
-      // Sem WRAM (ex.: GBA): exploração baseada em visão.
-      syncGameInputs(this.visionOnlyAction(vision));
-      this.currentAction = 'visão';
-      this.summary = vision.obstacleAhead ? 'Obstáculo à frente' : vision.pathClear ? 'Caminho livre' : 'Explorando (visão)';
+      // Fallback por visão também usa exclusivamente caminhada horizontal.
+      // Não atribui movimento, eventos ou recompensa através de lacunas na memória.
+      this.pendingTransition = null;
+      this.lastWram = null;
+      this.lastMovedPos = null;
+      this.stuckTicks = 0;
+      this.prevHadPath = false;
+      const direction = chooseWalkDirection(null, vision, 'RIGHT', null, this.lastSpatial?.preferredDirection);
+      this.syncAiInputs(walkingInputs(direction ? [direction] : []));
+      this.currentAction = direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'aguardando';
+      this.summary = direction ? 'Somente caminhada (visão)' : 'Aguardando imagem';
       return;
     }
 
@@ -773,8 +616,6 @@ export class AiController {
     if (snap.bossTarget) {
       if (this.lastBossHp === 0 || snap.bossTarget.hp !== this.lastBossHp) {
         this.lastBossHp = snap.bossTarget.hp;
-        this.jumpArcTicks = 0;
-        this.runArcTicks = 0;
       }
       if (this.lastBossHp > snap.bossTarget.hp) this.noDamageTicks = 0;
       else this.noDamageTicks++;
@@ -795,11 +636,12 @@ export class AiController {
     this.lastEvents = events;
     let reward = shaping - 0.02;
     let terminated = false;
-    if (moved === 0) {
-      // Punir travamento cresce com o tempo parado (senão a IA "vive" num canto).
-      reward -= Math.min(4, 0.4 + this.stuckTicks * 0.15);
-    } else if (moved < 2) {
-      reward -= 0.2;
+    if (this.stuckTicks >= 8) {
+      // Aguarda vários quadros antes de atribuir travamento a uma direção.
+      reward -= Math.min(4, 0.4 + (this.stuckTicks - 8) * 0.15);
+    } else if (moved >= 4 && this.pendingTransition &&
+      ((dx > 0 && this.pendingTransition.action === 4) || (dx < 0 && this.pendingTransition.action === 5))) {
+      reward += 0.3;
     }
     for (const ev of events) {
       const r = this.eventReward(ev);
@@ -823,67 +665,36 @@ export class AiController {
     this.agent.episodeReward += reward;
     this.agent.episodeSteps++;
 
-    // --- Decisão ---
+    // Primeiro atribui o resultado à ação ANTERIOR; só então decide o próximo passo.
     const features = this.agent.buildFeatures(snap, vision, scene);
     const navDir = this.resolveNavDir(scene, vision);
-    const tactical = this.agent.computeTacticalBias(snap, vision, scene, this.stuckTicks);
-    const actionIdx = this.agent.selectAction(features, snap, tactical, this.mode === 'train');
-    const action = AI_ACTIONS[actionIdx];
-
-    // Monta o conjunto de teclas pressionadas.
-    const held = [...action.press()];
-    // Anti-travamento: alterna pulo/tiro quando parado, para desencalhar de
-    // paredes, rampas e cantos que o pipeline de decisão não entende.
-    if (this.stuckTicks >= 8) {
-      const dirKey = navDir === 'left' ? 'LEFT' : 'RIGHT';
-      if (this.stuckTicks % 12 < 3) held.push('A'); // pulo
-      else if (this.stuckTicks % 12 < 6) held.push('B', dirKey); // corrida
-      else held.push('X'); // tiro (abre portas/blocos)
-    }
-    // Arcos: sustenta pulo/corrida por alguns ticks.
-    if (held.includes('A')) this.jumpArcTicks = 9;
-    if (held.includes('B')) this.runArcTicks = 5;
-    if (this.jumpArcTicks > 0 && !held.includes('A')) held.push('A');
-    if (this.runArcTicks > 0 && !held.includes('B')) held.push('B');
-    if (this.jumpArcTicks > 0) this.jumpArcTicks--;
-    if (this.runArcTicks > 0) this.runArcTicks--;
-    // Pulso rápido do X (não solta corrida/pulo/direção).
-    this.shootPulseTick++;
-    const filtered = held.filter((k) => k !== 'X' || this.shootPulseTick % 3 !== 2);
-
-    syncGameInputs(filtered);
-    this.currentAction = action.name;
-
-    // --- Aprendizado ---
-    if (this.mode === 'train') {
-      // A transição usa o estado ANTERIOR -> estado atual (não o mesmo estado
-      // duas vezes, que fazia o alvo ser sempre reward + gamma*Q(s,a)).
-      if (this.pendingTransition) {
-        this.agent.pushTransition({
-          features: this.pendingTransition.features,
-          action: this.pendingTransition.action,
-          reward: this.pendingTransition.reward + reward,
-          nextFeatures: features,
-          done: terminated,
-        });
-        this.agent.learnTile(
-          this.pendingTransition.snap,
-          this.pendingTransition.dir,
-          this.pendingTransition.action,
-          reward,
-          snap,
-          navDir === 'right' ? 'E' : navDir === 'left' ? 'W' : 'N',
-        );
+    if (this.mode === 'train' && this.pendingTransition) {
+      const previous = this.pendingTransition;
+      this.agent.pushTransition({ features: previous.features, action: previous.action,
+        reward, nextFeatures: features, done: terminated });
+      this.agent.learnTile(previous.snap, previous.dir, previous.action, reward, snap,
+        navDir === 'right' ? 'E' : navDir === 'left' ? 'W' : 'N');
+      // Mudanças mínimas de recompensa não são prova de que uma direção é ruim.
+      if (Math.abs(reward) >= 0.1) {
+        this.agent.navigation.learn(previous.snap, previous.action === 4 ? 'RIGHT' : 'LEFT', reward);
       }
-      this.pendingTransition = {
-        features,
-        action: actionIdx,
-        reward: 0,
-        snap,
+    }
+    const learned = this.agent.navigation.preferred(snap);
+    const direction = terminated ? null : chooseWalkDirection(scene, vision,
+      snap.facing === 8 ? 'RIGHT' : 'LEFT', learned, this.lastSpatial?.preferredDirection);
+    const actionIdx = direction ? walkingActionId(direction) : null;
+    this.syncAiInputs(walkingInputs(direction ? [direction] : []));
+    this.currentAction = direction ? `andar ${direction === 'RIGHT' ? 'direita' : 'esquerda'}` : 'aguardando caminho';
+
+    if (this.mode === 'train') {
+      this.pendingTransition = actionIdx === null ? null : {
+        features, action: actionIdx, reward: 0, snap,
         dir: navDir === 'right' ? 'E' : navDir === 'left' ? 'W' : 'N',
       };
       this.agent.train();
       this.agent.computeTopQ(snap, features);
+    } else {
+      this.pendingTransition = null;
     }
 
     if (terminated) {
@@ -904,45 +715,6 @@ export class AiController {
 
     this.lastWram = snap;
     void gm;
-  }
-
-  /**
-   * Navegação guiada só por visão (sem WRAM — GBA e fallback do SNES).
-   * Usa piso/obstáculo/espaço de pulo em vez de sorteio puro: mantém a direção
-   * enquanto o caminho está livre, pula quando há parede/obstáculo e recua se
-   * estiver sem chão à frente.
-   */
-  private visionOnlyAction(vision: VisionData): readonly GameKey[] {
-    if (vision.isBlackScreen) return [];
-    const threat = vision.leftThreat + vision.centerThreat + vision.rightThreat;
-    // Direção preferida (histórico curto evita ficar oscilando).
-    if (this.visionDir === 0 || Math.random() < 0.03) {
-      this.visionDir = vision.openRight >= vision.openLeft ? 1 : -1;
-    }
-    // Sem chão à frente na direção atual: tenta o outro lado.
-    const ledge = this.visionDir > 0 ? vision.ledgeRight : vision.ledgeLeft;
-    if (ledge === 0 && Math.random() < 0.5) {
-      this.visionDir *= -1;
-      return this.visionDir > 0 ? ['B', 'RIGHT'] : ['B', 'LEFT'];
-    }
-    const dirKey: GameKey = this.visionDir > 0 ? 'RIGHT' : 'LEFT';
-    const otherKey: GameKey = this.visionDir > 0 ? 'LEFT' : 'RIGHT';
-
-    if (vision.obstacleAhead || vision.ledgeRight + vision.ledgeLeft > 10) {
-      // Parede/step alto: pulo correndo na direção atual.
-      return ['A', 'B', dirKey];
-    }
-    if (threat > 8) {
-      return ['B', 'X', dirKey];
-    }
-    if (vision.headroom > 4 && Math.random() < 0.12) {
-      return ['A', 'B', dirKey];
-    }
-    if (!vision.pathClear && Math.random() < 0.35) {
-      return ['A', this.visionDir > 0 ? 'RIGHT' : 'LEFT'];
-    }
-    void otherKey;
-    return Math.random() < 0.25 ? ['B', 'X', dirKey] : ['B', dirKey];
   }
 
   private resolveNavDir(scene: SceneAnalysis, vision: VisionData): NavDir {
@@ -1008,21 +780,19 @@ export class AiController {
   private menuLanguageLabel(): string | null {
     if (this.menuProgress.phase !== 'language') return null;
     const idx = this.lastScreen?.selected ?? -1;
-    return idx >= 0 && idx < LANGUAGE_ROWS.length ? LANGUAGE_ROWS[idx] : null;
+    return idx >= 0 ? `${idx + 1}ª opção` : null;
   }
 
   private menuModeLabel(): string | null {
     if (this.menuProgress.phase !== 'option') return null;
     const idx = this.lastScreen?.selected ?? -1;
     if (idx < 0) return null;
-    if (idx === 1) return 'Fácil';
-    if (idx === 2) return 'Normal';
-    return `Modo ${idx + 1}`;
+    return `${idx + 1}ª opção`;
   }
 
   private menuTargetLabel(): string | null {
-    if (this.menuProgress.phase === 'language') return LANGUAGE_ROWS[this.languageTarget] ?? 'Português';
-    if (this.menuProgress.phase === 'option') return this.difficulty === 'easy' ? 'Fácil' : 'Normal';
+    if (this.menuProgress.phase === 'language') return 'PORTUGUÊS';
+    if (this.menuProgress.phase === 'option') return 'FÁCIL';
     return null;
   }
 
@@ -1033,7 +803,6 @@ export class AiController {
       mode: this.mode,
       turbo: this.turbo,
       autoMenu: this.autoMenu,
-      difficulty: this.difficulty,
       gameState: snap?.gameState ?? 0,
       roomId: snap?.roomId ?? 0,
       health: snap?.health ?? 0,

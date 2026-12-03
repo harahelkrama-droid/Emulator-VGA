@@ -1,12 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Gamepad2 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
 import type { GameItem } from './types/emulator';
-
-function formatSystem(file: string): string {
-  return /\.gba$/i.test(file) ? 'Game Boy Advance' : 'Super Nintendo';
-}
+import { prepareLocalRom, systemForGame, systemLabel, type GameSystem } from './lib/rom';
 
 export default function App() {
   const [games, setGames] = useState<GameItem[]>([]);
@@ -15,6 +12,13 @@ export default function App() {
   const [activeGame, setActiveGame] = useState<GameItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<'library' | 'player'>('library');
+  const [pendingArchive, setPendingArchive] = useState<File | null>(null);
+  const [openingRom, setOpeningRom] = useState(false);
+  const selectionRef = useRef(0);
+
+  useEffect(() => () => {
+    if (activeGame?.isLocalBlob) URL.revokeObjectURL(activeGame.file);
+  }, [activeGame]);
 
   const notify = (msg: string) => {
     setToastMsg(msg);
@@ -46,30 +50,45 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadingGames, activeGame, games]);
 
-  const handleOpenLocalRom = (file: File | undefined) => {
+  const handleOpenLocalRom = async (file: File | undefined, archiveSystem?: GameSystem) => {
     if (!file) return;
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    if (!['gba', 'sfc', 'smc', 'fig', 'swc', 'bs', 'zip', '7z'].includes(ext)) {
-      notify('Formato inválido. Selecione um arquivo .gba, .sfc, .smc, .fig, .swc, .bs, .zip ou .7z.');
+    if (/\.7z$/i.test(file.name) && !archiveSystem) {
+      selectionRef.current++;
+      setOpeningRom(false);
+      setPendingArchive(file);
       return;
     }
-    const blobUrl = URL.createObjectURL(file);
-    const localItem: GameItem = {
-      title: file.name.replace(/\.[^.]+$/, ''),
-      file: blobUrl,
-      fileName: file.name,
-      description: 'ROM carregada diretamente do seu aparelho.',
-      isLocalBlob: true,
-    };
-    setModalGame(null);
-    setActiveGame(localItem);
-    setActiveSection('player');
-    window.setTimeout(() => {
-      document.getElementById('active-player')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 60);
+    setPendingArchive(null);
+    const selection = ++selectionRef.current;
+    setOpeningRom(true);
+    try {
+      const prepared = await prepareLocalRom(file, archiveSystem);
+      if (selection !== selectionRef.current) return;
+      const localItem: GameItem = {
+        title: prepared.fileName.replace(/\.[^.]+$/, ''),
+        file: URL.createObjectURL(prepared.blob),
+        fileName: prepared.fileName,
+        system: prepared.system,
+        saveKey: prepared.saveKey,
+        description: 'ROM carregada diretamente do seu aparelho.',
+        isLocalBlob: true,
+      };
+      setModalGame(null);
+      setActiveGame(localItem);
+      setActiveSection('player');
+      window.setTimeout(() => {
+        document.getElementById('active-player')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } catch (error) {
+      if (selection === selectionRef.current) notify(error instanceof Error ? error.message : 'Não foi possível abrir a ROM.');
+    } finally {
+      if (selection === selectionRef.current) setOpeningRom(false);
+    }
   };
 
   const handleStartGame = (game: GameItem) => {
+    selectionRef.current++;
+    setOpeningRom(false);
     setModalGame(null);
     setActiveGame(game);
     setActiveSection('player');
@@ -133,13 +152,13 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-2">
             <label className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl bg-[#6ee7b7] px-4 py-2 text-xs font-bold text-[#07151a] whitespace-nowrap transition-transform hover:brightness-105 active:scale-[0.98]">
               <FolderOpen className="h-4 w-4" />
-              Abrir ROM
+              {openingRom ? 'Preparando ROM…' : 'Abrir ROM'}
               <input
                 type="file"
                 accept=".gba,.sfc,.smc,.zip,.7z,.fig,.swc,application/octet-stream,*/*"
                 className="hidden"
                 onChange={(e) => {
-                  handleOpenLocalRom(e.target.files?.[0]);
+                  void handleOpenLocalRom(e.target.files?.[0]);
                   e.target.value = '';
                 }}
               />
@@ -203,7 +222,7 @@ export default function App() {
                 <div className="p-3.5">
                   <div className="truncate text-sm font-bold text-[#eef3fb]">{g.title}</div>
                   <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[#94a3bf]">
-                    <span className="truncate">{formatSystem(g.file)}</span>
+                    <span className="truncate">{systemLabel(systemForGame(g))}</span>
                     <span className="shrink-0 font-semibold text-[#6ee7b7]">Jogar</span>
                   </div>
                 </div>
@@ -215,6 +234,7 @@ export default function App() {
         {/* Player ativo */}
         {activeGame && (
           <EmulatorPlayer
+            key={activeGame.file}
             game={activeGame}
             onClose={() => {
               setActiveGame(null);
@@ -224,6 +244,20 @@ export default function App() {
           />
         )}
       </div>
+
+      {pendingArchive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-labelledby="archive-title">
+          <div className="w-full max-w-md rounded-2xl border border-[#24314a] bg-[#111827] p-6">
+            <h2 id="archive-title" className="text-lg font-bold">Qual sistema está dentro do 7z?</h2>
+            <p className="mt-2 text-sm text-[#94a3bf]">Use um arquivo com apenas uma ROM e escolha o sistema correto.</p>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <button className="rounded-lg bg-[#6ee7b7] px-4 py-2 text-sm font-bold text-[#07151a]" onClick={() => void handleOpenLocalRom(pendingArchive, 'gba')}>Game Boy Advance</button>
+              <button className="rounded-lg bg-[#6ee7b7] px-4 py-2 text-sm font-bold text-[#07151a]" onClick={() => void handleOpenLocalRom(pendingArchive, 'snes')}>Super Nintendo</button>
+              <button className="rounded-lg border border-[#24314a] px-4 py-2 text-sm" onClick={() => setPendingArchive(null)}>Cancelar</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <GameDetailModal
         game={modalGame}

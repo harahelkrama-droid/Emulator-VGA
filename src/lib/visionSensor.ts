@@ -52,11 +52,21 @@ export interface VisionData {
   /** Altura de saliência à direita/esquerda (steps que dá para subir). */
   ledgeRight: number;
   ledgeLeft: number;
+  /** Mapa visual aproximado de pixels sólidos, na mesma resolução da captura. */
+  solidPixels: Uint8Array;
+  /** A posição foi projetada a partir da memória (não apenas estimada por movimento). */
+  playerPositionReliable: boolean;
+  /** Origem da estimativa visual; movimento pode incluir câmera ou inimigos. */
+  playerPositionSource: 'memory' | 'motion' | 'center';
   previewPixels: Uint8ClampedArray; // RGBA VISION_W*VISION_H*4
 
   // --- Análise de menus (auto-menu por reconhecimento de tela) ---
   /** Linhas que contêm uma faixa horizontal acesa (item de menu selecionado). */
   menuHighlights: number[];
+  /** Topo da única faixa de seleção visível no quadro atual (-1 = ausente ou ambígua). */
+  menuCursorTop: number;
+  /** Hash binário do texto claro no quadro, para invalidar OCR ao trocar a tela. */
+  menuTextSignature: number;
   /** Linhas que parecem uma entrada de lista (texto/ícone). */
   menuRows: number[];
   /** 1 quando a tela parece um menu (faixa de seleção ou várias linhas). */
@@ -121,12 +131,17 @@ function emptyVision(): VisionData {
     obstacleAhead: false,
     ledgeRight: 0,
     ledgeLeft: 0,
+    solidPixels: new Uint8Array(VISION_W * VISION_H),
+    playerPositionReliable: false,
+    playerPositionSource: 'center',
     previewPixels: new Uint8ClampedArray(VISION_W * VISION_H * 4),
     menuHighlights: [],
+    menuCursorTop: -1,
+    menuTextSignature: 0,
     menuRows: [],
     menuLikely: 0,
     menuItemCount: 0,
-    menuSelectedIndex: 0,
+    menuSelectedIndex: -1,
     textRowCount: 0,
     menuBarTop: -1,
     menuLayout: 'none',
@@ -224,7 +239,7 @@ function analyzeMenuLayout(
   const menuLikely = highlightBands.length > 0 || itemCount >= 4 ? 1 : 0;
 
   // Índice do item selecionado: qual faixa contém a faixa de destaque.
-  let selectedIndex = 0;
+  let selectedIndex = -1;
   if (highlightBands.length > 0 && rowBands.length > 0) {
     const h = highlightBands[0][0];
     let best = 0;
@@ -490,6 +505,8 @@ export class VisionSensor {
 
       // --- Personagem: projeta a Samus da WRAM (mundo − câmera) na visão ---
       // Sem WRAM/posição válida, cai no centro de movimento (como antes).
+      let playerPositionReliable = false;
+      let playerPositionSource: VisionData['playerPositionSource'] = mCount > 40 ? 'motion' : 'center';
       let px = mCount > 40 ? Math.round(motionCenterX) : Math.floor(VISION_W / 2);
       let pyApprox = mCount > 40 ? Math.round(motionCenterY) : VISION_H - ROWS / 2;
       if (playerScreen) {
@@ -506,6 +523,8 @@ export class VisionSensor {
           if (agrees) {
             px = vx;
             pyApprox = vy;
+            playerPositionReliable = true;
+            playerPositionSource = 'memory';
           }
         }
       }
@@ -674,7 +693,13 @@ export class VisionSensor {
         hiTextRows = this.lastHiRes.textRowCount;
       }
 
+      // Mesmo limiar da captura OCR; não depende da memória do cursor.
+      let menuTextSignature = 2166136261;
+      for (let i = 0; i < luma.length; i++) {
+        menuTextSignature = Math.imul(menuTextSignature ^ (luma[i] >= 155 / 255 ? 1 : 0), 16777619);
+      }
       const menu = analyzeMenuLayout(data, luma);
+      const menuCursorTop = menu.menuHighlights.length === 1 ? menu.menuHighlights[0] : -1;
       // Soma a evidência do frame atual à memória e decai o resto.
       for (let y = 0; y < VISION_H; y++) this.barMemory[y] *= 0.93;
       for (const band of menu.menuHighlights) {
@@ -735,9 +760,14 @@ export class VisionSensor {
         obstacleAhead,
         ledgeRight,
         ledgeLeft,
+        solidPixels: this.solidMap.slice(),
+        playerPositionReliable,
+        playerPositionSource,
         previewPixels: preview,
         frameDelta,
         menuLayout,
+        menuCursorTop,
+        menuTextSignature,
         ...menu,
       };
     } catch {

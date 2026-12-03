@@ -5,10 +5,11 @@
 // para o alvo da ação escolhida e para as demais), rede-alvo atualizada por
 // polyak para dar estabilidade, e Double DQN para não superestimar o valor.
 // Combinada com uma tabela Q por tile (roomId:tx:ty:dir), bônus de novidade
-// (contagem de visita por sala) e computeTacticalBias para jogatina fluida,
-// passagens secretas e fraqueza de chefes.
+// (contagem de visita por sala). Nesta etapa a jogatina usa apenas caminhada;
+// as 17 saídas antigas são mantidas para compatibilidade dos pesos salvos.
 // Pesos + tabela Q persistidos no IndexedDB (RetroPlayBrains).
 
+import { NavigationMemory } from './navigationMemory';
 import type { GameKey } from '../types/emulator';
 import type { WramSnapshot } from './wramReader';
 import type { VisionData } from './visionSensor';
@@ -22,26 +23,13 @@ export interface AiAction {
   press: () => readonly GameKey[];
 }
 
-// 17 ações reais de Super Metroid.
-export const AI_ACTIONS: AiAction[] = [
-  { id: 0, name: 'run-shoot-R', press: () => ['B', 'X', 'RIGHT'] },
-  { id: 1, name: 'run-shoot-L', press: () => ['B', 'X', 'LEFT'] },
-  { id: 2, name: 'jump-run-shoot-R', press: () => ['A', 'B', 'X', 'RIGHT'] },
-  { id: 3, name: 'jump-run-shoot-L', press: () => ['A', 'B', 'X', 'LEFT'] },
-  { id: 4, name: 'run-R', press: () => ['B', 'RIGHT'] },
-  { id: 5, name: 'run-L', press: () => ['B', 'LEFT'] },
-  { id: 6, name: 'jump-R', press: () => ['A', 'RIGHT'] },
-  { id: 7, name: 'jump-L', press: () => ['A', 'LEFT'] },
-  { id: 8, name: 'aim-up-shoot', press: () => ['UP', 'X'] },
-  { id: 9, name: 'jump-shoot-up', press: () => ['A', 'UP', 'X'] },
-  { id: 10, name: 'diag-up-R', press: () => ['R', 'X', 'RIGHT'] },
-  { id: 11, name: 'diag-up-L', press: () => ['R', 'X', 'LEFT'] },
-  { id: 12, name: 'diag-down-R', press: () => ['L', 'X', 'RIGHT'] },
-  { id: 13, name: 'diag-down-L', press: () => ['L', 'X', 'LEFT'] },
-  { id: 14, name: 'morph', press: () => ['DOWN'] },
-  { id: 15, name: 'switch-missile', press: () => ['SELECT'] },
-  { id: 16, name: 'cancel-missile', press: () => ['Y'] },
-];
+// Mantém 17 índices para pesos antigos, mas somente 4 e 5 têm comandos.
+// Ações legadas de tiro, pulo e outros botões não podem mais ser executadas.
+export const AI_ACTIONS: AiAction[] = Array.from({ length: 17 }, (_, id) => ({
+  id,
+  name: id === 4 ? 'walk-R' : id === 5 ? 'walk-L' : 'desativada',
+  press: () => id === 4 ? ['RIGHT'] : id === 5 ? ['LEFT'] : [],
+}));
 
 export const N_FEATURES = 32;
 export const N_HIDDEN = 48;
@@ -130,6 +118,8 @@ export class NeuralAgent {
 
   // Novidade de exploração por sala.
   private roomVisits = new Map<number, number>();
+
+  readonly navigation = new NavigationMemory();
 
   state: AgentState = { epsilon: 0.12, aggression: 0.6 };
 
@@ -229,41 +219,6 @@ export class NeuralAgent {
     if (seen < 3) return 0.35;
     if (seen < 10) return 0.1;
     return 0;
-  }
-
-  /** Seleciona uma ação (epsilon-greedy com viés tático). */
-  selectAction(
-    features: Float32Array,
-    snap: WramSnapshot | null,
-    tactical: number | null,
-    train: boolean,
-  ): number {
-    const { output } = this.forward(features);
-    let best = 0;
-    for (let i = 1; i < N_ACTIONS; i++) if (output[i] > output[best]) best = i;
-
-    if (train && Math.random() < this.state.epsilon) {
-      const goRight =
-        tactical === null ||
-        tactical < 0 ||
-        tactical === 0 ||
-        tactical === 2 ||
-        tactical === 4 ||
-        tactical === 6 ||
-        tactical === 8 ||
-        tactical === 10 ||
-        tactical === 12;
-      const productive = goRight ? [4, 0, 6, 2, 8] : [5, 1, 7, 3, 8];
-      return productive[Math.floor(Math.random() * productive.length)];
-    }
-    if (tactical !== null && tactical >= 0 && tactical < N_ACTIONS) {
-      if (!train) return tactical;
-      output[tactical] += 2.0;
-      let biased = 0;
-      for (let i = 1; i < N_ACTIONS; i++) if (output[i] > output[biased]) biased = i;
-      return biased;
-    }
-    return best;
   }
 
   /** Entrada pública: agenda a transição no buffer n-step. */
@@ -520,117 +475,6 @@ export class NeuralAgent {
     return f;
   }
 
-  /** Viés tático: retorna uma ação preferencial (ou -1) baseado no estado. */
-  computeTacticalBias(
-    snap: WramSnapshot | null,
-    vision: VisionData | null,
-    scene: SceneAnalysis | null,
-    stuckTicks: number,
-  ): number {
-    if (!snap) return -1;
-
-    const navDirX =
-      scene && scene.navDirX !== 0
-        ? scene.navDirX
-        : vision
-          ? vision.openRight >= vision.openLeft
-            ? 1
-            : -1
-          : snap.facing === 8
-            ? 1
-            : -1;
-    const dirRight = navDirX > 0;
-    const headroom = vision ? vision.headroom : 4;
-    const canJump = !scene?.ceilingBlocked && headroom >= 2;
-    const centerThreat = (vision?.centerThreat ?? 0) > 6;
-    const threatRight = centerThreat || (vision?.rightThreat ?? 0) > 6;
-    const threatLeft = centerThreat || (vision?.leftThreat ?? 0) > 6;
-
-    if (snap.bossTarget) {
-      const boss = snap.bossTarget;
-      if (boss.hp >= 180) {
-        const weakDy = boss.dy + boss.yRadius * 0.25;
-        const bossRight = boss.dx >= 0;
-        if (boss.dist < 64) {
-          const jump = this.episodeSteps % 6 < 2;
-          if (boss.dx > 8) return jump ? 7 : 5;
-          if (boss.dx < -8) return jump ? 6 : 4;
-          return dirRight ? 7 : 6;
-        }
-        if (weakDy < -6) return bossRight ? 10 : 11;
-        if (weakDy > 6) return bossRight ? 12 : 13;
-        return bossRight ? 0 : 1;
-      }
-    }
-
-    const secret = scene?.secretPassage;
-    if (secret) {
-      const towardRight = secret.tx > (scene?.samusTx ?? 0);
-      if (secret.kind === 'shot') {
-        const dy = secret.ty - (scene?.samusTy ?? 0);
-        if (dy < -1) return 8;
-        if (dy > 1) return towardRight ? 12 : 13;
-        return towardRight ? 0 : 1;
-      }
-      if (secret.kind === 'bomb' && (snap.itemsMask & 0x0004) !== 0) return 14;
-      if (secret.kind === 'crumble') return towardRight ? 4 : 5;
-    }
-
-    const enemy = snap.enemies.reduce<typeof snap.enemies[number] | null>((best, e) => {
-      if (e.dist <= 0 || e.dist > 120 || Math.abs(e.dy) > 40) return best;
-      return !best || e.dist < best.dist ? e : best;
-    }, null);
-    if (enemy) {
-      const enemyRight = enemy.dx >= 0;
-      if (enemy.dy < -14) return enemyRight ? 10 : 11;
-      if (enemy.dy > 14) return enemyRight ? 12 : 13;
-      return enemyRight ? 0 : 1;
-    }
-
-    if (scene?.hazardAhead) {
-      if (canJump) return dirRight ? 6 : 7;
-      return dirRight ? 5 : 4;
-    }
-
-    if (scene?.wallAhead || vision?.obstacleAhead) {
-      if (canJump) {
-        if (dirRight) return threatRight && headroom >= 3 ? 2 : 6;
-        return threatLeft && headroom >= 3 ? 3 : 7;
-      }
-      return dirRight ? 0 : 1;
-    }
-
-    if (vision && canJump) {
-      const ledge = dirRight ? vision.ledgeRight : vision.ledgeLeft;
-      if (ledge >= 3) return dirRight ? 6 : 7;
-    }
-
-    if (scene?.hasPath) {
-      if (scene.pathDirY < 0) return scene.pathDirX < 0 ? 7 : 6;
-      if (scene.pathDirY > 0) return 14;
-      if (scene.pathDirX > 0) {
-        if (threatRight) return centerThreat ? 2 : 0;
-        return 4;
-      }
-      if (scene.pathDirX < 0) {
-        if (threatLeft) return centerThreat ? 3 : 1;
-        return 5;
-      }
-    }
-
-    if (threatRight && dirRight) return centerThreat ? 2 : 0;
-    if (threatLeft && !dirRight) return centerThreat ? 3 : 1;
-
-    if (stuckTicks >= 6) {
-      if (stuckTicks % 8 === 6) return dirRight ? 0 : 1;
-      if (stuckTicks % 8 === 7 && canJump) return dirRight ? 6 : 7;
-      if (stuckTicks >= 20) return 14;
-    }
-
-    if (navDirX !== 0) return navDirX > 0 ? 4 : 5;
-    return -1;
-  }
-
   /** Exporta pesos + tabela Q como JSON. */
   exportJSON(): string {
     // Limita o tamanho do arquivo (navegador/IndexedDB) guardando as entradas
@@ -650,6 +494,7 @@ export class NeuralAgent {
       W2: Array.from(this.W2, round3),
       b2: Array.from(this.b2, round3),
       qTable: qObj,
+      navigationMemory: this.navigation.export(),
       state: this.state,
       episodeReward: this.episodeReward,
       bestEpisodeReward: this.bestEpisodeReward,
@@ -692,6 +537,7 @@ export class NeuralAgent {
           this.qTable.set(k, Float32Array.from(obj.qTable[k]));
         }
       }
+      this.navigation.import(obj.navigationMemory);
       if (obj.state) {
         this.state = {
           epsilon: typeof obj.state.epsilon === 'number' ? obj.state.epsilon : 0.12,
@@ -730,7 +576,8 @@ export class NeuralAgent {
   /** Top 5 valores Q (para o painel). */
   computeTopQ(snap: WramSnapshot | null, features: Float32Array): void {
     const { output } = this.forward(features);
-    const idx = [...output.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    // As demais saídas são mantidas somente para compatibilidade dos pesos.
+    const idx = [4, 5].map((action) => [action, output[action]] as const).sort((a, b) => b[1] - a[1]);
     const dir = snap ? (snap.facing === 8 ? 'E' : 'W') : '-';
     this.topQ = idx.map(([action, value]) => ({
       state: `dir:${dir}`,
@@ -765,7 +612,7 @@ export async function saveBrain(agent: NeuralAgent): Promise<void> {
   try {
     const db = await openBrainsDb();
     const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put({ id: 'default', json: agent.exportJSON(), ts: Date.now() });
+    tx.objectStore(STORE).put({ id: 'default', json: agent.exportJSON(), ts: Date.now() }, 'default');
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
@@ -781,7 +628,10 @@ export async function loadBrain(agent: NeuralAgent): Promise<boolean> {
     const db = await openBrainsDb();
     const tx = db.transaction(STORE, 'readonly');
     const req = tx.objectStore(STORE).get('default');
-    const rec = await req.result;
+    const rec = await new Promise<{ json?: string } | undefined>((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
     if (rec && typeof rec.json === 'string') {
       return agent.importJSON(rec.json);
     }

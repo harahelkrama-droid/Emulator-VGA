@@ -1,14 +1,11 @@
 import { X, Play } from 'lucide-react';
 import type { GameItem } from '../types/emulator';
+import { systemForGame, systemLabel } from '../lib/rom';
 
 interface GameDetailModalProps {
   game: GameItem | null;
   onClose: () => void;
   onPlay: (game: GameItem) => void;
-}
-
-function getSystemLabel(file: string): string {
-  return /\.gba$/i.test(file) ? 'Game Boy Advance' : 'Super Nintendo';
 }
 
 export function GameDetailModal({ game, onClose, onPlay }: GameDetailModalProps) {
@@ -60,7 +57,7 @@ export function GameDetailModal({ game, onClose, onPlay }: GameDetailModalProps)
 
           <div className="flex flex-col">
             <div className="text-xs font-semibold tracking-wide text-[#6ee7b7]">
-              {getSystemLabel(game.file)}
+              {systemLabel(systemForGame(game))}
             </div>
             <h2 id="detail-modal-title" className="mt-1.5 text-2xl font-bold tracking-tight text-[#eef3fb]">
               {game.title}

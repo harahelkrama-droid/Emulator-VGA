@@ -9,7 +9,11 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
 // reescreve esses arquivos para `fonts/` ao lado do index.html — assim o
 // `../fonts/...` gerado pelo Vite resolve para a pasta certa.
 const fontMirror = viteStaticCopy({
-  targets: [{ src: 'public/fonts/*', dest: 'fonts' }],
+  targets: [
+    { src: 'public/fonts/*', dest: 'fonts' },
+    { src: 'node_modules/tesseract.js/dist/worker.min.js', dest: 'ocr' },
+    { src: 'node_modules/tesseract.js-core/tesseract-core{,-simd,-relaxedsimd}-lstm.wasm.js', dest: 'ocr' },
+  ],
   silent: true,
 });
 
