@@ -147,3 +147,130 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Controles próprios ficam fora do canvas, sem duplicar o gamepad do núcleo. */
+.custom-touch-controls .ejs_virtualGamepad_parent,
+.custom-touch-controls [class*="ejs_virtualGamepad"] {
+  display: none !important;
+}
+
+.game-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+/* O palco ocupa a tela; só o jogo, não os controles, é limitado a 4:3. */
+.game-stage.fs-landscape-fill { max-width: none !important; }
+#emulator-mount.fs-game-mount {
+  width: min(100%, 133.333vh) !important;
+  width: min(100%, 133.333cqh) !important;
+  height: 100% !important;
+  flex: none;
+}
+
+.touch-pad {
+  --touch-size: 56px;
+  --touch-gap: 5px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.touch-pad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, var(--touch-size));
+  grid-template-rows: repeat(3, var(--touch-size));
+  gap: var(--touch-gap);
+}
+.touch-control-button {
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  width: var(--touch-size);
+  height: var(--touch-size);
+  border-radius: 50%;
+  border: 1.5px solid rgba(222, 245, 255, .68);
+  background: rgba(23, 32, 51, .52);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(15px, 3.5cqh, 21px);
+  font-weight: 800;
+  text-shadow: 0 1px 3px #000;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+}
+.touch-control-button:active {
+  background: rgba(110, 231, 183, .72);
+  color: #07151a;
+}
+.touch-control-button:focus-visible { outline: 3px solid #6ee7b7; outline-offset: 2px; }
+.touch-control-small { font-size: 9px; }
+.touch-pad-middle { display: flex; gap: var(--touch-gap); }
+.touch-pad-inline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-top: 1px solid #24314a;
+  background: #0b1120;
+}
+.touch-pad-fullscreen {
+  --touch-size: 54px;
+  --touch-gap: 5px;
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.touch-pad-fullscreen .touch-pad-direction,
+.touch-pad-fullscreen .touch-pad-actions,
+.touch-pad-fullscreen .touch-pad-shoulder,
+.touch-pad-fullscreen .touch-pad-middle { position: absolute; }
+.touch-pad-fullscreen .touch-pad-direction { left: max(8px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); }
+.touch-pad-fullscreen .touch-pad-actions { right: max(8px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); }
+.touch-pad-fullscreen .touch-pad-shoulder-left { left: max(8px, env(safe-area-inset-left)); top: max(8px, env(safe-area-inset-top)); }
+.touch-pad-fullscreen .touch-pad-shoulder-right { right: max(8px, env(safe-area-inset-right)); top: max(8px, env(safe-area-inset-top)); }
+.touch-pad-fullscreen .touch-pad-middle { left: 50%; bottom: max(8px, env(safe-area-inset-bottom)); transform: translateX(-50%); }
+/* O fullscreen nativo do EmulatorJS coloca só o seu próprio elemento na top layer.
+   O portal mantém os controles dentro desse elemento, sem bloquear o canvas. */
+.fullscreen-portal {
+  position: absolute;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  container-type: size;
+}
+@supports (width: 1cqh) {
+  .touch-pad-fullscreen {
+    --touch-size: clamp(54px, 15cqh, 72px);
+    --touch-gap: clamp(3px, 1cqh, 6px);
+  }
+}
+.fullscreen-toolbar {
+  pointer-events: auto;
+  position: absolute;
+  top: max(6px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  gap: 6px;
+}
+.fullscreen-toolbar button {
+  min-height: 36px;
+  white-space: nowrap;
+  border: 1px solid rgba(222, 245, 255, .5);
+  border-radius: 999px;
+  padding: 0 10px;
+  background: rgba(17, 24, 39, .72);
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+}
+.fullscreen-toolbar button:focus-visible { outline: 3px solid #6ee7b7; }

@@ -1,7 +1,7 @@
-// v10: atualiza o app e as referências visuais locais da IA.
+// v11: atualiza os controles de toque e as referências visuais locais da IA.
 // O service worker guarda esses arquivos na primeira visita, então o emulador
 // abre mesmo com a rede filtrada, lenta ou offline.
-const CACHE_NAME = 'retroplay-offline-v10';
+const CACHE_NAME = 'retroplay-offline-v11';
 const APP_SHELL = [
   './',
   './index.html',

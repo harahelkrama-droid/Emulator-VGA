@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Bot, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
 import {
   getEmulatorGameManager,
@@ -29,6 +30,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
   const [ready, setReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // O botão nativo do EmulatorJS usa um filho do player como elemento fullscreen.
+  const [nativeFullscreenHost, setNativeFullscreenHost] = useState<HTMLElement | null>(null);
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
@@ -39,6 +42,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   ]);
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
+  const [showFullscreenTouchPad, setShowFullscreenTouchPad] = useState(true);
   const [aiActive, setAiActive] = useState(false);
   const [showAiPanel, setShowAiPanel] = useState(true);
   const [aiStatus, setAiStatus] = useState<AiControllerStatus | null>(null);
@@ -65,8 +69,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
   useEffect(() => {
     const syncLayout = () => {
-      const activeFs = Boolean(document.fullscreenElement);
+      const fullscreenElement = document.fullscreenElement;
+      const activeFs = Boolean(fullscreenElement && screenWrapRef.current?.contains(fullscreenElement));
       setIsFullscreen(activeFs);
+      setNativeFullscreenHost(activeFs && fullscreenElement instanceof HTMLElement &&
+        mountRef.current?.contains(fullscreenElement) ? fullscreenElement : null);
       setIsPortraitViewport(window.innerHeight > window.innerWidth);
       if (!activeFs) {
         try {
@@ -76,11 +83,17 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         }
       }
     };
-    document.addEventListener('fullscreenchange', syncLayout);
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement && screenWrapRef.current?.contains(document.fullscreenElement)) {
+        setShowFullscreenTouchPad(true);
+      }
+      syncLayout();
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('resize', syncLayout);
     window.addEventListener('orientationchange', syncLayout);
     return () => {
-      document.removeEventListener('fullscreenchange', syncLayout);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('resize', syncLayout);
       window.removeEventListener('orientationchange', syncLayout);
     };
@@ -284,6 +297,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     if (document.fullscreenElement) {
       void exitFullscreen();
     } else {
+      setShowFullscreenTouchPad(true);
       void enterFullscreen();
     }
   };
@@ -305,8 +319,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     }
     // Entra em tela cheia paisagem e inicia a IA interna. A rede salva é
     // carregada antes de começar, para a IA continuar de onde parou.
+    setShowFullscreenTouchPad(true);
     await enterFullscreen();
-    setShowAiPanel(true);
+    setShowAiPanel(false);
     const controller = aiControllerRef.current;
     if (controller) {
       await controller.loadBrain();
@@ -323,6 +338,36 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     void exitFullscreen();
     onNotify('Voltando ao controle manual.');
   };
+
+  const fullscreenControls = (
+    <>
+      {showFullscreenTouchPad && <TouchControls fullscreen />}
+      <div className="fullscreen-toolbar" onDoubleClick={(e) => e.stopPropagation()}>
+        <button type="button" onClick={() => setShowFullscreenTouchPad((value) => !value)}
+          aria-pressed={showFullscreenTouchPad}>
+          {showFullscreenTouchPad ? 'Ocultar controles' : 'Mostrar controles'}
+        </button>
+        {aiActive && <button type="button" onClick={() => setShowAiPanel((value) => !value)}>
+          {showAiPanel ? 'Ocultar IA' : 'Mostrar IA'}
+        </button>}
+        <button type="button" onClick={() => void exitFullscreen()}>Sair da tela cheia</button>
+      </div>
+    </>
+  );
+  const aiPanel = (
+    <div className="pointer-events-auto absolute right-2 top-2 z-30 w-[300px] max-w-[86vw] overflow-hidden rounded-2xl border border-[#24314a] bg-[#111827]/95 p-3 shadow-2xl backdrop-blur-md sm:right-3 sm:top-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-xs font-bold text-[#6ee7b7]">
+          <Bot className="h-3.5 w-3.5" /> IA Interna
+        </span>
+        <button type="button" onClick={() => setShowAiPanel(false)}
+          className="rounded-md bg-[#172033] px-2 py-0.5 text-[10px] font-semibold text-[#eef3fb]">
+          Recolher
+        </button>
+      </div>
+      <InternalAiPanel controller={aiControllerRef.current!} onNotify={onNotify} onStop={handleManualPlay} />
+    </div>
+  );
 
   return (
     <section
@@ -343,6 +388,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             onClick={() => setShowTouchPad((v) => !v)}
+            aria-pressed={showTouchPad}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold whitespace-nowrap text-[#eef3fb] transition-colors hover:border-[#3c5078]"
           >
             <Gamepad2 className="h-4 w-4" />
@@ -379,7 +425,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
       </div>
 
-      {/* Palco 4:3 centralizado em paisagem limpa sem botões flutuantes em Tela Cheia */}
+      {/* Palco centralizado, com controles opcionais nas bordas em tela cheia. */}
       <div className="flex justify-center bg-[#050811] p-2 sm:p-4">
         <div
           ref={screenWrapRef}
@@ -387,57 +433,29 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             if (isFullscreen) void exitFullscreen();
           }}
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
-            isFullscreen ? 'fs-clean-controls' : ''
+            isFullscreen ? 'fs-clean-controls' : showTouchPad ? 'custom-touch-controls' : ''
           } ${
             isFullscreen
               ? 'h-screen w-screen'
               : 'aspect-[4/3] max-h-[58dvh] w-full max-w-[880px] rounded-lg sm:max-h-[70vh]'
           }`}
         >
-          <div
-            id="emulator-mount"
-            ref={mountRef}
-            className={`${
-              isFullscreen
-                ? isPortraitViewport
-                  ? 'fs-landscape-rotated shrink-0'
-                  : 'fs-landscape-fill'
-                : ''
-            }`}
-          />
+          <div className={`game-stage ${isFullscreen ? isPortraitViewport ? 'fs-landscape-rotated' : 'fs-landscape-fill' : ''}`}>
+            <div id="emulator-mount" ref={mountRef} className={isFullscreen ? 'fs-game-mount' : ''} />
+            {isFullscreen && !nativeFullscreenHost && fullscreenControls}
+          </div>
 
-          {/* Gaveta flutuante da IA (sobre a tela cheia) */}
-          {aiActive && showAiPanel && (
-            <div className="absolute right-2 top-2 z-30 w-[300px] max-w-[86vw] overflow-hidden rounded-2xl border border-[#24314a] bg-[#111827]/95 p-3 shadow-2xl backdrop-blur-md sm:right-3 sm:top-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-[#6ee7b7]">
-                  <Bot className="h-3.5 w-3.5" />
-                  IA Interna
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAiPanel((v) => !v)}
-                  className="rounded-md bg-[#172033] px-2 py-0.5 text-[10px] font-semibold text-[#eef3fb]"
-                >
-                  {showAiPanel ? 'Recolher' : 'Expandir'}
-                </button>
-              </div>
-              <InternalAiPanel
-                controller={aiControllerRef.current!}
-                onNotify={onNotify}
-                onStop={handleManualPlay}
-              />
-            </div>
+          {nativeFullscreenHost && isFullscreen && createPortal(
+            <div className="fullscreen-portal">
+              {fullscreenControls}
+              {aiActive && showAiPanel && aiPanel}
+            </div>, nativeFullscreenHost,
           )}
-
-          {/* Botão flutuante para reexpandir o painel */}
-          {aiActive && !showAiPanel && (
-            <button
-              type="button"
-              onClick={() => setShowAiPanel(true)}
+          {aiActive && showAiPanel && !nativeFullscreenHost && aiPanel}
+          {aiActive && !showAiPanel && !isFullscreen && (
+            <button type="button" onClick={() => setShowAiPanel(true)}
               className="absolute right-3 top-3 z-30 rounded-full border border-[#24314a] bg-[#111827]/90 p-2 text-[#6ee7b7] shadow-xl backdrop-blur-md"
-              aria-label="Mostrar painel da IA"
-            >
+              aria-label="Mostrar painel da IA">
               <Bot className="h-4 w-4" />
             </button>
           )}

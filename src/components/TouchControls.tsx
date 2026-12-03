@@ -1,4 +1,6 @@
+import { useEffect, useMemo } from 'react';
 import { sendGameInput } from '../lib/emulatorBridge';
+import { createTouchPress } from '../lib/touchPress';
 import type { GameKey } from '../types/emulator';
 
 interface TouchButtonProps {
@@ -8,75 +10,68 @@ interface TouchButtonProps {
 }
 
 function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
+  const press = useMemo(() => createTouchPress((down) => sendGameInput(controlKey, down)), [controlKey]);
+  useEffect(() => {
+    const release = () => press.releaseAll();
+    const onVisibilityChange = () => { if (document.hidden) release(); };
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      release();
+    };
+  }, [press]);
   return (
     <button
       type="button"
+      aria-label={controlKey}
+      className={`touch-control-button ${className}`}
       onPointerDown={(e) => {
         e.preventDefault();
-        // Captura o ponteiro para que o botão não perca o toque ao deslizar.
-        try {
-          (e.currentTarget as Element).setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore capture failures
-        }
-        sendGameInput(controlKey, true);
+        e.stopPropagation();
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* captura não suportada */ }
+        press.press(e.pointerId);
       }}
       onPointerUp={(e) => {
         e.preventDefault();
-        try {
-          (e.currentTarget as Element).releasePointerCapture(e.pointerId);
-        } catch {
-          // Ignore capture failures
-        }
-        sendGameInput(controlKey, false);
+        e.stopPropagation();
+        press.release(e.pointerId);
+        try { if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
       }}
-      onPointerCancel={() => sendGameInput(controlKey, false)}
-      onPointerLeave={() => sendGameInput(controlKey, false)}
-      className={`flex min-h-[46px] min-w-[46px] touch-none select-none items-center justify-center rounded-xl border border-[#2b3a57] bg-[#172033] text-xs font-bold text-[#eef3fb] transition-colors active:bg-[#6ee7b7] active:text-[#07151a] ${className}`}
+      onPointerCancel={(e) => press.release(e.pointerId)}
+      onLostPointerCapture={(e) => press.release(e.pointerId)}
+      onPointerLeave={(e) => {
+        if (typeof e.currentTarget.hasPointerCapture !== 'function' || !e.currentTarget.hasPointerCapture(e.pointerId)) press.release(e.pointerId);
+      }}
+      onKeyDown={(e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); press.press(-1); } }}
+      onKeyUp={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); press.release(-1); } }}
     >
       {label}
     </button>
   );
 }
 
-export function TouchControls() {
+/** Os controles em tela cheia são sobrepostos às bordas, sem interceptar o centro. */
+export function TouchControls({ fullscreen = false }: { fullscreen?: boolean }) {
   return (
-    <div className="border-t border-[#24314a] bg-[#0b1120] px-4 py-4 select-none touch-none">
-      <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-4">
-        {/* D-Pad */}
-        <div className="grid grid-cols-3 grid-rows-3 gap-1.5" aria-label="Direcional">
-          <div />
-          <TouchButton label="▲" controlKey="UP" />
-          <div />
-          <TouchButton label="◀" controlKey="LEFT" />
-          <TouchButton label="SEL" controlKey="SELECT" className="text-[10px] text-[#94a3bf]" />
-          <TouchButton label="▶" controlKey="RIGHT" />
-          <div />
-          <TouchButton label="▼" controlKey="DOWN" />
-          <div />
-        </div>
-
-        {/* Ombros e Start */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="flex gap-2">
-            <TouchButton label="L" controlKey="L" className="min-w-[54px]" />
-            <TouchButton label="R" controlKey="R" className="min-w-[54px]" />
-          </div>
-          <TouchButton label="START" controlKey="START" className="min-w-[116px] text-[11px]" />
-        </div>
-
-        {/* ABXY */}
-        <div className="grid grid-cols-3 grid-rows-3 gap-1.5" aria-label="Botões de ação">
-          <div />
-          <TouchButton label="X" controlKey="X" />
-          <div />
-          <TouchButton label="Y" controlKey="Y" />
-          <div />
-          <TouchButton label="A" controlKey="A" />
-          <div />
-          <TouchButton label="B" controlKey="B" />
-          <div />
-        </div>
+    <div className={fullscreen ? 'touch-pad touch-pad-fullscreen' : 'touch-pad touch-pad-inline'}
+      aria-label="Controle de toque" onDoubleClick={(e) => e.stopPropagation()}>
+      <div className="touch-pad-direction touch-pad-grid" role="group" aria-label="Direcional">
+        <span /> <TouchButton label="▲" controlKey="UP" /> <span />
+        <TouchButton label="◀" controlKey="LEFT" /> <span /> <TouchButton label="▶" controlKey="RIGHT" />
+        <span /> <TouchButton label="▼" controlKey="DOWN" /> <span />
+      </div>
+      <div className="touch-pad-shoulder touch-pad-shoulder-left"><TouchButton label="L" controlKey="L" /></div>
+      <div className="touch-pad-shoulder touch-pad-shoulder-right"><TouchButton label="R" controlKey="R" /></div>
+      <div className="touch-pad-middle" role="group" aria-label="Start e Select">
+        <TouchButton label="SELECT" controlKey="SELECT" className="touch-control-small" />
+        <TouchButton label="START" controlKey="START" className="touch-control-small" />
+      </div>
+      <div className="touch-pad-actions touch-pad-grid" role="group" aria-label="Botões de ação">
+        <span /> <TouchButton label="X" controlKey="X" /> <span />
+        <TouchButton label="Y" controlKey="Y" /> <span /> <TouchButton label="A" controlKey="A" />
+        <span /> <TouchButton label="B" controlKey="B" /> <span />
       </div>
     </div>
   );

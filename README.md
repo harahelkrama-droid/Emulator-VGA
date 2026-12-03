@@ -17,8 +17,8 @@ save states guardados no próprio navegador e controles de toque. Inclui também
   Sem backend, sem API externa.
 - 🕹️ **Tele-controle completo** — teclas de direção, A/B/X/Y, Start/Select.
 - 💾 **Save States** — salva/carrega dois slots de estado do jogo, guardados no navegador (IndexedDB).
-- 📱 **Controles de toque** — controle virtual com setas, A, B, X, Y, Start e Select.
-- 🖥️ **Tela cheia** — layout limpo, centralizado e responsivo (rota automático em viewport vertical).
+- 📱 **Controles de toque** — botões redondos para direções, A/B/X/Y, L/R e Start/Select. O botão **Controle Touch** mostra o controle abaixo do jogo; em tela cheia, controles maiores e semitransparentes aparecem nas bordas e podem ser ocultados pela barra superior.
+- 🖥️ **Tela cheia** — jogo centralizado em paisagem; quando a orientação nativa não puder ser bloqueada, a tela gira por CSS. Os controles aparecem tanto no modo manual quanto no modo IA e podem ser ocultados; o botão **Sair da tela cheia** permanece disponível. Se usar a tela cheia do próprio EmulatorJS, os controles são apresentados dentro dela.
 - 🔁 **Reinício rápido** — zera a energia do jogo sem recarregar a página.
 - 🕹️ **Suporte a Gamepad** — entra automaticamente com tele-controles USB/Bluetooth.
 
