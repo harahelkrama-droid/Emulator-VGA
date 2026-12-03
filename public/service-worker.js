@@ -1,7 +1,7 @@
-// v14: atualiza navegação, tiro de bloco e gravação local de vídeo.
+// v15: adiciona print do jogo ao lado da gravação local de vídeo.
 // O service worker guarda esses arquivos na primeira visita, então o emulador
 // abre mesmo com a rede filtrada, lenta ou offline.
-const CACHE_NAME = 'retroplay-offline-v14';
+const CACHE_NAME = 'retroplay-offline-v15';
 const APP_SHELL = [
   './',
   './index.html',

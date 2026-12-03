@@ -14,13 +14,16 @@ export function startGameRecording(
   }
   let stream: MediaStream | null = null;
   let recorder: MediaRecorder;
+  const bitrate = Math.round(Math.min(8_000_000, Math.max(900_000,
+    canvas.width * canvas.height * 30 * 0.13)));
   try {
     stream = canvas.captureStream(30);
     if (!stream.getVideoTracks().length) throw new Error('O navegador não disponibilizou vídeo do jogo.');
     const types = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
     const mimeType = typeof window.MediaRecorder.isTypeSupported === 'function'
       ? types.find((type) => window.MediaRecorder.isTypeSupported(type)) : undefined;
-    recorder = mimeType ? new window.MediaRecorder(stream, { mimeType }) : new window.MediaRecorder(stream);
+    recorder = mimeType ? new window.MediaRecorder(stream, { mimeType, videoBitsPerSecond: bitrate })
+      : new window.MediaRecorder(stream, { videoBitsPerSecond: bitrate });
   } catch (error) {
     stream?.getTracks().forEach((track) => track.stop());
     throw error;

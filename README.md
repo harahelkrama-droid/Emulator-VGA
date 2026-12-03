@@ -102,6 +102,13 @@ arquivo baixado na conversa se quiser compartilhá-lo. Prefira trechos curtos: a
 captura fica na memória até o download e é perdida ao fechar ou trocar de jogo.
 O formato é WebM ou MP4 conforme o suporte do navegador; caso a gravação não seja
 suportada, o player informa o erro. Confira o arquivo no aparelho antes de enviá-lo.
+A taxa de bits acompanha o tamanho da tela (até ~8 Mbps) para o texto do HUD continuar legível.
+
+Para o momento exato, use **Print**: ele baixa um PNG da imagem do jogo sem controles
+nem painel, útil para conferir alvos, portas e saltos. **Baixar print** fica ao lado de
+**Baixar vídeo**. Arquivos grandes podem ser enviados por link (Drive, YouTube não listado)
+em vez de anexo; a conversa aceita o link, mas não consegue abrir arquivos que ficam só
+no aparelho.
 
 ## IA autônoma interna
 

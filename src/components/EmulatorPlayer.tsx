@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bot, Gamepad2, Maximize2, Power, Save, Video, X } from 'lucide-react';
+import { Bot, Camera, Gamepad2, Maximize2, Power, Save, Video, X } from 'lucide-react';
 import { startGameRecording, type GameRecording } from '../lib/gameRecording';
+import { captureGameScreenshot, screenshotFileName } from '../lib/gameScreenshot';
 import {
   getEmulatorGameManager,
   clearEmulatorInputs,
@@ -50,8 +51,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [recordingState, setRecordingState] = useState<'idle' | 'recording' | 'finalizing'>('idle');
   const [recordingMessage, setRecordingMessage] = useState('');
   const [video, setVideo] = useState<{ url: string; filename: string } | null>(null);
+  const [screenshot, setScreenshot] = useState<{ url: string; filename: string } | null>(null);
   const recordingRef = useRef<GameRecording | null>(null);
   const videoUrlRef = useRef<string | null>(null);
+  const screenshotUrlRef = useRef<string | null>(null);
 
   const aiControllerRef = useRef<AiController | null>(null);
   const notifyRef = useRef(onNotify);
@@ -69,11 +72,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setRecordingState('idle');
     setRecordingMessage('');
     setVideo(null);
+    setScreenshot(null);
     return () => {
       recordingRef.current?.discard();
       recordingRef.current = null;
       if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
       videoUrlRef.current = null;
+      if (screenshotUrlRef.current) URL.revokeObjectURL(screenshotUrlRef.current);
+      screenshotUrlRef.current = null;
     };
   }, [game.file]);
 
@@ -97,7 +103,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         const extension = blob.type.startsWith('video/mp4') ? 'mp4' : 'webm';
         setVideo({ url, filename: `jogo-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}` });
         setRecordingState('idle');
-        showRecordingMessage('Gravação pronta. Toque em Baixar vídeo antes de fechar o jogo.');
+        showRecordingMessage('Gravação pronta. Toque em Baixar vídeo, envie o arquivo na conversa (ou suba no seu Drive/YouTube e mande o link).');
       }, (message) => {
         recordingRef.current?.discard();
         recordingRef.current = null;
@@ -109,6 +115,22 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     } catch (error) {
       showRecordingMessage(error instanceof Error ? error.message : 'Não foi possível iniciar a gravação.');
     }
+  };
+
+  // Print do instante atual: é o material mais direto para conferir alvos e saltos.
+  const takeScreenshot = () => {
+    const showRecordingMessage = (message: string) => { setRecordingMessage(message); notifyRef.current(message); };
+    const canvas = mountRef.current?.querySelector('canvas');
+    if (!canvas) { showRecordingMessage('Não foi possível localizar a imagem do jogo.'); return; }
+    void captureGameScreenshot(canvas).then((blob) => {
+      if (screenshotUrlRef.current) URL.revokeObjectURL(screenshotUrlRef.current);
+      const url = URL.createObjectURL(blob);
+      screenshotUrlRef.current = url;
+      setScreenshot({ url, filename: screenshotFileName(new Date()) });
+      showRecordingMessage('Print pronto. Toque em Baixar print e envie na conversa.');
+    }).catch((error: unknown) => {
+      showRecordingMessage(error instanceof Error ? error.message : 'Falha ao capturar a imagem.');
+    });
   };
 
   const refreshSlots = async () => {
@@ -407,7 +429,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           aria-pressed={recordingState === 'recording'}>
           {recordingState === 'recording' ? 'Parar gravação' : recordingState === 'finalizing' ? 'Finalizando…' : 'Gravar vídeo'}
         </button>
+        <button type="button" onClick={takeScreenshot} disabled={!ready}>Print</button>
         {video && <a href={video.url} download={video.filename}>Baixar vídeo</a>}
+        {screenshot && <a href={screenshot.url} download={screenshot.filename}>Baixar print</a>}
         <button type="button" onClick={() => void exitFullscreen()}>Sair da tela cheia</button>
         {recordingMessage && <span className="recording-message" role="status">{recordingMessage}</span>}
       </div>
@@ -483,9 +507,22 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <Video className="h-4 w-4" />
             {recordingState === 'recording' ? 'Parar gravação' : recordingState === 'finalizing' ? 'Finalizando…' : 'Gravar vídeo'}
           </button>
+          <button
+            type="button"
+            disabled={!ready}
+            onClick={takeScreenshot}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] whitespace-nowrap transition-colors hover:border-[#3c5078] disabled:opacity-45"
+          >
+            <Camera className="h-4 w-4" />
+            Print
+          </button>
           {video && <a href={video.url} download={video.filename}
             className="inline-flex min-h-[40px] items-center rounded-lg border border-[#6ee7b7] bg-[#0d2420] px-3 text-xs font-bold text-[#6ee7b7]">
             Baixar vídeo
+          </a>}
+          {screenshot && <a href={screenshot.url} download={screenshot.filename}
+            className="inline-flex min-h-[40px] items-center rounded-lg border border-[#6ee7b7] bg-[#0d2420] px-3 text-xs font-bold text-[#6ee7b7]">
+            Baixar print
           </a>}
           <button
             type="button"

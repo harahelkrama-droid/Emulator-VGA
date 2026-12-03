@@ -101,7 +101,14 @@ test('controles aparecem na tela cheia do player e do próprio EmulatorJS', asyn
     assert.equal(fsRecord().textContent, 'Gravar vídeo');
     assert.equal(stopped, 1);
     assert.ok(win.document.querySelector('.fullscreen-toolbar a[download$=".webm"]'));
+    // Print do jogo: mesmo botão na tela cheia e download na página normal.
+    Object.defineProperty(canvas, 'toBlob', { configurable: true, value: (done: (blob: Blob) => void) => done(new Blob(['png'], { type: 'image/png' })) });
+    const printButton = () => Array.from(win.document.querySelectorAll('.fullscreen-toolbar button')).find((button) => button.textContent === 'Print') as unknown as HTMLButtonElement;
+    await act(async () => { printButton().click(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    assert.ok(win.document.querySelector('.fullscreen-toolbar a[download$=".png"]'));
+    assert.match(win.document.querySelector('.fullscreen-toolbar [role="status"]')?.textContent ?? '', /Print pronto/);
     await change(null);
+    assert.ok(win.document.querySelector('a[download$=".png"]'));
     assert.ok(win.document.querySelector('a[download$=".webm"]'));
   } finally {
     await act(async () => root.unmount());
