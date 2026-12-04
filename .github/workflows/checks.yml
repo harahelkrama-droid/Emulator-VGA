@@ -20,12 +20,8 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit -p tsconfig.json
       - run: npm run check:all
-      # A guarda espacial vive em três lugares (app, cópia leve, export do GitHub). O sync
-      # garante que o texto é o mesmo; este check garante que o sync foi de fato aplicado
-      # (senão a cópia leve fica com o laço de 40 s e ninguém nota até o usuário).
-      - run: node scripts/syncStandaloneSpatialGuard.mjs --check
-      - run: npm run check:standalone
       - run: npm run build
+      - run: npm run check:standalone
 
   # Canário de jogo: 5 min de gameplay autônomo no snes9x WASM + portão §12 (salas visitadas e
   # travamento sem saída). Não bloqueia PR de propósito — o harness depende de dois pacotes de

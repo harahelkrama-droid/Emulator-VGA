@@ -1,16 +1,13 @@
 #!/usr/bin/env node
 /**
- * Injeta (e mantém) a guarda espacial na cópia leve e no export do GitHub.
+ * Injeta (e mantém) a guarda espacial na cópia leve do site.
  *
- * Por que um script: existem DOIS lugares com um laço de IA independente do `LocalVisionAgent`
- * do app — `public/standalone.html` (a cópia leve que o GitHub Pages serve) e o HTML gerado
- * por `src/lib/githubExport.ts` (o botão "baixar site autocontido" do app). A guarda espacial
- * (RF01–RF06) é o que impede o laço de 40 s que o sentinela de travamento não vê.
+ * O fallback `public/standalone.html` tem um laço leve separado do `LocalVisionAgent`;
+ * este script mantém nele as regras de recuperação espacial (RF01–RF06). O botão de exportação
+ * usa o bundle completo do Vite e não recebe snippets manuais.
  *
  * O código mora em `scripts/standaloneSpatialGuard.snippet.js` (fácil de reler e de rodar
- * `node --check`) e este script escreve o trecho nos dois destinos. `scripts/standaloneGuardCheck.ts`
- * refaz o cálculo em memória e reclama se algum dos dois divergir do snippet — ou seja:
- * mudar o snippet sem rodar isto aqui quebra o CI.
+ * `node --check`) e este script escreve o trecho na cópia leve.
  *
  *   node scripts/syncStandaloneSpatialGuard.mjs          # aplica
  *   node scripts/syncStandaloneSpatialGuard.mjs --check  # só diz se está aplicado
@@ -21,7 +18,6 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const SNIPPET = path.join(root, 'scripts/standaloneSpatialGuard.snippet.js');
 const HTML = path.join(root, 'public/standalone.html');
-const EXPORT = path.join(root, 'src/lib/githubExport.ts');
 
 const MARK = '/* ==== RETROPLAY · guarda espacial (cópia leve) ====';
 const MARK_END = '/* ==== fim da guarda espacial (cópia leve) ==== */';
@@ -96,25 +92,17 @@ function inject(text, label) {
 let html = stripWiring(stripBlock(fs.readFileSync(HTML, 'utf8')));
 html = inject(html, 'public/standalone.html');
 
-// ── 2) o export do GitHub ──────────────────────────────────────────────────────────
-let gh = stripWiring(stripBlock(fs.readFileSync(EXPORT, 'utf8')));
-gh = inject(gh, 'src/lib/githubExport.ts');
-
 if (check) {
   const okHtml = fs.readFileSync(HTML, 'utf8') === html;
-  const okGh = fs.readFileSync(EXPORT, 'utf8') === gh;
-  if (okHtml && okGh) {
-    console.log('guarda espacial em dia nos dois destinos (cópia leve + export do GitHub)');
+  if (okHtml) {
+    console.log('guarda espacial em dia na cópia leve');
     process.exit(0);
   }
-  if (!okHtml) console.log('FALTA rodar: node scripts/syncStandaloneSpatialGuard.mjs (cópia leve)');
-  if (!okGh) console.log('FALTA rodar: node scripts/syncStandaloneSpatialGuard.mjs (export do GitHub)');
+  console.log('FALTA rodar: node scripts/syncStandaloneSpatialGuard.mjs (cópia leve)');
   process.exit(1);
 }
 
 fs.writeFileSync(HTML, html);
-fs.writeFileSync(EXPORT, gh);
 console.log(
-  `guarda espacial injetada · public/standalone.html ${Buffer.byteLength(html)} bytes · ` +
-    `src/lib/githubExport.ts ${Buffer.byteLength(gh)} bytes`,
+  `guarda espacial injetada · public/standalone.html ${Buffer.byteLength(html)} bytes`,
 );

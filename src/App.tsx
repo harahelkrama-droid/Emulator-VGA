@@ -70,18 +70,22 @@ export default function App() {
     }, 60);
   };
 
-  const handleDownloadGitHubHtml = () => {
-    const html = buildStandaloneGitHubHtml();
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'index.html';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    notify('index.html atualizado gerado para o repositório GitHub.');
+  const handleDownloadGitHubHtml = async () => {
+    try {
+      const html = await buildStandaloneGitHubHtml();
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify('index.html atualizado gerado para o repositório GitHub.');
+    } catch (error) {
+      notify((error as Error).message || 'Não foi possível gerar o HTML standalone.');
+    }
   };
 
   const handleDownloadGitHubZip = async () => {
@@ -95,7 +99,7 @@ export default function App() {
         'assets/Super Metroid.png',
       ];
       const entries: ZipFileEntry[] = [
-        { name: 'index.html', data: buildStandaloneGitHubHtml() },
+        { name: 'index.html', data: await buildStandaloneGitHubHtml() },
       ];
       const fetched = await Promise.all(
         staticFiles.map(async (name) => {

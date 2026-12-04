@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Cpu, Database, Gamepad2, ListChecks,
-  Wrench, Map as MapIcon, Maximize2, Power, RotateCcw, Save, Shield, Square, Swords, Timer, Video, X } from 'lucide-react';
+  Wrench, Map as MapIcon, Maximize2, Power, RotateCcw, Save, Shield, Swords, Timer, X } from 'lucide-react';
 import {
   captureGameFrame,
-  findGameCanvas,
   getEmulatorGameManager,
   isEmulatorReady,
   mountEmulator,
@@ -13,31 +12,17 @@ import {
   setHeldGameInputs,
 } from '../lib/emulatorBridge';
 import { askGemini, askOllama } from '../lib/externalAI';
-import {
-  RECORD_FPS,
-  decideCaptureToggle,
-  buildRecordingFileName,
-  describeRecordingLength,
-  downloadRecordedVideo,
-  formatRecordingClock,
-  formatRecordingSize,
-  shouldAutoStop,
-  startScreenRecording,
-  type RecordingSession,
-} from '../lib/screenRecorder';
 import { LocalVisionAgent } from '../lib/localVisionAI';
-import { clearAIKnowledge, getSaveSummary, readAIKnowledge, readSaveSlot, upsertAIKnowledge, writeSaveSlot } from '../lib/saveDb';
+import { useSaveStates } from '../hooks/useSaveStates';
 import { invalidateRamCache } from '../lib/emulatorBridge';
-import { readMetroidWram } from '../lib/snesWram';
+import { readMetroidWram, setSnesRomHeader } from '../lib/snesWram';
 import type {
   AIAction,
   AIEngine,
   AIKey,
   AIProfile,
   AIStatusSnapshot,
-  EncounterKnowledgeRecord,
   GameItem,
-  SaveSlotSummary,
 } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -100,6 +85,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const previewTempCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewImgDataRef = useRef<ImageData | null>(null);
   const agentRef = useRef<LocalVisionAgent>(new LocalVisionAgent());
+  const saveStates = useSaveStates(game.file, onNotify, () => agentRef.current.noteSaveStateLoaded());
+  const { slots, pendingOverwriteSlot, setPendingOverwriteSlot, knowledgeLog, setKnowledgeLog, refreshSlots, loadKnowledge, saveSlot: performSaveSlot, loadSlot: performLoadSlot, addKnowledge, clearKnowledge } = saveStates;
   const aiLoopStopRef = useRef<{ active: boolean; controller: AbortController | null }>({
     active: false,
     controller: null,
@@ -122,11 +109,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
   const [footMessage, setFootMessage] = useState('Inicializando núcleo do emulador…');
-  const [slots, setSlots] = useState<[SaveSlotSummary, SaveSlotSummary]>([
-    { slot: 1, savedAt: null, byteLength: 0 },
-    { slot: 2, savedAt: null, byteLength: 0 },
-  ]);
-  const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
 
   // IA State
@@ -166,41 +148,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       /* JSON corrompido: o ledger ignora e o agente aprende de novo do zero */
     }
   }, []);
-  const [knowledgeLog, setKnowledgeLog] = useState<EncounterKnowledgeRecord[]>([]);
   const [showArmorDetails, setShowArmorDetails] = useState(true);
   const [aiCautionApproved, setAiCautionApproved] = useState(false);
   const [aiPromptQuestion, setAiPromptQuestion] = useState<string | null>(null);
 
-  // ── gravação de tela da sessão da IA ────────────────────────────────────────────────
-  // `MediaRecorder` em cima do canvas do jogo (ver `src/lib/screenRecorder.ts`): grava em janela,
-  // sem seletor de tela e sem fullscreen, porque a fonte já é um canvas nosso.
-  const [recording, setRecording] = useState(false);
-  const [recClockMs, setRecClockMs] = useState(0);
-  const [recBytes, setRecBytes] = useState(0);
-  const [recError, setRecError] = useState<string | null>(null);
-  const [pendingVideo, setPendingVideo] = useState<{
-    blob: Blob;
-    url: string;
-    name: string;
-    ms: number;
-    bytes: number;
-    mime: string | null;
-    autoStopped: boolean;
-  } | null>(null);
-  const recSessionRef = useRef<RecordingSession | null>(null);
-  const recPendingUrlRef = useRef<string | null>(null);
-
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
 
-  const refreshSlots = async () => {
-    try {
-      const summary = await getSaveSummary(game.file);
-      setSlots(summary);
-    } catch {
-      // Ignore
-    }
-  };
+
 
   useEffect(() => {
     const syncLayout = () => {
@@ -298,14 +253,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         if (!res.ok || !res.arrayBuffer) return;
         const buf = new Uint8Array(await res.arrayBuffer());
         if (buf.length < 0x8000) return;
-        const header = new TextDecoder('latin1')
-          .decode(buf.subarray(0x7fc0, 0x7fd8))
-          .replace(/\0/g, '')
-          .toUpperCase();
-        const profile: 'vanilla' | 'xfusion' = header.includes('SNESFOREVER') ? 'xfusion' : 'vanilla';
-        if (!cancelled) {
-          setRomProfile(profile);
-          agentRef.current.setCompletionProfile(profile);
+        const detected = setSnesRomHeader(buf);
+        if (!cancelled && detected) {
+          setRomProfile(detected);
+          agentRef.current.setCompletionProfile(detected);
         }
       } catch {
         /* ROM grande/CORS: segue com vanilla, nada quebra */
@@ -320,7 +271,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setReady(false);
     setFootMessage('Inicializando núcleo do emulador…');
     refreshSlots();
-    void readAIKnowledge(game.file).then(setKnowledgeLog);
+    void loadKnowledge();
 
     if (!mountRef.current) return;
     let disposed = false;
@@ -370,56 +321,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       if (cleanupEmu) cleanupEmu();
     };
   }, [game.file]);
-
-  const performSaveSlot = async (slot: 1 | 2, force = false) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
-    }
-    const existing = await readSaveSlot(game.file, slot);
-    if (existing && !force) {
-      setPendingOverwriteSlot(slot);
-      return;
-    }
-    setPendingOverwriteSlot(null);
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.getState !== 'function') {
-      onNotify('Núcleo sem suporte a save state.');
-      return;
-    }
-    const resolvedState = await Promise.resolve(gm.getState());
-    if (!resolvedState) {
-      onNotify('Nenhum dado retornado para salvar.');
-      return;
-    }
-    const bytes = resolvedState instanceof Uint8Array ? resolvedState : new Uint8Array(resolvedState);
-    await writeSaveSlot(game.file, slot, bytes);
-    await refreshSlots();
-    onNotify(`Slot ${slot} salvo neste navegador.`);
-  };
-
-  const performLoadSlot = async (slot: 1 | 2) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
-    }
-    const saved = await readSaveSlot(game.file, slot);
-    if (!saved) {
-      onNotify(`O slot ${slot} está vazio.`);
-      return;
-    }
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.loadState !== 'function') {
-      onNotify('Núcleo sem suporte para carregar save state.');
-      return;
-    }
-    const bytes = saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state);
-    await gm.loadState(bytes);
-    // regra do usuário: logo depois de carregar um Save o agente pode abrir o menu (mapa)
-    // para reposicionar o plano — sem esperar a janela de 3 minutos do load do jogo.
-    agentRef.current.noteSaveStateLoaded();
-    onNotify(`Slot ${slot} carregado.`);
-  };
 
   const drawPreviewFrame = (rgba: Uint8ClampedArray, w: number, h: number) => {
     const pv = previewCanvasRef.current;
@@ -515,7 +416,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         setAiStatusText(aiEngine === 'local-vision' ? 'Jogando (Local Sem API)' : `Ativa (${aiEngine})`);
         if (action.snapshot) {
           setSnapshot(action.snapshot);
-          // grava o caderno quando o número de correções muda (barato, sem escrever a 60 Hz)
+          // persiste o caderno quando o número de correções muda (sem escrita por frame)
           const n = action.snapshot.mapExploration?.corrections?.length ?? 0;
           if (aiEngine === 'local-vision' && n !== selfFixCountRef.current) {
             selfFixCountRef.current = n;
@@ -529,10 +430,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         if (action.learnedKnowledge && action.learnedKnowledge.length > 0) {
           for (const entry of action.learnedKnowledge) {
             try {
-              const updated = await upsertAIKnowledge(game.file, entry);
-              setKnowledgeLog(updated);
+              await addKnowledge(entry);
             } catch {
-              // Ignora erro pontual de gravação
+              // Ignora falha pontual de persistência
             }
           }
         }
@@ -622,122 +522,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     });
   };
 
-  const clearPendingVideo = () => {
-    if (recPendingUrlRef.current) URL.revokeObjectURL(recPendingUrlRef.current);
-    recPendingUrlRef.current = null;
-    setPendingVideo(null);
-  };
-
-  const stopRecording = async (autoStopped = false) => {
-    const session = recSessionRef.current;
-    recSessionRef.current = null;
-    setRecording(false);
-    if (!session) return;
-    const rec = await session.stop(autoStopped);
-    if (rec.blob.size === 0) {
-      // aconteceu no teste manual: parar antes do primeiro `timeslice` entrega 0 bytes, e um
-      // arquivo de 0 B salvo na área de trabalho parece "o gravador está quebrado"
-      setRecError('A gravação terminou sem nenhum quadro. O núcleo precisa estar rodando (jogo iniciado).');
-      return;
-    }
-    const url = URL.createObjectURL(rec.blob);
-    recPendingUrlRef.current = url;
-    setPendingVideo({
-      blob: rec.blob,
-      url,
-      ms: rec.ms,
-      bytes: rec.bytes,
-      mime: rec.mime,
-      autoStopped: rec.autoStopped,
-      name: buildRecordingFileName({ gameTitle: game.title, engineLabel: aiEngine, at: new Date(), mime: rec.mime }),
-    });
-  };
-
-  /** descarta sem perguntar (reiniciar jogo, fechar o player, desmontar) */
-  const abortRecording = () => {
-    const session = recSessionRef.current;
-    recSessionRef.current = null;
-    setRecording(false);
-    session?.cancel();
-  };
-
-  const startRecording = () => {
-    if (!ready) {
-      onNotify('Aguarde o jogo iniciar antes de gravar a tela.');
-      return;
-    }
-    setRecError(null);
-    clearPendingVideo();
-    try {
-      const session = startScreenRecording(findGameCanvas(), { fps: RECORD_FPS });
-      recSessionRef.current = session;
-      setRecClockMs(0);
-      setRecBytes(0);
-      setRecording(true);
-    } catch (err) {
-      const message = (err as Error).message;
-      setRecError(message);
-      onNotify(`Gravação indisponível: ${message}`);
-    }
-  };
-
-  // relógio da gravação + o teto de 15 min (o blob vive na memória da aba)
-  useEffect(() => {
-    if (!recording) return;
-    const t = window.setInterval(() => {
-      const session = recSessionRef.current;
-      if (!session) return;
-      const elapsed = performance.now() - session.startedAt;
-      setRecClockMs(elapsed);
-      setRecBytes(session.bytesSoFar());
-      if (shouldAutoStop(elapsed)) void stopRecording(true);
-    }, 250);
-    return () => window.clearInterval(t);
-    // dependências de propósito: só `recording`. O relógio lê a sessão pelo ref, então o intervalo
-    // não precisa ser recriado a cada render (e recriar custaria um `setInterval` por tick de IA).
-  }, [recording]);
-
-  // desmontar (fechar o player / trocar de jogo) nunca pode deixar um recorder nem um objectURL
-  // pendurados: o recorder prende o stream do canvas e o blob fica na memória até o refresh
-  useEffect(
-    () => () => {
-      recSessionRef.current?.cancel();
-      recSessionRef.current = null;
-      if (recPendingUrlRef.current) URL.revokeObjectURL(recPendingUrlRef.current);
-      recPendingUrlRef.current = null;
-    },
-    [],
-  );
-
-  const savePendingVideo = () => {
-    const video = pendingVideo;
-    if (!video) return;
-    downloadRecordedVideo(video.blob, video.name);
-    onNotify(`Vídeo salvo como ${video.name}`);
-    clearPendingVideo();
-  };
-
-  /** o botão único: grava a tomada e liga a IA no mesmo clique; o próximo clique para o vídeo */
-  const toggleRecordingAndAi = () => {
-    const decision = decideCaptureToggle({ ready, recording, aiActive });
-    if (decision.action === 'blocked') {
-      onNotify(decision.reason);
-      return;
-    }
-    if (decision.action === 'stop') {
-      void stopRecording();
-      return;
-    }
-    startRecording();
-    // a IA só entra se a gravação de fato começou: sem stream não há tomada, e deixar a IA jogar
-    // "para nada" é pior do que não começar
-    if (decision.startAi && recSessionRef.current) {
-      void startAILoop(aiCautionApproved, false);
-    } else {
-      onNotify(decision.reason);
-    }
-  };
-
   const startAILoop = async (cautionAlreadyApproved = aiCautionApproved, openFullscreen = true) => {
     if (!ready) {
       onNotify('Aguarde o jogo iniciar antes de ativar a IA.');
@@ -784,9 +568,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
   const handleRestartGame = () => {
     if (!ready) return;
-    // reiniciar no meio de uma tomada não tem sentido: o frame some e o restante do blob seria
-    // só lixo. Descarta em vez de perguntar (a pessoa pediu o reinício, não o vídeo).
-    abortRecording();
     stopAI();
     agentRef.current.reset();
     setSnapshot(null);
@@ -813,38 +594,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* O botão de gravação mora AQUI, no cabeçalho, e não na fileira dos slots: é o único
-              controle que precisa estar ao alcance de um clique no meio de uma partida — rolar até
-              embaixo para parar a gravação custaria o resto da tomada. */}
-          <button
-            type="button"
-            disabled={!ready && !recording}
-            title={
-              recording
-                ? 'Para a gravação e pergunta se deseja salvar o vídeo (a IA continua jogando)'
-                : 'Começa a gravar o canvas do jogo e liga a IA no mesmo clique — na janela, sem seletor de tela. Trocar de aba no meio deixa o vídeo picotado.'
-            }
-            onClick={toggleRecordingAndAi}
-            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-              recording
-                ? 'border-[#fca5a5]/60 bg-[#ef4444]/20 text-[#fecaca] hover:border-[#fca5a5]'
-                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
-            }`}
-          >
-            {recording ? <Square className="h-4 w-4" /> : <Video className="h-4 w-4" />}
-            {recording ? `Parar gravação · ${formatRecordingClock(recClockMs)} · ${formatRecordingSize(recBytes)}` : 'Gravar IA jogando'}
-          </button>
-
-          {recording ? (
-            <span
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#fca5a5]/40 bg-[#1c1424] px-2.5 font-mono-data text-[11px] whitespace-nowrap text-[#fecaca]"
-              title="Enquanto isto estiver aceso, o canvas do jogo está sendo gravado"
-            >
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[#ef4444]" />
-              REC {formatRecordingClock(recClockMs)}
-            </span>
-          ) : null}
-
           <button
             type="button"
             onClick={() => setShowTouchPad((v) => !v)}
@@ -953,7 +702,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             disabled={!ready}
-            onClick={() => (aiActive ? stopAI() : startAILoop(aiCautionApproved, !recording))}
+            onClick={() => (aiActive ? stopAI() : startAILoop(aiCautionApproved, true))}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-bold whitespace-nowrap transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
               aiActive
                 ? 'bg-[#f59e0b] text-[#111827]'
@@ -961,7 +710,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             }`}
           >
             <Cpu className="h-4 w-4" />
-            {aiActive ? 'Pausar IA' : recording ? 'Jogar com IA (na janela)' : 'Jogar com IA (Tela cheia)'}
+            {aiActive ? 'Pausar IA' : 'Jogar com IA (Tela cheia)'}
           </button>
         </div>
       </div>
@@ -988,57 +737,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               Cancelar
             </button>
           </div>
-        </div>
-      )}
-
-      {/* A gravação PARA e pergunta. Não salvar sozinho porque o usuário pode querer ver antes, e
-          o blob já está na memória da aba — salvar é só um download, descartar libera a RAM. */}
-      {pendingVideo && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#24314a] bg-[#172033] px-4 py-3 text-xs sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <video
-              src={pendingVideo.url}
-              controls
-              muted
-              playsInline
-              className="h-16 w-auto shrink-0 rounded-md border border-[#24314a] bg-black"
-            />
-            <span className="text-[#eef3fb]">
-              Gravação parada: {describeRecordingLength(pendingVideo.ms)} · {formatRecordingSize(pendingVideo.bytes)}
-              {' · '}{pendingVideo.mime?.includes('mp4') ? 'MP4' : 'WebM'}
-              {pendingVideo.autoStopped ? ' · cortada no limite de 15 min' : ''}. Deseja salvar o vídeo?
-            </span>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={savePendingVideo}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#6ee7b7] px-3 font-bold whitespace-nowrap text-[#07151a]"
-            >
-              <Save className="h-3.5 w-3.5" />
-              Salvar vídeo
-            </button>
-            <button
-              type="button"
-              onClick={clearPendingVideo}
-              className="min-h-[36px] rounded-lg border border-[#24314a] bg-[#111827] px-3 font-semibold whitespace-nowrap text-[#eef3fb]"
-            >
-              Descartar
-            </button>
-          </div>
-        </div>
-      )}
-
-      {recError && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#24314a] bg-[#1c1424] px-4 py-3 text-xs sm:px-5">
-          <span className="text-[#fecaca]">{recError}</span>
-          <button
-            type="button"
-            onClick={() => setRecError(null)}
-            className="min-h-[36px] rounded-lg border border-[#24314a] bg-[#111827] px-3 font-semibold text-[#eef3fb]"
-          >
-            Entendi
-          </button>
         </div>
       )}
 
@@ -1819,8 +1517,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               <button
                 type="button"
                 onClick={async () => {
-                  await clearAIKnowledge(game.file);
-                  setKnowledgeLog([]);
+                  await clearKnowledge();
                   onNotify('Banco de conhecimento da IA limpo para este jogo.');
                 }}
                 className="min-h-[32px] rounded-lg border border-[#24314a] bg-[#111827] px-2.5 text-[11px] font-semibold text-[#94a3bf] whitespace-nowrap hover:border-[#3c5078] hover:text-[#eef3fb]"

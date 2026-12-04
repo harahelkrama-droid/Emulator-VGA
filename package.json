@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
+    "build": "vite build && vite build --config vite.config.standalone.ts && mkdir -p dist/standalone-export && cp dist-standalone/index.html dist/standalone-export/index.html && node scripts/checkStandaloneBundle.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
@@ -13,17 +13,16 @@
     "check:agent": "tsx scripts/bossAgentSim.ts",
     "check:map": "tsx scripts/mapCheck.ts",
     "check:nav": "tsx scripts/mapAgentSim.ts",
-    "check:all": "tsx scripts/guardianCheck.ts && tsx scripts/bossCodexCheck.ts && tsx scripts/mapCheck.ts && tsx scripts/selfFixCheck.ts && tsx scripts/metroidEscortCheck.ts && tsx scripts/bossAgentSim.ts && tsx scripts/recorderCheck.ts && tsx scripts/mapAgentSim.ts && tsx scripts/spatialGuardCheck.ts && tsx scripts/spatialSim.ts && tsx scripts/standaloneGuardCheck.ts",
+    "check:all": "tsx scripts/guardianCheck.ts && tsx scripts/bossCodexCheck.ts && tsx scripts/mapCheck.ts && tsx scripts/selfFixCheck.ts && tsx scripts/metroidEscortCheck.ts && tsx scripts/bossAgentSim.ts && tsx scripts/mapAgentSim.ts && tsx scripts/spatialGuardCheck.ts && tsx scripts/spatialSim.ts",
     "check:selffix": "tsx scripts/selfFixCheck.ts",
     "check:escort": "tsx scripts/metroidEscortCheck.ts",
     "check:guardian": "tsx scripts/guardianCheck.ts",
-    "check:recorder": "tsx scripts/recorderCheck.ts",
     "check:spatial": "tsx scripts/spatialGuardCheck.ts",
     "check:spatial-sim": "tsx scripts/spatialSim.ts",
-    "check:standalone-guard": "tsx scripts/standaloneGuardCheck.ts",
+    "check:standalone-guard": "npm run check:standalone",
     "check:playtest": "GAME_MINUTES=5 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out3 tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out3",
-    "sync:standalone": "node scripts/syncStandaloneRecorder.mjs",
-    "check:standalone": "node scripts/syncStandaloneRecorder.mjs --check"
+    "check:scenarios": "tsx playtest/runScenarios.ts",
+    "check:standalone": "node scripts/checkStandaloneBundle.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -46,6 +45,7 @@
     "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

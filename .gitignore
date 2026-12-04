@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-standalone/
 coverage/
 .DS_Store
 Thumbs.db
@@ -24,4 +25,6 @@ image-search/
 # `git add -f`; o resto fica local. Os scripts exigem os pacotes do core, que NÃO são
 # dependência do app: `npm i --no-save romdev-core-host@0.14.1 romdev-platform-snes@0.12.2`.
 playtest/out*/
+playtest/scenarios/*.state
+playtest/scenario-results/
 playtest/*.log

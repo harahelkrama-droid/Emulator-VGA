@@ -104,8 +104,7 @@ export function ensureWebGLPreserveBuffer(): void {
 
 /**
  * O `<canvas>` do jogo dentro do nosso palco. O EmulatorJS cria mais de um (barra de menu, preview
- * de slot), então o critério é a maior área visível — é o mesmo canvas de onde a IA lê o quadro, e
- * é ele que o `MediaRecorder` grava (ver `src/lib/screenRecorder.ts`).
+ * de slot), então o critério é a maior área visível — é o mesmo canvas de onde a IA lê o quadro.
  */
 export function findGameCanvas(): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
