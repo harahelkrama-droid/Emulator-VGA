@@ -7,6 +7,8 @@ interface EJSGameManager {
   simulateInput?: (player: number, index: number, value: number) => void;
   toggleMainLoop?: (running: number) => void;
   restart?: () => void;
+  toggleFastForward?: (active: number) => void;
+  setFastForwardRatio?: (ratio: number) => void;
 }
 
 interface EJSEmulatorInstance {
@@ -121,6 +123,23 @@ export function isEmulatorReady(): boolean {
   return Boolean(gm && typeof gm.getState === 'function' && window.EJS_emulator?.started);
 }
 
+/**
+ * Turbo do núcleo (RetroArch/EmulatorJS). Usado só durante cutscene/briefing para o jogo
+ * passar em 3x até o menu; fora da cutscene volta a 1x, senão a IA atropela as opções do
+ * menu de idioma/dificuldade. `null` ou <=1 desliga.
+ */
+export function setEmulatorFastForward(multiplier: number | null): void {
+  const gm = getEmulatorGameManager();
+  if (!gm) return;
+  const ratio = multiplier && multiplier > 1 ? multiplier : 0;
+  if (ratio > 0) {
+    if (typeof gm.setFastForwardRatio === 'function') gm.setFastForwardRatio(ratio);
+    if (typeof gm.toggleFastForward === 'function') gm.toggleFastForward(1);
+    return;
+  }
+  if (typeof gm.toggleFastForward === 'function') gm.toggleFastForward(0);
+}
+
 export function releaseAllGameInputs(): void {
   for (const key of currentHeldKeys) {
     sendGameInput(key, false);
@@ -195,6 +214,7 @@ export function primeRamCacheAfterStateChange(): void {
 
 export function destroyEmulator(): void {
   releaseAllGameInputs();
+  setEmulatorFastForward(null);
   try {
     const emu = window.EJS_emulator;
     if (emu) {

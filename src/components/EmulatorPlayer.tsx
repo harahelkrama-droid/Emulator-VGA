@@ -9,6 +9,7 @@ import {
   mountEmulator,
   releaseAllGameInputs,
   restartEmulatorGame,
+  setEmulatorFastForward,
   setHeldGameInputs,
 } from '../lib/emulatorBridge';
 import { askGemini, askOllama } from '../lib/externalAI';
@@ -56,6 +57,7 @@ const DIFFICULTY_OPTIONS = [
 
 const ENGINE_STORAGE = 'retroplay_ai_engine_v2';
 const PROFILE_STORAGE = 'retroplay_ai_profile_v2';
+const DIFFICULTY_STORAGE = 'retroplay_ai_difficulty_v1';
 const GEMINI_KEY_STORAGE = 'retroplay_gemini_api_key';
 /**
  * Caderno de autocorreções da IA (threshold de lava derivado do frame, custo de perigo, cor
@@ -110,6 +112,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     intervalMs: 125,
   });
   const previewSkipRef = useRef(0);
+  // ratio atual do turbo do núcleo (3 na cutscene, null em jogo/menu); evita reenviar o
+  // comando a cada tick e permite desligar no stop da IA
+  const fastForwardRef = useRef<number | null>(null);
 
   const [ready, setReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -135,7 +140,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     if (saved === 'rpg' || saved === 'action') return saved;
     return /pok[eé]mon|rpg|zelda|final fantasy/i.test(game.title) ? 'rpg' : 'action';
   });
-  const [targetDiff, setTargetDiff] = useState<string>(DIFFICULTY_OPTIONS[0]);
+  const [targetDiff, setTargetDiff] = useState<string>(() => {
+    const saved = localStorage.getItem(DIFFICULTY_STORAGE);
+    // Fácil é o padrão e fica lembrado entre sessões: é o que a IA escolhe no menu.
+    return saved && DIFFICULTY_OPTIONS.includes(saved) ? saved : 'Easy / Fácil';
+  });
   const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem(GEMINI_KEY_STORAGE) || '');
   const [aiStatusText, setAiStatusText] = useState('Pronta (Sem API)');
   const [aiLastKeys, setAiLastKeys] = useState<string>('—');
@@ -253,6 +262,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     }
   };
 
+  // Turbo só na cutscene: liga 3x para o jogo passar rápido até o menu e desliga ao chegar
+  // nele, senão a IA escolhe idioma/dificuldade com o menu girando rápido demais.
+  const applyFastForward = (multiplier: number | null) => {
+    if (fastForwardRef.current === multiplier) return;
+    fastForwardRef.current = multiplier;
+    setEmulatorFastForward(multiplier);
+  };
+
   const stopAI = () => {
     aiLoopStopRef.current.active = false;
     cancelAnimationFrame(aiPumpRef.current.raf);
@@ -262,6 +279,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       aiLoopStopRef.current.controller = null;
     }
     releaseAllGameInputs();
+    applyFastForward(null);
     setAiActive(false);
     setAiStatusText(aiEngine === 'local-vision' ? 'Pronta (Sem API)' : 'Pausada');
   };
@@ -482,6 +500,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           aiLoopStopRef.current.controller = null;
         }
 
+        // Cutscene em 3x (RetroArch fast-forward); jogo/menu ficam em 1x. Só a IA local
+        // devolve snapshot.mode, então engines externos simplesmente não usam turbo.
+        applyFastForward(action.snapshot?.mode === 'CUTSCENE' ? 3 : null);
+
         if (!aiLoopStopRef.current.active) return { delayMs: 0, stop: true };
 
         const keysToHold: AIKey[] = action.keys && action.keys.length > 0 ? action.keys : [action.key];
@@ -554,6 +576,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         setAiStatusText(`Erro: ${error.message.slice(0, 48)}`);
         setAiReason(error.message);
         releaseAllGameInputs();
+        applyFastForward(null);
         aiLoopStopRef.current.active = false;
         setAiActive(false);
         onNotify(`IA parou após ${consecutiveAiErrors.current} falhas seguidas. Clique para reiniciar.`);
@@ -1195,7 +1218,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               <span>Dificuldade alvo</span>
               <select
                 value={targetDiff}
-                onChange={(e) => setTargetDiff(e.target.value)}
+                onChange={(e) => {
+                  setTargetDiff(e.target.value);
+                  localStorage.setItem(DIFFICULTY_STORAGE, e.target.value);
+                }}
                 className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#111827] px-2.5 text-xs font-medium text-[#eef3fb]"
               >
                 {DIFFICULTY_OPTIONS.map((opt) => (
@@ -1213,9 +1239,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 localStorage.setItem(ENGINE_STORAGE, 'local-vision');
                 setAiStatusText('Pronta (Sem API)');
                 handleProfileChange('action');
-                setTargetDiff('Super / Super Fácil');
+                setTargetDiff('Easy / Fácil');
+                localStorage.setItem(DIFFICULTY_STORAGE, 'Easy / Fácil');
                 onNotify(
-                  'Modo Fácil + IA Pro: sem API, escolhe Português e Super/Fácil no menu e agora pula as cutscenes mais rápido.',
+                  'Modo Fácil + IA Pro: sem API, escolhe Português e Fácil no menu e passa as cutscenes em 3x.',
                 );
               }}
               className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/40 bg-[#6ee7b7]/10 px-3 font-semibold text-[#6ee7b7] whitespace-nowrap hover:border-[#6ee7b7]/70"
