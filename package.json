@@ -22,6 +22,7 @@
     "check:spatial-sim": "tsx scripts/spatialSim.ts",
     "check:standalone-guard": "npm run check:standalone",
     "check:playtest": "GAME_MINUTES=5 SNAPSHOT_EVERY=0 OUT_DIR=playtest/out3 tsx playtest/aiPlaytest.ts && node playtest/analyze.mjs playtest/out3",
+    "check:scenarios": "tsx playtest/runScenarios.ts",
     "check:standalone": "node scripts/checkStandaloneBundle.mjs"
   },
   "dependencies": {

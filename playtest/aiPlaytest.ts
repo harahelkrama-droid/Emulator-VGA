@@ -27,6 +27,7 @@ import { LibretroHost } from 'romdev-core-host';
 import * as snesPlatform from 'romdev-platform-snes';
 import { LocalVisionAgent, shouldMorphAtSideDoorThreshold, shouldMorphToEnterSideDoor, shouldPrepareMorphForSideDoor } from '../src/lib/localVisionAI';
 import { readMetroidWram } from '../src/lib/snesWram';
+import { invalidateRamCache } from '../src/lib/emulatorBridge';
 import type { AIAction, AIKey, CapturedFrame } from '../src/types/emulator';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -36,6 +37,7 @@ const FRAMES_DIR = path.join(OUT_DIR, 'frames');
 fs.mkdirSync(FRAMES_DIR, { recursive: true });
 
 const GAME_MINUTES = Number(process.env.GAME_MINUTES || 25);
+const INITIAL_STATE_PATH = process.env.INITIAL_STATE_PATH ? path.resolve(process.env.INITIAL_STATE_PATH) : null;
 const FRAME_MS = 1000 / 60;
 const TARGET_FRAMES = Math.round(GAME_MINUTES * 60 * 60);
 const SNAPSHOT_EVERY = Number(process.env.SNAPSHOT_EVERY || 1800); // ~30 s of game time
@@ -54,6 +56,15 @@ const TARGET_DIFF = process.env.TARGET_DIFF || 'Super / Super Fácil';
 const host = new LibretroHost({ log: () => {} });
 await host.loadCore(snesPlatform.core.jsPath, snesPlatform.core.wasmPath);
 await host.loadMedia({ platform: 'snes', path: ROM });
+if (INITIAL_STATE_PATH) {
+  if (!fs.existsSync(INITIAL_STATE_PATH)) throw new Error(`INITIAL_STATE_PATH não encontrado: ${INITIAL_STATE_PATH}`);
+  const stateBytes = new Uint8Array(fs.readFileSync(INITIAL_STATE_PATH));
+  if (stateBytes.byteLength === 0) throw new Error(`Save state vazio: ${INITIAL_STATE_PATH}`);
+  // @ts-ignore - a API libretro do host aceita o estado binário bruto do core.
+  await host.loadState(stateBytes);
+  invalidateRamCache();
+  process.stdout.write(`Save state carregado: ${INITIAL_STATE_PATH} (${stateBytes.byteLength} bytes)\n`);
+}
 
 // the app now captures at the core's native size (see CAPTURE_W in emulatorBridge): the
 // 240x160 letterbox used to burn 29/28 columns of black into the analysis grid (finding F10).
@@ -221,6 +232,7 @@ const runLog: Record<string, unknown> = {
   profile: AI_PROFILE,
   targetDifficulty: TARGET_DIFF,
   targetGameMinutes: GAME_MINUTES,
+  initialState: INITIAL_STATE_PATH ? path.basename(INITIAL_STATE_PATH) : null,
   capture: `${CAPTURE_W}x${CAPTURE_H} letterboxed from 256x224`,
 };
 
@@ -228,7 +240,7 @@ emitEvent({ kind: 'RUN_START', ...runLog });
 
 let tick = 0;
 let decisionMsTotal = 0;
-let phase: 'MENU_AGENT' | 'MENU_SCRIPTED' | 'RUN' = 'MENU_AGENT';
+let phase: 'MENU_AGENT' | 'MENU_SCRIPTED' | 'RUN' = INITIAL_STATE_PATH ? 'RUN' : 'MENU_AGENT';
 
 // Optional route trace for reproducing pathfinder decisions from a live WRAM room snapshot.
 // Enable with DEBUG_PATH_ROOM_ID=<decimal room id> and an optional tick interval.
@@ -586,6 +598,7 @@ while (frameIdx < TARGET_FRAMES) {
     stuck: snap?.interaction?.stuckInRoomTicks ?? 0,
     rooms: mapx?.roomsExplored ?? 0,
     boss: boss ? `${boss.bossName}/${boss.role}/${boss.ammoLabel}${boss.windowOpen ? '/WIN' : ''}/dmg${boss.damageDealt}` : null,
+    bossHpTotal: boss && wram?.valid ? wram.enemies.reduce((sum, enemy) => sum + enemy.hp, 0) : null,
     cd: wram?.valid && wram.countdownActive ? wram.countdownSeconds : null,
   };
   jsonlBuf += JSON.stringify(rec) + '\n';
