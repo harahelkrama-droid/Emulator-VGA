@@ -28,7 +28,7 @@ import {
 import { LocalVisionAgent } from '../lib/localVisionAI';
 import { clearAIKnowledge, getSaveSummary, readAIKnowledge, readSaveSlot, upsertAIKnowledge, writeSaveSlot } from '../lib/saveDb';
 import { invalidateRamCache } from '../lib/emulatorBridge';
-import { readMetroidWram } from '../lib/snesWram';
+import { readMetroidWram, setSnesRomHeader } from '../lib/snesWram';
 import type {
   AIAction,
   AIEngine,
@@ -298,14 +298,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         if (!res.ok || !res.arrayBuffer) return;
         const buf = new Uint8Array(await res.arrayBuffer());
         if (buf.length < 0x8000) return;
-        const header = new TextDecoder('latin1')
-          .decode(buf.subarray(0x7fc0, 0x7fd8))
-          .replace(/\0/g, '')
-          .toUpperCase();
-        const profile: 'vanilla' | 'xfusion' = header.includes('SNESFOREVER') ? 'xfusion' : 'vanilla';
-        if (!cancelled) {
-          setRomProfile(profile);
-          agentRef.current.setCompletionProfile(profile);
+        const detected = setSnesRomHeader(buf);
+        if (!cancelled && detected) {
+          setRomProfile(detected);
+          agentRef.current.setCompletionProfile(detected);
         }
       } catch {
         /* ROM grande/CORS: segue com vanilla, nada quebra */

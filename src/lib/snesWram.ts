@@ -1,5 +1,13 @@
 import type { AIKey, ArmorAnalysis, EquipmentPieceStatus } from '../types/emulator';
 import { getEmulatorGameManager, readEmulatorRam } from './emulatorBridge';
+import { SUPER_METROID_PROFILE as P, detectSnesRomHeader, type SupportedSnesRom } from './profiles/superMetroidProfile';
+
+export { detectSnesRomHeader };
+let detectedRomProfile: SupportedSnesRom | null = null;
+export function setSnesRomHeader(romBytes: Uint8Array): SupportedSnesRom | null {
+  detectedRomProfile = detectSnesRomHeader(romBytes)?.profile ?? null;
+  return detectedRomProfile;
+}
 
 export interface EnemyInfo {
   slot: number;
@@ -430,7 +438,7 @@ function buildArmorAnalysis(
  *     completa do estado é o item mais caro do laço e as posições/HP não mudam entre dois frames.
  */
 export async function readMetroidWram(ttlMs = 0): Promise<MetroidWramSnapshot | null> {
-  if (window.EJS_core !== 'snes') return null;
+  if (window.EJS_core !== 'snes' || detectedRomProfile === null) return null;
   const gm = getEmulatorGameManager();
   if (!gm || typeof gm.getState !== 'function') return null;
 

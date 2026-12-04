@@ -377,3 +377,17 @@ export interface SaveSlotSummary {
   savedAt: number | null;
   byteLength: number;
 }
+
+export interface GameMemoryProfile {
+  gameState: number; roomId: number; areaIndex: number; roomWidth: number; roomHeight: number;
+  cameraX: number; cameraY: number; health: number; maxHealth: number; reserveEnergy: number;
+  reserveMax: number; reserveMode: number; missiles: number; maxMissiles: number; supers: number;
+  maxSupers: number; powerBombs: number; maxPowerBombs: number; selectedHudItem: number;
+  itemsEquipped: number; itemsMask: number; beamsEquipped: number; beamsMask: number;
+  samusX: number; samusY: number; pose: number; facingDir: number; menuScreen: number; menuCursor: number;
+  timerStatus: number; timerSeconds: number; timerMinutes: number;
+  controls: { shoot: number; jump: number; run: number; cancel: number; select: number; aimDown: number; aimUp: number };
+  enemyTable: { base: number; stride: number; count: number };
+  plmTable: { ids: number; blocks: number; args: number; count: number };
+  blockTypes: number; btsBytes: number;
+}
