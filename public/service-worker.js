@@ -1,6 +1,5 @@
-// v5: o shell mudou (fallback do index.html e o botão Gravar IA jogando na cópia leve), então
-// cache antigo tem de ser descartado — senão quem está offline continua com a cópia sem gravador.
-const CACHE_NAME = 'retroplay-offline-v5';
+// v6: o shell mudou com a remoção da gravação de tela; descarta páginas antigas em cache.
+const CACHE_NAME = 'retroplay-offline-v6';
 const APP_SHELL = [
   './',
   './index.html',
