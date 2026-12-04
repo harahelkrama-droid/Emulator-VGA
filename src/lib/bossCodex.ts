@@ -110,10 +110,21 @@ export interface BossSignature {
   minSpanY?: number;
   maxSpanX?: number;
   mobility?: 'STATIONARY' | 'ROAMING' | 'EITHER';
+  /** Deslocamento mínimo observado para validar um chefe que, por definição, se move. */
+  minMovedPx?: number;
   colorAtLeast?: Array<{ channel: SpriteChannel; min: number }>;
   colorBelow?: Array<{ channel: SpriteChannel; max: number }>;
   /** Entidades já classificadas pelo agente (X-Fusion). */
   entity?: string[];
+  /** Áreas canônicas onde o chefe existe (índice de área da WRAM). */
+  areas?: number[];
+  /** Salas canônicas onde o chefe existe (para hacks sem área confiável). */
+  rooms?: number[];
+  /**
+   * Assinatura visual sozinha não basta: sem prova de área/sala (ou cutscene), ela
+   * perde prioridade para o fallback genérico. Evita "todo tanque grande é Mother Brain".
+   */
+  requiresContext?: boolean;
 }
 
 export interface BossPhasePlan {
@@ -125,6 +136,8 @@ export interface BossPhasePlan {
   fromTicks?: number;
   /** Portão contextual: vence `fromHpPct` quando bate. */
   gate?: BossGate;
+  /** Fase só faz sentido com Super Mísseis na mochila (ex.: torres do Draygon). */
+  requiresSupers?: boolean;
   weakPoint:
     | 'ANY'
     | 'CHEST'
@@ -218,6 +231,12 @@ export interface BossObservation {
   coreExposed: boolean;
   /** Prólogo de Ceres: Power Suit ainda não reconstruído. */
   prologueState: boolean;
+  /** Sala atual (quando disponível) para validar assinaturas com `rooms`. */
+  roomId?: number;
+  /** Área atual (quando disponível) para validar assinaturas com `areas`. */
+  areaIndex?: number;
+  /** Há Super Mísseis disponíveis agora (undefined = desconhecido, não bloqueia). */
+  hasSupers?: boolean;
 }
 
 export interface LoadoutView {
@@ -629,13 +648,21 @@ export const BOSS_STRATEGIES: BossStrategy[] = [
     name: 'Draygon',
     encounter: 'Maridia (plataforma de coral)',
     source: 'guia estratégico · item 8',
-    signature: { minHp: 350, minSpanX: 18, minSpanY: 12, mobility: 'ROAMING', colorAtLeast: [{ channel: 'silverCyan', min: 0.03 }] },
+    signature: {
+      minHp: 350,
+      minSpanX: 18,
+      minSpanY: 12,
+      mobility: 'ROAMING',
+      minMovedPx: 6,
+      colorAtLeast: [{ channel: 'silverCyan', min: 0.03 }],
+    },
     special: { subTargets: 'DRAYGON_POWER_STATIONS', finisher: 'DRAYGON_GRAPPLE' },
     phases: [
       {
         id: 'cut-stations',
         label: 'Destruir as torres de energia',
         gate: 'STATIONS_UNDONE',
+        requiresSupers: true,
         weakPoint: 'ANY',
         ammo: ['SUPER_MISSILE', 'MISSILE', 'CHARGE_BEAM'],
         window: { kind: 'ALWAYS', label: 'torres são alvos fixos' },
@@ -748,6 +775,9 @@ export const BOSS_STRATEGIES: BossStrategy[] = [
       colorAtLeast: [{ channel: 'red', min: 0.02 }],
       // A paleta dela é vermelho/cinza: verde-limão significa Kraid, Spore Spawn ou Crocomire.
       colorBelow: [{ channel: 'yellowGreen', max: 0.06 }],
+      // Tourian. Sem esta prova, um tanque/prop grande de outra área não vira Mother Brain.
+      areas: [5],
+      requiresContext: true,
     },
     phases: [
       {
@@ -1080,13 +1110,44 @@ export function scoreSignature(strategy: BossStrategy, obs: BossObservation): nu
   if (typeof s.maxSpanX === 'number') score += obs.spanX <= s.maxSpanX ? 4 : -8;
 
   if (s.mobility === 'STATIONARY') score += obs.movedPx <= 6 ? 8 : -6;
-  if (s.mobility === 'ROAMING') score += obs.movedPx > 6 ? 8 : -6;
+  // Um chefe "ROAMING" parado é quase sempre um prop/tanque com silhueta parecida.
+  if (s.mobility === 'ROAMING') score += obs.movedPx > 6 ? 8 : -30;
   if (s.mobility === 'EITHER') score += 2;
+  if (typeof s.minMovedPx === 'number') {
+    score += obs.movedPx >= s.minMovedPx ? 6 : -20;
+  }
 
   if (s.colorAtLeast) score += colorScore(obs, s.colorAtLeast);
 
   if (s.colorBelow && obs.colors) {
     if (s.colorBelow.some(({ channel, max }) => (obs.colors?.[channel] ?? 0) > max)) score -= 8;
+  }
+
+  // Contexto de sala/área: silhueta e cor sozinhas confundem chefes de portes parecidos.
+  // Se a assinatura declara locais canônicos, fora deles ela perde prioridade.
+  let contextProven = false;
+  let contextContradicted = false;
+  if (s.areas && s.areas.length > 0 && typeof obs.areaIndex === 'number' && obs.areaIndex >= 0) {
+    if (s.areas.includes(obs.areaIndex)) {
+      score += 12;
+      contextProven = true;
+    } else {
+      score -= 18;
+      contextContradicted = true;
+    }
+  }
+  if (s.rooms && s.rooms.length > 0 && typeof obs.roomId === 'number' && obs.roomId > 0) {
+    if (s.rooms.includes(obs.roomId)) {
+      score += 18;
+      contextProven = true;
+    } else {
+      score -= 22;
+      contextContradicted = true;
+    }
+  }
+  if (s.requiresContext && !contextProven) {
+    // Sem prova de área/sala, a silhueta não pode ganhar de um chefe realmente móvel.
+    score -= contextContradicted ? 35 : obs.resumedAfterCutscene ? 20 : 35;
   }
 
   // Contextos que distinguem estratégias com assinatura parecida.
@@ -1154,11 +1215,18 @@ export function pickPhase(
   ticksInFight: number,
   obs: BossObservation,
 ): BossPhasePlan {
-  const gated = strategy.phases.find((p) => p.gate && p.gate !== 'ANY' && gateMatches(p.gate, obs));
+  const gated = strategy.phases.find(
+    (p) =>
+      p.gate &&
+      p.gate !== 'ANY' &&
+      gateMatches(p.gate, obs) &&
+      (p.requiresSupers !== true || obs.hasSupers !== false),
+  );
   if (gated) return gated;
   const fitting = strategy.phases.find(
     (p) =>
       gateMatches(p.gate, obs) &&
+      (p.requiresSupers !== true || obs.hasSupers !== false) &&
       (p.fromHpPct === undefined || hpPct > p.fromHpPct) &&
       (p.fromTicks === undefined || ticksInFight >= p.fromTicks),
   );
@@ -1434,12 +1502,41 @@ export function createFightMemory(strategyId: string, obs: BossObservation): Bos
 }
 
 /**
+ * Vínculo sala→estratégia é memória forte, mas não pode sobreviver a uma prova
+ * contextual contrária (ex.: Draygon vencido como "Mother Brain" na sala errada).
+ * Só rejeita quando a observação traz área/sala e ela contradiz a assinatura.
+ */
+function contextAllows(strategy: BossStrategy, obs: BossObservation): boolean {
+  const s = strategy.signature;
+  if (
+    s.areas &&
+    s.areas.length > 0 &&
+    typeof obs.areaIndex === 'number' &&
+    obs.areaIndex >= 0 &&
+    !s.areas.includes(obs.areaIndex)
+  ) {
+    return false;
+  }
+  if (
+    s.rooms &&
+    s.rooms.length > 0 &&
+    typeof obs.roomId === 'number' &&
+    obs.roomId > 0 &&
+    !s.rooms.includes(obs.roomId)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Avança a luta em um tick e devolve a diretiva a executar.
  * Pura: recebe a memória anterior, devolve a nova (não muta nada).
  */
 export function planBossFight(input: BossFightInput): BossPlanResult {
   const { observation: obs, loadout } = input;
   let boundStrategy = findStrategyById(input.boundStrategyId);
+  if (boundStrategy && !contextAllows(boundStrategy, obs)) boundStrategy = null;
   const match = matchBossStrategy(obs);
   const remembered = input.memory ? findStrategyById(input.memory.strategyId) : null;
   // A identidade é pegajosa dentro da mesma luta: o inimigo não troca de espécie no meio

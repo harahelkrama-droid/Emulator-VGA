@@ -81,11 +81,17 @@ interface SimConfig {
   bossX?: number;
   /** cria um prop estático que revida e nunca cai (cobre o "glass_tank" do playtest real) */
   tankRetaliates?: boolean;
+  /** estado de jogo da WRAM (para morte/game over/continue) */
+  gameState?: number;
+  roomId?: number;
 }
 
 interface SimLoadout {
   missiles: number;
   supers: number;
+  maxMissiles: number;
+  maxSupers: number;
+  maxPowerBombs: number;
   selectedHudItem: number;
   itemsMask: number;
   beamsMask: number;
@@ -97,6 +103,9 @@ interface SimLoadout {
 const DEFAULT_LOADOUT: SimLoadout = {
   missiles: 40,
   supers: 10,
+  maxMissiles: 40,
+  maxSupers: 10,
+  maxPowerBombs: 6,
   selectedHudItem: 0,
   itemsMask: 0x0004 | 0x1000 | 0x0100 | 0x0200, // morph + bombs + hi-jump + space jump
   beamsMask: 0x1000 | 0x0008 | 0x0002, // charge + plasma + ice
@@ -140,9 +149,13 @@ class Sim {
   damageFrames: number[] = [];
   actions: AIAction[] = [];
   bossHitThisTick = false;
+  gameState: number;
+  roomId: number;
 
   constructor(cfg: SimConfig) {
     this.name = cfg.name;
+    this.gameState = cfg.gameState ?? 8;
+    this.roomId = cfg.roomId ?? 0x2a;
     this.samusX = cfg.samusStart?.[0] ?? 60;
     this.samusY = cfg.samusStart?.[1] ?? 120;
     this.floorY = this.samusY;
@@ -279,8 +292,8 @@ class Sim {
     }
     return {
       valid: true,
-      gameState: 8,
-      roomId: 0x2a,
+      gameState: this.gameState,
+      roomId: this.roomId,
       areaIndex: 1,
       roomWidthBlocks: 16,
       roomHeightBlocks: 14,
@@ -294,11 +307,11 @@ class Sim {
       reserveMax: 0,
       reserveMode: 0,
       missiles: this.loadout.missiles,
-      maxMissiles: 40,
+      maxMissiles: this.loadout.maxMissiles,
       supers: this.loadout.supers,
-      maxSupers: 10,
+      maxSupers: this.loadout.maxSupers,
       powerBombs: 3,
-      maxPowerBombs: 6,
+      maxPowerBombs: this.loadout.maxPowerBombs,
       selectedHudItem: this.loadout.selectedHudItem,
       itemsMask: this.loadout.itemsMask,
       itemsEquipped: this.loadout.itemsMask,
@@ -679,6 +692,78 @@ console.log('\n\x1b[1mI. Cenário estático com aiHandler=0 continua fora mesmo 
   const combatTicks = sim.actions.filter((a) => a.snapshot?.mode === 'COMBAT');
   check('prop com aiHandler=0 não vira alvo estendido (zero ticks de COMBAT)', combatTicks.length === 0, `${combatTicks.length} ticks em COMBAT`);
   check('não gasta mísseis no cenário', sim.loadout.missiles === 40, `mis=${sim.loadout.missiles}`);
+}
+
+console.log('\n\x1b[1mJ. P0.2: alvo grande/estático sem dano vira bloqueio por item, não combate eterno\x1b[0m');
+{
+  const sim = new Sim({
+    name: 'item-gate',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    samusStart: [60, 120],
+    loadout: { maxMissiles: 0, maxSupers: 0, maxPowerBombs: 0, itemsMask: 0x0004 },
+  });
+  sim.statics.push({
+    slot: 50,
+    id: 0x95,
+    x: 180,
+    y: 120,
+    xRadius: 22,
+    yRadius: 20,
+    hp: 600,
+    maxHp: 600,
+    bodyColor: 'silverCyan',
+    coreColor: 'silverCyan',
+    mobile: false,
+    aiHandler: 0x8000,
+  });
+  agent.reset();
+  sim.run(agent, 100);
+  const gate = sim.actions.find((a) => a.snapshot?.itemGate);
+  const lateCombat = sim.actions.slice(60).filter((a) => a.snapshot?.mode === 'COMBAT');
+  check('detecta bloqueio dependente de item', Boolean(gate?.snapshot?.itemGate), gate?.snapshot?.itemGate?.item ?? 'nenhum');
+  check('não continua em COMBAT depois de memorizar o bloqueio', lateCombat.length <= 10, `${lateCombat.length}/${sim.actions.slice(60).length} ticks`);
+  check('o item inferido é coerente com o loadout vazio', (gate?.snapshot?.itemGate?.item ?? '').includes('Missile'), gate?.snapshot?.itemGate?.item ?? '');
+}
+
+console.log('\n\x1b[1mK. P0.3: game over/continue é morte, não cutscene; briefing com vida não é morte\x1b[0m');
+{
+  const sim = new Sim({
+    name: 'game-over',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    gameState: 0x1f,
+    loadout: { health: 0, maxHealth: 399 },
+  });
+  agent.reset();
+  sim.run(agent, 4);
+  const first = sim.actions[0];
+  check('game over é classificado como DEATH/GAME_OVER', first?.snapshot?.deathState?.kind === 'GAME_OVER', String(first?.snapshot?.deathState?.kind));
+  check('game over pede START/A em vez de ficar em cutscene passiva', (first?.keys ?? []).some((k) => k === 'START' || k === 'A'));
+  check('game over registra a sala e a causa', (first?.snapshot?.failureMemory?.deaths ?? 0) >= 1 && Boolean(first?.snapshot?.deathState?.cause));
+
+  const briefing = new Sim({
+    name: 'briefing',
+    bossHp: 0,
+    bossSpan: [8, 8],
+    bossBody: 'silverCyan',
+    bossCore: 'silverCyan',
+    mobile: false,
+    window: 'always',
+    gameState: 6,
+    loadout: { health: 300, maxHealth: 399 },
+  });
+  agent.reset();
+  briefing.run(agent, 2);
+  check('gameState 6 com vida é cutscene, não morte', !briefing.actions[0]?.snapshot?.deathState && !briefing.actions[0]?.snapshot?.failureMemory);
 }
 
 if (process.env.SIM_DEBUG && failures.length > 0) {

@@ -72,6 +72,7 @@ import {
 import {
   planBossFight,
   describeDirectiveForUi,
+  GENERIC_BOSS_STRATEGY_ID,
   type BossDirective,
   type BossObservation,
   type BossFightMemory,
@@ -101,6 +102,19 @@ const SPATIAL_REGION_COOLDOWN = 900;
  * do LEVEL-0, e foi assim que a IA do vídeo perdeu o fio logo depois do túnel de trânsito.
  */
 const FLOOR_SWEEP_TICKS = 14;
+/**
+ * Ticks de OBSERVAÇÃO ao entrar numa sala, antes de qualquer movimento/pulo/tiro.
+ *
+ * O pedido é "analisar o ambiente, ver para onde seguir e só agir no necessário". Ao cruzar
+ * uma porta a agente para, lê portas/itens/inimigos do WRAM e o frame no mesmo tick, e só
+ * então executa a rota. Sem isso ela saía andando/pulando/atirando no spawn, antes de saber
+ * se havia saída — o "pula e atira toda hora" sem propósito.
+ */
+const ROOM_OBSERVE_TICKS = 8;
+/** Ticks de ofensiva sem dano antes de tratar um alvo como bloqueio dependente de item. */
+const ITEM_GATE_COMBAT_TICKS = 45;
+/** Estados de WRAM que representam morte/game over/continue, não cutscene/briefing. */
+const DEATH_GAME_STATES = new Set([6, 7, 0x1f, 0x20]);
 
 interface GridMetrics {
   avgLum: number;
@@ -675,6 +689,24 @@ export class LocalVisionAgent {
   /** Sala onde uma luta de chefe está em andamento (HP do chefe cai e o limiar fixo sumiria). */
   private bossEngagedRoomId = -1;
   private samusDamagedThisTick = false;
+  /** Memória de bloqueio por item: alvo estático que não cai com o armamento atual. */
+  private itemGateMemory = new Map<
+    string,
+    { roomId: number; targetId: number; item: string; reason: string; tick: number }
+  >();
+  /** Mortes por sala/causa: a mesma sala que matou não deve ser tentada igual de novo. */
+  private failureMemory = new Map<number, { deaths: number; causes: Map<string, number>; lastTick: number }>();
+  private lastDamageCause = '';
+  private lastDamageRoomId = -1;
+  private deathPending = false;
+  private lastDeath: {
+    kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE';
+    roomId: number;
+    cause: string;
+    tick: number;
+    deathsInRoom: number;
+  } | null = null;
+  private deathEpisodeActive = false;
   private lastCutsceneTick = -1000;
   private cutsceneRoomId = -1;
   /** Aproximação das torres de energia do Draygon (pré-requisito do grapple). */
@@ -903,6 +935,13 @@ export class LocalVisionAgent {
     this.bossEngagedThisTick = false;
     this.bossEngagedRoomId = -1;
     this.samusDamagedThisTick = false;
+    this.itemGateMemory.clear();
+    this.failureMemory.clear();
+    this.lastDamageCause = '';
+    this.lastDamageRoomId = -1;
+    this.deathPending = false;
+    this.lastDeath = null;
+    this.deathEpisodeActive = false;
     this.lastCutsceneTick = -1000;
     this.cutsceneRoomId = -1;
     this.stationSpots.clear();
@@ -3446,6 +3485,8 @@ export class LocalVisionAgent {
               summary: describeDirectiveForUi(this.bossDirective),
             }
           : undefined,
+      deathState: this.lastDeath ? { ...this.lastDeath } : undefined,
+      failureMemory: wram ? this.failureSnapshot(wram.roomId) : undefined,
       // Sistema de loadout: mostra quais habilidades/armadura/ferramentas o agente tem
       agentLoadout: wram ? this.getAgentLoadout(wram) : undefined,
       // Camada de verificação: o que o agente aposta, quantas vezes já perdeu, e em que degrau
@@ -3883,6 +3924,20 @@ export class LocalVisionAgent {
     this.prevHealth = wram.health;
     // Usado pelo codex para reconhecer "agarrada" (Draygon) e dano sofrido no tick.
     this.samusDamagedThisTick = samusDamagedThisTick;
+    if (samusDamagedThisTick) {
+      this.lastDamageCause = this.bossEngagedThisTick
+        ? 'chefe/arena'
+        : this.activeSpecialEntity !== 'NONE'
+          ? this.activeSpecialEntity
+          : this.currentMode === 'COMBAT'
+            ? 'combate'
+            : wram.countdownActive
+              ? 'contador/explosão'
+              : 'perigo ambiental';
+      this.lastDamageRoomId = wram.roomId;
+    }
+    if (wram.health <= 0) this.deathPending = true;
+    else if (wram.gameState === 8) this.deathPending = false;
     // autocorreção: o dano é o rótulo barato de "minha leitura do mundo estava errada"
     if (samusDamagedThisTick && !this.bossEngagedThisTick) {
       this.selfCorrectFromDamage(wram, damageDelta);
@@ -5816,6 +5871,16 @@ export class LocalVisionAgent {
     // inimigos, e a conferência de menu passaria na frente roubando o registro.
     this.reapBossFights(wram);
 
+    // Morte/game over/continue precisam vir ANTES do ramo de cutscene: os dois usam
+    // gameState != 8, mas só um deles pede A/START e deve alimentar a memória de falhas.
+    const deathKind = this.classifyDeathState(wram);
+    if (deathKind) {
+      return this.executeDeathState(motionPct, wram, deathKind);
+    }
+    if (this.deathEpisodeActive && wram.gameState === 8 && wram.health > 0) {
+      this.deathEpisodeActive = false;
+    }
+
     // Navegação e mapa vêm antes do dispatch de gameState: com o mapa na tela o jogo pausa
     // (gameState sai de 8) e cair no executeMenuState nos deixaria presos ali.
     const bossEngaged = this.bossInRoom(wram);
@@ -6613,9 +6678,13 @@ export class LocalVisionAgent {
     // briefing (páginas de texto) X não avança página — só A avança. Depois dos 30 ticks iniciais
     // a prioridade é A (avançar página/diálogo) com X como pulso eventual de pulo de cena;
     // removemos o NONE para não gastar ticks parada na mesma tela.
+    // TURBO: janela inicial curta (10 ticks) para não perder o gatilho da cena, mas já com A a
+    // cada 2 ticks — antes era 1 em 5 (~2,5× mais lento). Depois, A em 2 de cada 3 ticks
+    // (avança página/diálogo) e X no terceiro (pula a cutscene no X-Fusion). Sem tick vazio,
+    // para a cena não gastar o tempo da run parada na mesma tela.
     const k: AIKey =
-      this.cutsceneHoldTicks <= 30
-        ? this.cutsceneHoldTicks % 5 === 0
+      this.cutsceneHoldTicks <= 10
+        ? this.cutsceneHoldTicks % 2 === 0
           ? 'A'
           : 'NONE'
         : this.cutsceneHoldTicks % 3 === 2
@@ -6627,8 +6696,8 @@ export class LocalVisionAgent {
       125,
       'run',
       motionPct,
-      'Cena / Briefing (PT)',
-      this.cutsceneHoldTicks <= 30 ? 'Avançando diálogo inicial da missão' : 'Avançando páginas do briefing (A) com pulso de pulo (X)',
+      'Cena / Briefing (PT) · turbo',
+      this.cutsceneHoldTicks <= 10 ? 'Acelerando diálogo inicial da missão' : 'Avançando páginas (A) e pulando a cena (X)',
       wram,
     );
   }
@@ -6712,6 +6781,165 @@ export class LocalVisionAgent {
   /** Luta que o codex já está acompanhando neste alvo (slot + tipo de inimigo). */
   private isTrackedBoss(e: EnemyInfo): boolean {
     return this.bossFightMemory.has(`${e.slot}|${e.id}`);
+  }
+
+  /** Separa morte/game over/continue de cutscene: os dois saem de gameState 8. */
+  private classifyDeathState(
+    wram: MetroidWramSnapshot,
+  ): 'DEATH' | 'GAME_OVER' | 'CONTINUE' | null {
+    if (!DEATH_GAME_STATES.has(wram.gameState)) return null;
+    if (wram.gameState === 0x1f) return 'GAME_OVER';
+    if (wram.gameState === 0x20) return 'CONTINUE';
+    // Estados 6/7 também aparecem em transições deste hack; só são morte se a energia
+    // zerou neste episódio (deathPending), não apenas porque o estado é baixo.
+    if (wram.health <= 0 || this.deathPending) return 'DEATH';
+    return null;
+  }
+
+  private recordDeath(wram: MetroidWramSnapshot, kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE'): void {
+    const roomId = wram.roomId > 0 ? wram.roomId : this.lastDamageRoomId;
+    const cause =
+      this.lastDamageRoomId === roomId && this.lastDamageCause
+        ? this.lastDamageCause
+        : 'causa desconhecida';
+    let deathsInRoom = 0;
+    if (roomId > 0) {
+      const rec = this.failureMemory.get(roomId) ?? {
+        deaths: 0,
+        causes: new Map<string, number>(),
+        lastTick: -1,
+      };
+      rec.deaths += 1;
+      rec.causes.set(cause, (rec.causes.get(cause) ?? 0) + 1);
+      rec.lastTick = this.stepIndex;
+      this.failureMemory.set(roomId, rec);
+      deathsInRoom = rec.deaths;
+      // A sala que matou passa a ser menos atraente na navegação, mas não proibida.
+      const extra = this.navExtras.get(roomId);
+      if (extra) extra.danger = Math.min(4, extra.danger + 2);
+    }
+    this.lastDeath = { kind, roomId, cause, tick: this.stepIndex, deathsInRoom };
+    // Retry limpo: a luta anterior não deve ditar munição/fase no respawn.
+    this.bossFightMemory.clear();
+    this.bossDirective = null;
+    this.bossEngagedRoomId = -1;
+    this.bossSelectTicks = 0;
+    this.bossChargeHold = 0;
+    this.bossSlotGaveUp = false;
+    this.enemyTracks.clear();
+  }
+
+  private executeDeathState(
+    motionPct: number,
+    wram: MetroidWramSnapshot,
+    kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE',
+  ): AIAction {
+    if (!this.deathEpisodeActive) this.recordDeath(wram, kind);
+    this.deathEpisodeActive = true;
+    this.resetUSearch();
+    this.jumpHoldRemaining = 0;
+    this.roomUnengagedHostileTicks = 0;
+
+    const keys: AIKey[] =
+      kind === 'DEATH' ? ['A'] : this.stepIndex % 8 < 4 ? ['START'] : ['A'];
+    const label =
+      kind === 'GAME_OVER'
+        ? 'Game Over · Retomar'
+        : kind === 'CONTINUE'
+          ? 'Continue · Retomar save'
+          : 'Morte · Aguardando respawn';
+    const death = this.lastDeath;
+    return this.makeMetroidAction(
+      'CUTSCENE',
+      keys,
+      180,
+      'run',
+      motionPct,
+      label,
+      `gameState=${wram.gameState} · sala ${wram.roomId} · causa: ${death?.cause ?? 'desconhecida'} · mortes na sala: ${death?.deathsInRoom ?? 0}`,
+      wram,
+    );
+  }
+
+  private failureSnapshot(roomId: number):
+    | { roomId: number; deaths: number; causes: Array<{ cause: string; count: number }> }
+    | undefined {
+    const rec = this.failureMemory.get(roomId);
+    if (!rec) return undefined;
+    return {
+      roomId,
+      deaths: rec.deaths,
+      causes: [...rec.causes.entries()]
+        .map(([cause, count]) => ({ cause, count }))
+        .sort((a, b) => b.count - a.count),
+    };
+  }
+
+  /**
+   * Bloqueio dependente de item: alvo grande/estático que já levou uma ofensiva inteira
+   * sem perder HP. Em vez de insistir (o baseline passou 1.168 ticks assim), memoriza o
+   * item que falta e volta a explorar.
+   */
+  private detectItemGate(
+    target: EnemyInfo,
+    wram: MetroidWramSnapshot,
+    track: EnemyTrack,
+  ): { item: string; reason: string } | null {
+    if (target.hp <= 0) return null;
+    const key = `${wram.roomId}:${target.slot}:${target.id}`;
+    const known = this.itemGateMemory.get(key);
+    if (known) return { item: known.item, reason: known.reason };
+
+    const staticNoProgress = track.totalMoved <= 6 && target.hp >= track.initHp - 1;
+    if (!staticNoProgress || track.combatTicks < ITEM_GATE_COMBAT_TICKS) return null;
+
+    const item = this.inferMissingGateItem(wram);
+    if (!item) return null;
+    const reason = `alvo estático (HP ${target.hp}, ${track.totalMoved}px) não sofre dano após ${track.combatTicks} ticks; requer ${item}`;
+    this.itemGateMemory.set(key, {
+      roomId: wram.roomId,
+      targetId: target.id,
+      item,
+      reason,
+      tick: this.stepIndex,
+    });
+    const extra = this.navExtras.get(wram.roomId);
+    if (extra) extra.danger = Math.min(4, extra.danger + 1);
+    return { item, reason };
+  }
+
+  private inferMissingGateItem(wram: MetroidWramSnapshot): string | null {
+    const missing: string[] = [];
+    if (wram.maxMissiles <= 0) missing.push('Missile Launcher');
+    if (wram.maxSupers <= 0) missing.push('Super Missile');
+    if (wram.maxPowerBombs <= 0) missing.push('Power Bomb');
+    if ((wram.itemsMask & 0x1000) === 0) missing.push('Bombas');
+    if (missing.length === 0) return null;
+    return missing.slice(0, 2).join(' ou ');
+  }
+
+  private executeItemGatedState(
+    motionPct: number,
+    wram: MetroidWramSnapshot,
+    target: EnemyInfo,
+    gate: { item: string; reason: string },
+  ): AIAction {
+    const action = this.executeExploreState(motionPct, wram, false);
+    const sceneLabel = 'Exploração · Bloqueio dependente de item';
+    const reason = `${gate.item} necessário · ${gate.reason}`;
+    action.sceneLabel = sceneLabel;
+    action.reason = reason;
+    if (action.snapshot) {
+      action.snapshot.sceneLabel = sceneLabel;
+      action.snapshot.reason = reason;
+      action.snapshot.itemGate = {
+        item: gate.item,
+        reason: gate.reason,
+        targetId: target.id,
+        roomId: wram.roomId,
+      };
+    }
+    return action;
   }
 
   /**
@@ -6854,6 +7082,9 @@ export class LocalVisionAgent {
       fightable: isSaxChase ? saxDisabledByMetroid || this.isReadyToFightSAX(wram) : true,
       prologueState: wram.maxHealth <= 199 && (wram.itemsMask & 0x0021) === 0,
       coreExposed: coreXStage === 'PODER_EXPOSTO',
+      roomId: wram.roomId,
+      areaIndex: wram.areaIndex,
+      hasSupers: wram.supers > 0,
     };
 
     const key = `${target.slot}|${target.id}`;
@@ -7188,8 +7419,32 @@ export class LocalVisionAgent {
       Boolean(track?.specialType && track.specialType !== 'NONE') ||
       target.hp >= 450 ||
       this.isTrackedBoss(target);
+    if (track) track.combatTicks++;
+
+    // P0.2: barreira/tanque/prop com item exigido não é combate — é exploração bloqueada.
+    // Só entra quando o codex não reconheceu um chefe específico; chefe canônico nunca é
+    // rebaixado a "bloqueio" por falta de dano.
+    const specialEntityTarget =
+      coreXStage !== null ||
+      isMetroidLarva ||
+      Boolean(track?.isCoreX) ||
+      Boolean(track?.specialType && track.specialType !== 'NONE');
+    const codexIsGeneric = codexPlan?.strategyId === GENERIC_BOSS_STRATEGY_ID;
+    const codexIsSpecific = Boolean(codexPlan && codexPlan.strategyId !== GENERIC_BOSS_STRATEGY_ID);
+    if (
+      track &&
+      !specialEntityTarget &&
+      !codexIsSpecific &&
+      (target.hp < 450 || codexIsGeneric)
+    ) {
+      const gate = this.detectItemGate(target, wram, track);
+      if (gate) {
+        track.ignoredAsStatic = true;
+        return this.executeItemGatedState(motionPct, wram, target, gate);
+      }
+    }
+
     if (track && !specialTarget) {
-      track.combatTicks++;
       const staticWithoutProgress =
         (!track.hostileConfirmed && track.combatTicks >= 5 && target.hp >= track.initHp && track.totalMoved <= 3) ||
         // Ofensiva sem resultado: após muitos tiros o HP não caiu e o alvo não anda — é
@@ -7729,17 +7984,33 @@ export class LocalVisionAgent {
   ): AIAction {
     const { shoot: shootKey, jump: jumpKey, run: dashKey, cancel: cancelKey, select: selectKey } = wram.controls;
 
-    // Aguarda animação inicial de entrada ou avança texto de sala de Navegação/Recarga sem travar contagem
-    if (!wram.countdownActive && !this.roomMovedOnce && this.roomTicks >= 8 && this.roomTicks <= 95 && this.samusVx === 0 && this.samusVy === 0) {
-      const k: AIKey = this.roomTicks % 4 === 0 ? 'A' : this.moveDir;
+    // ─── OBSERVAÇÃO DA SALA (parada, sem pulo/tiro/andar à toa) ─────────────────────────
+    // "Analisar o ambiente, ver para onde seguir e só agir no necessário". Nos primeiros
+    // segundos parada após entrar numa sala, a agente lê portas/itens/inimigos do WRAM (o
+    // frame do mesmo tick já foi analisado em navPerceive/analyzeFrame) e fica em NONE. Só
+    // toca em A quando há evidência de diálogo. Antes ela pulava (A a cada 4 ticks), andava
+    // (moveDir) e atirava sem propósito nessa janela — o "pula e atira toda hora" do usuário.
+    // Mantém a guarda de imobilidade para não atrasar a rota quando já há para onde ir.
+    if (
+      !wram.countdownActive &&
+      !this.bossEngagedThisTick &&
+      !this.roomMovedOnce &&
+      this.roomTicks >= ROOM_OBSERVE_TICKS &&
+      this.roomTicks <= 95 &&
+      this.samusVx === 0 &&
+      this.samusVy === 0
+    ) {
+      const aliveEnemies = wram.enemies.filter((e) => e.hp > 0).length;
+      const hasDialogue = wram.menuScreen !== 0;
+      const k: AIKey = hasDialogue && this.roomTicks % 2 === 0 ? wram.controls.jump : 'NONE';
       return this.makeMetroidAction(
         'EXPLORE',
         [k],
         120,
         'run',
         motionPct,
-        'Exploração · Sincronizando sala',
-        `Sala 0x${wram.roomId.toString(16).toUpperCase()} · aguardando controle ou diálogo`,
+        'Exploração · Analisando a sala',
+        `Sala 0x${wram.roomId.toString(16).toUpperCase()} · ${wram.doors.length} porta(s), ${wram.roomItems.length} item(ns), ${aliveEnemies} inimigo(s) · observando antes de agir`,
         wram,
       );
     }
@@ -8450,10 +8721,12 @@ export class LocalVisionAgent {
       // Alvo de verdade (porta na soleira, bloco destrutível, fuga) tem prioridade e ignora o
       // orçamento; a "sonda pontual" passa pelo orçamento para não virar metralhadora.
       const wantShoot = Boolean(nearDoor || pathStep.shoot || pathStep.viaBreakable || isTimedEscape);
-      const probeShoot = !wantShoot && this.stepIndex % 6 === 0;
+      // Sem "tiro de sonda" no escuro: antes, `stepIndex % 6` disparava contra a parede a cada
+      // ~6 ticks mesmo sem alvo (o "atirando toda hora" que não abria porta nenhuma). Agora só
+      // atira com motivo: porta na soleira, bloco quebrável na rota ou fuga.
       if (
         mayFireSelectedAmmo &&
-        (shootAlignedDoor || this.throttledShoot(wantShoot || probeShoot, wantShoot))
+        (shootAlignedDoor || this.throttledShoot(wantShoot, wantShoot))
       ) {
         keys.push(shootKey);
         if (targetDoor?.blockedByWall && targetDoorDistance <= 80) this.noteDoorShot(wram, targetDoor);

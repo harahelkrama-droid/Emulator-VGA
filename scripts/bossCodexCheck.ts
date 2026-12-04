@@ -175,9 +175,67 @@ console.log('\n\x1b[1m2. Reconhecimento por assinatura\x1b[0m');
     obs({ hp: 300, spanX: 26, spanY: 24, movedPx: 0, colors: colors({ yellowGreen: 0.3, red: 0.01 }) }),
   );
   check('Spore Spawn (verde-amarelado, estático, largo)', spore.strategy.id === 'spore-spawn', spore.strategy.id);
-
   const blob = matchBossStrategy(obs({ hp: 600, spanX: 9, spanY: 9, movedPx: 3, colors: null, entity: 'NONE' }));
-  check('Blob desconhecido cai no fallback genérico', blob.strategy.id === 'generic-boss', blob.strategy.id);
+  check('Blob desconhecido cai no fallback genérico', blob.strategy.id === 'generic-boss',
+    blob.strategy.id);
+
+  // P0.1: silhueta de Mother Brain no lugar errado (arena do Draygon) não pode vencer.
+  const mbWrongArea = matchBossStrategy(
+    obs({
+      hp: 800,
+      spanX: 44,
+      spanY: 40,
+      movedPx: 0,
+      colors: colors({ red: 0.2 }),
+      areaIndex: 1,
+      roomId: 36081,
+    }),
+  );
+  check(
+    'Mother Brain fora de Tourian não vence no lugar errado',
+    mbWrongArea.strategy.id !== 'mother-brain',
+    `${mbWrongArea.strategy.id} (${mbWrongArea.score})`,
+  );
+  const mbRightArea = matchBossStrategy(
+    obs({
+      hp: 800,
+      spanX: 44,
+      spanY: 40,
+      movedPx: 0,
+      colors: colors({ red: 0.2 }),
+      areaIndex: 5,
+      roomId: 0xdd5e,
+    }),
+  );
+  check(
+    'Mother Brain em Tourian continua reconhecida',
+    mbRightArea.strategy.id === 'mother-brain',
+    `${mbRightArea.strategy.id} (${mbRightArea.score})`,
+  );
+  const boundWrongArea = planBossFight({
+    observation: obs({
+      hp: 800,
+      spanX: 44,
+      spanY: 40,
+      movedPx: 0,
+      colors: colors({ red: 0.2 }),
+      areaIndex: 1,
+      roomId: 36081,
+    }),
+    roomId: 36081,
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'mother-brain',
+    memory: null,
+    targetX: 300,
+    targetY: 120,
+    samusX: 180,
+    samusY: 120,
+  });
+  check(
+    'Vínculo antigo não sobrevive a área contraditória',
+    boundWrongArea.directive.strategyId !== 'mother-brain',
+    boundWrongArea.directive.strategyId,
+  );
 
   const ridleyPrologue = matchBossStrategy(
     obs({ hp: 400, spanX: 24, spanY: 22, movedPx: 50, colors: colors({ red: 0.2 }), prologueState: true }),
@@ -367,6 +425,14 @@ console.log('\n\x1b[1m6. Faseamento por HP e eventos\x1b[0m');
 
   const draygonPre = run(obs({ hp: 700, spanX: 20, spanY: 16, movedPx: 40, stationsDestroyed: 0, colors: colors({ silverCyan: 0.12 }) }), FULL_LOADOUT, 3, 'draygon');
   check('Draygon: primeiro destrói as torres', draygonPre.directive.phaseId === 'cut-stations', draygonPre.directive.phaseId);
+  const draygonNoSupers = run(
+    obs({ hp: 700, spanX: 20, spanY: 16, movedPx: 40, stationsDestroyed: 0, hasSupers: false, colors: colors({ silverCyan: 0.12 }) }),
+    FULL_LOADOUT,
+    3,
+    'draygon',
+  );
+  check('Draygon sem Super Míssil: pula as torres e vai para a barriga', draygonNoSupers.directive.phaseId === 'belly',
+    draygonNoSupers.directive.phaseId);
 
   const draygonGrab = run(
     obs({ hp: 700, spanX: 20, spanY: 16, movedPx: 40, stationsDestroyed: 2, grabbedImmobilized: true, colors: colors({ silverCyan: 0.12 }) }),

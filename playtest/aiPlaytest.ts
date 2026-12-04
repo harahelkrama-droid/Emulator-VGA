@@ -275,6 +275,8 @@ if (debugPathRoomId > 0) {
 let lastHealth = -1;
 let lastRoom = -1;
 let deaths = 0;
+let deathEpisode = false;
+const DEATH_GAME_STATES = new Set([6, 7, 0x1f, 0x20]);
 
 // scripted menu escape (what a human does: Enter on title, Enter/A on file select)
 async function scriptedStart(budgetTicks: number): Promise<boolean> {
@@ -468,10 +470,27 @@ while (frameIdx < TARGET_FRAMES) {
         reason: action.reason,
       });
     }
-    if (wram.health === 0 && lastHealth > 0) {
+    // Morte não é só health==0: o hack troca para gameState 6/7/0x1F/0x20 antes/depois
+    // do respawn. Conta uma vez por episódio, não uma vez por tick de game over.
+    const deathSignal =
+      (wram.health === 0 && lastHealth > 0) ||
+      (DEATH_GAME_STATES.has(wram.gameState) &&
+        (wram.health === 0 || wram.gameState === 0x1f || wram.gameState === 0x20));
+    if (deathSignal && !deathEpisode) {
+      deathEpisode = true;
       deaths++;
-      emitEvent({ kind: 'DEATH', tick, room: wram.roomId, mode: action.snapshot?.mode });
+      emitEvent({
+        kind: 'DEATH',
+        tick,
+        room: wram.roomId,
+        area: wram.areaIndex,
+        mode: action.snapshot?.mode,
+        gameState: wram.gameState,
+        label: action.snapshot?.deathState?.kind ?? null,
+        cause: action.snapshot?.deathState?.cause ?? action.snapshot?.failureMemory?.causes?.[0]?.cause ?? null,
+      });
     }
+    if (deathEpisode && wram.gameState === 8 && wram.health > 0) deathEpisode = false;
     lastHealth = wram.health;
     if (wram.countdownActive) {
       cdTicksSeen++;

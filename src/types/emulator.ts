@@ -134,6 +134,22 @@ export interface BossFightStatus {
 
 export interface AIStatusSnapshot {
   bossFight?: BossFightStatus;
+  /** Alvo estático que exige item/equipamento e não deve continuar em combate. */
+  itemGate?: { item: string; reason: string; targetId: number; roomId: number };
+  /** Morte/game over/continue detectados na WRAM (não confundir com cutscene). */
+  deathState?: {
+    kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE';
+    roomId: number;
+    cause: string;
+    tick: number;
+    deathsInRoom: number;
+  };
+  /** Memória de falhas da sala atual, por causa. */
+  failureMemory?: {
+    roomId: number;
+    deaths: number;
+    causes: Array<{ cause: string; count: number }>;
+  };
   mode: AgentBehaviorMode;
   behaviorLabel: string;
   uSearchPhase?: USearchPhase;

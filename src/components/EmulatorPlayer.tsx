@@ -1209,6 +1209,23 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               type="button"
               onClick={() => {
+                setAiEngine('local-vision');
+                localStorage.setItem(ENGINE_STORAGE, 'local-vision');
+                setAiStatusText('Pronta (Sem API)');
+                handleProfileChange('action');
+                setTargetDiff('Super / Super Fácil');
+                onNotify(
+                  'Modo Fácil + IA Pro: sem API, escolhe Português e Super/Fácil no menu e agora pula as cutscenes mais rápido.',
+                );
+              }}
+              className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/40 bg-[#6ee7b7]/10 px-3 font-semibold text-[#6ee7b7] whitespace-nowrap hover:border-[#6ee7b7]/70"
+            >
+              Modo Fácil · IA Pro
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 agentRef.current.reset();
                 setSnapshot(null);
                 onNotify('Memória de rotas, filtros de cenário e IA reiniciados.');
