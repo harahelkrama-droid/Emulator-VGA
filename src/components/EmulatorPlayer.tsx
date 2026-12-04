@@ -26,7 +26,7 @@ import {
   type RecordingSession,
 } from '../lib/screenRecorder';
 import { LocalVisionAgent } from '../lib/localVisionAI';
-import { clearAIKnowledge, getSaveSummary, readAIKnowledge, readSaveSlot, upsertAIKnowledge, writeSaveSlot } from '../lib/saveDb';
+import { useSaveStates } from '../hooks/useSaveStates';
 import { invalidateRamCache } from '../lib/emulatorBridge';
 import { readMetroidWram, setSnesRomHeader } from '../lib/snesWram';
 import type {
@@ -35,9 +35,7 @@ import type {
   AIKey,
   AIProfile,
   AIStatusSnapshot,
-  EncounterKnowledgeRecord,
   GameItem,
-  SaveSlotSummary,
 } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -100,6 +98,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const previewTempCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewImgDataRef = useRef<ImageData | null>(null);
   const agentRef = useRef<LocalVisionAgent>(new LocalVisionAgent());
+  const saveStates = useSaveStates(game.file, onNotify, () => agentRef.current.noteSaveStateLoaded());
+  const { slots, pendingOverwriteSlot, setPendingOverwriteSlot, knowledgeLog, setKnowledgeLog, refreshSlots, loadKnowledge, saveSlot: performSaveSlot, loadSlot: performLoadSlot, addKnowledge, clearKnowledge } = saveStates;
   const aiLoopStopRef = useRef<{ active: boolean; controller: AbortController | null }>({
     active: false,
     controller: null,
@@ -122,11 +122,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
   const [footMessage, setFootMessage] = useState('Inicializando núcleo do emulador…');
-  const [slots, setSlots] = useState<[SaveSlotSummary, SaveSlotSummary]>([
-    { slot: 1, savedAt: null, byteLength: 0 },
-    { slot: 2, savedAt: null, byteLength: 0 },
-  ]);
-  const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
   const [showTouchPad, setShowTouchPad] = useState(false);
 
   // IA State
@@ -166,7 +161,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       /* JSON corrompido: o ledger ignora e o agente aprende de novo do zero */
     }
   }, []);
-  const [knowledgeLog, setKnowledgeLog] = useState<EncounterKnowledgeRecord[]>([]);
   const [showArmorDetails, setShowArmorDetails] = useState(true);
   const [aiCautionApproved, setAiCautionApproved] = useState(false);
   const [aiPromptQuestion, setAiPromptQuestion] = useState<string | null>(null);
@@ -193,14 +187,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
 
-  const refreshSlots = async () => {
-    try {
-      const summary = await getSaveSummary(game.file);
-      setSlots(summary);
-    } catch {
-      // Ignore
-    }
-  };
+
 
   useEffect(() => {
     const syncLayout = () => {
@@ -316,7 +303,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setReady(false);
     setFootMessage('Inicializando núcleo do emulador…');
     refreshSlots();
-    void readAIKnowledge(game.file).then(setKnowledgeLog);
+    void loadKnowledge();
 
     if (!mountRef.current) return;
     let disposed = false;
@@ -366,56 +353,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       if (cleanupEmu) cleanupEmu();
     };
   }, [game.file]);
-
-  const performSaveSlot = async (slot: 1 | 2, force = false) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
-    }
-    const existing = await readSaveSlot(game.file, slot);
-    if (existing && !force) {
-      setPendingOverwriteSlot(slot);
-      return;
-    }
-    setPendingOverwriteSlot(null);
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.getState !== 'function') {
-      onNotify('Núcleo sem suporte a save state.');
-      return;
-    }
-    const resolvedState = await Promise.resolve(gm.getState());
-    if (!resolvedState) {
-      onNotify('Nenhum dado retornado para salvar.');
-      return;
-    }
-    const bytes = resolvedState instanceof Uint8Array ? resolvedState : new Uint8Array(resolvedState);
-    await writeSaveSlot(game.file, slot, bytes);
-    await refreshSlots();
-    onNotify(`Slot ${slot} salvo neste navegador.`);
-  };
-
-  const performLoadSlot = async (slot: 1 | 2) => {
-    if (!isEmulatorReady()) {
-      onNotify('Aguarde o emulador terminar de iniciar.');
-      return;
-    }
-    const saved = await readSaveSlot(game.file, slot);
-    if (!saved) {
-      onNotify(`O slot ${slot} está vazio.`);
-      return;
-    }
-    const gm = getEmulatorGameManager();
-    if (!gm || typeof gm.loadState !== 'function') {
-      onNotify('Núcleo sem suporte para carregar save state.');
-      return;
-    }
-    const bytes = saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state);
-    await gm.loadState(bytes);
-    // regra do usuário: logo depois de carregar um Save o agente pode abrir o menu (mapa)
-    // para reposicionar o plano — sem esperar a janela de 3 minutos do load do jogo.
-    agentRef.current.noteSaveStateLoaded();
-    onNotify(`Slot ${slot} carregado.`);
-  };
 
   const drawPreviewFrame = (rgba: Uint8ClampedArray, w: number, h: number) => {
     const pv = previewCanvasRef.current;
@@ -525,8 +462,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         if (action.learnedKnowledge && action.learnedKnowledge.length > 0) {
           for (const entry of action.learnedKnowledge) {
             try {
-              const updated = await upsertAIKnowledge(game.file, entry);
-              setKnowledgeLog(updated);
+              await addKnowledge(entry);
             } catch {
               // Ignora erro pontual de gravação
             }
@@ -1815,8 +1751,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               <button
                 type="button"
                 onClick={async () => {
-                  await clearAIKnowledge(game.file);
-                  setKnowledgeLog([]);
+                  await clearKnowledge();
                   onNotify('Banco de conhecimento da IA limpo para este jogo.');
                 }}
                 className="min-h-[32px] rounded-lg border border-[#24314a] bg-[#111827] px-2.5 text-[11px] font-semibold text-[#94a3bf] whitespace-nowrap hover:border-[#3c5078] hover:text-[#eef3fb]"
