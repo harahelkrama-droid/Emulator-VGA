@@ -262,7 +262,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     }
   };
 
-  // Turbo só na cutscene: liga 3x para o jogo passar rápido até o menu e desliga ao chegar
+  // Turbo só na cutscene: liga 2,5x para o jogo passar rápido até o menu e desliga ao chegar
   // nele, senão a IA escolhe idioma/dificuldade com o menu girando rápido demais.
   const applyFastForward = (multiplier: number | null) => {
     if (fastForwardRef.current === multiplier) return;
@@ -500,9 +500,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           aiLoopStopRef.current.controller = null;
         }
 
-        // Cutscene em 3x (RetroArch fast-forward); jogo/menu ficam em 1x. Só a IA local
+        // Cutscene em 2,5x (RetroArch fast-forward); jogo/menu ficam em 1x. Só a IA local
         // devolve snapshot.mode, então engines externos simplesmente não usam turbo.
-        applyFastForward(action.snapshot?.mode === 'CUTSCENE' ? 3 : null);
+        applyFastForward(action.snapshot?.mode === 'CUTSCENE' ? 2.5 : null);
 
         if (!aiLoopStopRef.current.active) return { delayMs: 0, stop: true };
 
@@ -1242,7 +1242,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 setTargetDiff('Easy / Fácil');
                 localStorage.setItem(DIFFICULTY_STORAGE, 'Easy / Fácil');
                 onNotify(
-                  'Modo Fácil + IA Pro: sem API, escolhe Português e Fácil no menu e passa as cutscenes em 3x.',
+                  'Modo Fácil + IA Pro: sem API, escolhe Português e Fácil no menu e passa as cutscenes em 2,5x.',
                 );
               }}
               className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/40 bg-[#6ee7b7]/10 px-3 font-semibold text-[#6ee7b7] whitespace-nowrap hover:border-[#6ee7b7]/70"
