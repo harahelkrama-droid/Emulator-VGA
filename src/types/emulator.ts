@@ -394,7 +394,7 @@ export interface GameMemoryProfile {
   reserveMax: number; reserveMode: number; missiles: number; maxMissiles: number; supers: number;
   maxSupers: number; powerBombs: number; maxPowerBombs: number; selectedHudItem: number;
   itemsEquipped: number; itemsMask: number; beamsEquipped: number; beamsMask: number;
-  samusX: number; samusY: number; pose: number; facingDir: number; menuScreen: number; menuCursor: number;
+  samusX: number; samusY: number; pose: number; facingDir: number; menuScreen: number; menuSubscreen: number; menuCursor: number;
   timerStatus: number; timerSeconds: number; timerMinutes: number;
   controls: { shoot: number; jump: number; run: number; cancel: number; select: number; aimDown: number; aimUp: number };
   enemyTable: { base: number; stride: number; count: number };

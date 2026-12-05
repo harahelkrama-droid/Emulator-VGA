@@ -68,6 +68,12 @@ function createMetroidMenuFlow() {
   };
 }
 
+function getMetroidMenuScreen(wram) {
+  return wram?.gameState === 3 && Number.isInteger(wram.menuSubscreen) && wram.menuSubscreen > 0
+    ? wram.menuSubscreen
+    : wram?.menuScreen;
+}
+
 function hasDialogueBox(rgba, width, height, bottomStart) {
   const boundaries = [];
   for (let y = bottomStart + 1; y < height - 1; y++) {
@@ -191,12 +197,13 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
 
 export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (!wram?.valid) return null;
+  const menuScreen = getMetroidMenuScreen(wram);
   if (wram.gameState === 0x0c) {
     return { keys: ['START'], action: 'Menu · retomando a partida com Enter' };
   }
   if (wram.gameState === 8) return null;
   if (wram.roomId > 0) return null;
-  if (menuFlow.controlsExitPending && wram.menuScreen !== MENU_SCREEN_CONTROLS) {
+  if (menuFlow.controlsExitPending && menuScreen !== MENU_SCREEN_CONTROLS) {
     const returnStage = menuFlow.controlsReturnStage;
     menuFlow.controlsExitPending = false;
     menuFlow.controlsExitSent = false;
@@ -211,7 +218,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.stage = returnStage ?? 'choose-special';
     return { keys: [], action: 'Controles fechados; retomando a etapa atual do menu' };
   }
-  if (wram.menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
+  if (menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
     if (!menuFlow.controlsExitPending) {
       menuFlow.controlsReturnStage = menuFlow.stage;
     }
@@ -234,7 +241,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.controlsExitSent = true;
     return { keys: ['A'], action: 'Tela de Controles · selecionando Sair para voltar ao menu' };
   }
-  if (wram.menuScreen === 5) {
+  if (menuScreen === 5) {
     if (!['choose-save', 'choose-language', 'language-confirmed'].includes(menuFlow.stage)) {
       return { keys: [], action: 'Menu · idioma detectado fora da etapa inicial; aguardando sem reiniciar a sequência' };
     }
@@ -250,7 +257,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.stage = 'language-confirmed';
     return { keys: ['A'], action: 'Menu · Português selecionado; confirmando idioma' };
   }
-  if (wram.menuScreen === 1 && wram.roomId === 0) {
+  if (menuScreen === 1 && wram.roomId === 0) {
     if (menuFlow.stage === 'await-game-transition') {
       return { keys: [], action: 'Menu · seleção de arquivo inesperada após iniciar; aguardando sem reiniciar a partida' };
     }
@@ -270,7 +277,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (wram.gameState <= 2 && wram.roomId === 0) {
     return { keys: ['START'], action: 'Menu · Enter 1/2, abrindo a seleção de arquivo' };
   }
-  if (wram.menuScreen === MENU_SCREEN_SPECIAL) {
+  if (menuScreen === MENU_SCREEN_SPECIAL) {
     if (menuFlow.stage === 'enter-special') {
       menuFlow.stage = 'configure-special';
       menuFlow.specialVisited.clear();
@@ -365,7 +372,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (menuFlow.stage === 'await-game-transition') {
     return { keys: [], action: 'Fácil confirmado; aguardando o jogo iniciar sem repetir comandos de menu' };
   }
-  if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+  if (menuScreen === MENU_SCREEN_OPTIONS) {
     if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
     if (menuFlow.stage === 'choose-save') {
       return { keys: [], action: 'Menu principal · aguardando a seleção de arquivo' };
@@ -406,7 +413,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
 
     return { keys: [], action: `Menu principal · aguardando transição segura (${menuFlow.stage})` };
   }
-  if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) {
+  if (MENU_SCREEN_DIFFICULTY.has(menuScreen)) {
     if (menuFlow.stage !== 'choose-difficulty') {
       return {
         keys: [],
@@ -425,7 +432,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: ['A'], action: 'Menu · Fácil selecionado; confirmando e aguardando o jogo' };
   }
   if (wram.gameState <= 4 && wram.roomId === 0) {
-    return { keys: [], action: `Aguardando identificação da tela de menu (${wram.menuScreen})` };
+    return { keys: [], action: `Aguardando identificação da tela de menu (${menuScreen})` };
   }
   return null;
 }
@@ -434,24 +441,25 @@ export function describeMetroidMenuObservation(wram, visualState = '') {
   if (!wram?.valid) return null;
   if (wram.roomId > 0 && wram.gameState !== 0x0c) return null;
 
-  let screenLabel = `tela ${wram.menuScreen}`;
+  const menuScreen = getMetroidMenuScreen(wram);
+  let screenLabel = `tela ${menuScreen}`;
   if (wram.gameState <= 2) screenLabel = 'título / carregamento';
   else if (wram.gameState === 0x0c) screenLabel = 'pausa';
-  else if (wram.menuScreen === 1) screenLabel = 'seleção de arquivo';
-  else if (wram.menuScreen === 5) screenLabel = 'idioma';
-  else if (wram.menuScreen === MENU_SCREEN_OPTIONS) screenLabel = 'menu principal';
-  else if (wram.menuScreen === MENU_SCREEN_CONTROLS) screenLabel = 'controles';
-  else if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) screenLabel = 'dificuldade';
-  else if (wram.menuScreen === MENU_SCREEN_SPECIAL) screenLabel = 'opções especiais';
+  else if (menuScreen === 1) screenLabel = 'seleção de arquivo';
+  else if (menuScreen === 5) screenLabel = 'idioma';
+  else if (menuScreen === MENU_SCREEN_OPTIONS) screenLabel = 'menu principal';
+  else if (menuScreen === MENU_SCREEN_CONTROLS) screenLabel = 'controles';
+  else if (MENU_SCREEN_DIFFICULTY.has(menuScreen)) screenLabel = 'dificuldade';
+  else if (menuScreen === MENU_SCREEN_SPECIAL) screenLabel = 'opções especiais';
 
-  const cursor = wram.menuScreen > 0 ? ` · cursor ${wram.menuCursor}` : '';
+  const cursor = menuScreen > 0 ? ` · cursor ${wram.menuCursor}` : '';
   const visual = visualState ? ` · imagem ${visualState}` : '';
   return `Menu · ${screenLabel}${cursor}${visual}`;
 }
 
 export function shouldSendMetroidMenuInput(wram, menuFlow, keys, sentInputs, now) {
   if (!wram?.valid || keys.length === 0) return false;
-  const signature = `${menuFlow.stage}:${wram.menuScreen}:${wram.menuCursor}:${keys.join('+')}`;
+  const signature = `${menuFlow.stage}:${getMetroidMenuScreen(wram)}:${wram.menuCursor}:${keys.join('+')}`;
   const lastSentAt = sentInputs.get(signature);
   if (lastSentAt !== undefined && now - lastSentAt < MENU_INPUT_RETRY_MS) return false;
   sentInputs.set(signature, now);
@@ -585,7 +593,7 @@ export class AutonomousGamePlayer {
         observation = { ...observation, state: 'Transição / atravessando porta' };
       } else if (wram?.valid && wram.roomId > 0 && wram.gameState !== 8) {
         observation = { ...observation, state: 'Diálogo / cutscene', dialogueVisible: true };
-      } else if (wram?.valid && wram.gameState === 8 && wram.roomId > 0 && wram.menuScreen === 0) {
+      } else if (wram?.valid && wram.gameState === 8 && wram.roomId > 0 && getMetroidMenuScreen(wram) === 0) {
         observation = { ...observation, state: 'Gameplay / em movimento', dialogueVisible: false };
       }
       this.lastSignature = signature;
@@ -603,7 +611,7 @@ export class AutonomousGamePlayer {
 
       const menuDecision = decideMetroidMenuInput(wram, this.menuFlow, {
         specialEnabled:
-          wram?.valid && wram.menuScreen === MENU_SCREEN_SPECIAL
+          wram?.valid && getMetroidMenuScreen(wram) === MENU_SCREEN_SPECIAL
             ? readSpecialToggleEnabled(pixels, sampleSize.width, sampleSize.height, wram.menuCursor)
             : null,
         motion: observation.motion,

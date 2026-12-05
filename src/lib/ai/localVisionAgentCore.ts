@@ -88,6 +88,13 @@ import {
 import { detectDangerColor } from '../visionDanger';
 import { getMissionSystem, type SectorId, type MissionSystem } from '../missionSystem';
 
+function getMetroidMenuScreen(wram: MetroidWramSnapshot): number {
+  const menuSubscreen = wram.menuSubscreen;
+  return wram.gameState === 3 && typeof menuSubscreen === 'number' && menuSubscreen > 0
+    ? menuSubscreen
+    : wram.menuScreen;
+}
+
 /**
  * Orçamento da recuperação espacial.
  *
@@ -4021,7 +4028,7 @@ export class LocalVisionAgent {
     const spatialPhase = classifyPhase({
       countdownActive: wram.countdownActive,
       gameState: wram.gameState,
-      menuScreen: wram.menuScreen,
+      menuScreen: getMetroidMenuScreen(wram),
       cutsceneHold: this.cutsceneHoldTicks > 0,
     });
     // RF02: a memória de "esta porta está trancada" vale SÓ para a fase em que ela foi
@@ -6680,14 +6687,16 @@ export class LocalVisionAgent {
       return this.makeMetroidAction('MENU', [k], 120, 'menu', motionPct, 'Menu · Título', 'Entrando na seleção de arquivo', wram);
     }
 
-    // Submenus reais do Super Metroid X-Fusion ($7E00D1 e cursor $7E0745)
-    if (wram.menuScreen === 1) {
+    const menuScreen = getMetroidMenuScreen(wram);
+
+    // X-Fusion usa $7E0747 para distinguir submenus quando gameState === 3.
+    if (menuScreen === 1) {
       // SAMUS DATA (0 = X, 1 = Y, 2 = Z)
       const k = wram.menuCursor > 0 ? pulseKey('UP') : pulseKey('A');
       return this.makeMetroidAction('MENU', [k], 125, 'menu', motionPct, 'Menu · Arquivo', 'Selecionando arquivo X', wram);
     }
 
-    if (wram.menuScreen === 5) {
+    if (menuScreen === 5) {
       // LANGUAGE SETTING: 0=English .. 6=Português
       const targetLang = 6;
       if (wram.menuCursor < targetLang) {
@@ -6726,13 +6735,13 @@ export class LocalVisionAgent {
       );
     }
 
-    if (wram.menuScreen === 16) {
+    if (menuScreen === 16) {
       // OPTION MODE (0 = Game Start)
       const k = wram.menuCursor > 0 ? pulseKey('UP') : pulseKey('A');
       return this.makeMetroidAction('MENU', [k], 125, 'menu', motionPct, 'Menu · Opções', 'Iniciando jogo em Português', wram);
     }
 
-    if (wram.menuScreen === 2 || wram.menuScreen === 3) {
+    if (menuScreen === 2 || menuScreen === 3) {
       // GAME MODE: 0=Super, 1=Easy, 2=Normal, 3=Hard, 4=Omega
       const diffLower = targetDifficulty.toLowerCase();
       let targetIdx = 2;

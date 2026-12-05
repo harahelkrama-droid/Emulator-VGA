@@ -34,8 +34,15 @@ function frame(pixelAt: (x: number, y: number) => [number, number, number] = () 
   return rgba;
 }
 
-function metroidMenu(menuScreen: number, menuCursor: number, gameState = 3) {
-  return { valid: true, gameState, roomId: 0, menuScreen, menuCursor };
+function metroidMenu(menuScreen: number, menuCursor: number, gameState = 3, menuSubscreen?: number) {
+  return {
+    valid: true,
+    gameState,
+    roomId: 0,
+    menuScreen,
+    ...(menuSubscreen === undefined ? {} : { menuSubscreen }),
+    menuCursor,
+  };
 }
 
 function menuFlow() {
@@ -140,6 +147,26 @@ assert.deepEqual(decideMetroidMenuInput(metroidMenu(3, 1), flow)?.keys, ['A']);
 assert.equal(flow.stage, 'await-game-transition');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), flow)?.keys, []);
 assert.equal(decideMetroidMenuInput(metroidMenu(0, 0, 8), flow), null);
+
+const xfusionOptionFlow = menuFlow();
+xfusionOptionFlow.stage = 'choose-special';
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(3, 2, 3, 16), xfusionOptionFlow)?.keys, ['A']);
+assert.equal(
+  describeMetroidMenuObservation(metroidMenu(3, 2, 3, 16)),
+  'Menu · menu principal · cursor 2',
+);
+assert.equal(
+  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 4)),
+  'Menu · controles · cursor 3',
+);
+assert.equal(
+  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 6)),
+  'Menu · opções especiais · cursor 3',
+);
+assert.equal(
+  describeMetroidMenuObservation(metroidMenu(4, 3)),
+  'Menu · controles · cursor 3',
+);
 
 assert.equal(
   describeMetroidMenuObservation(metroidMenu(6, 3), '256×224, movimento 0%'),

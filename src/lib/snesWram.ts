@@ -114,6 +114,7 @@ export interface MetroidWramSnapshot {
   pose: number;
   facingDir: number;
   menuScreen: number;
+  menuSubscreen?: number;
   menuCursor: number;
   controls: MetroidControlsBinding;
   enemies: EnemyInfo[];
@@ -530,7 +531,12 @@ export async function readMetroidWram(ttlMs = 0): Promise<MetroidWramSnapshot | 
     const samusY = u16(0x0afa);
     const pose = u16(0x0a1c);
     const facingDir = state[base + 0x0a1e] ?? 0;
-    const menuScreen = state[base + 0x00d1] ?? 0;
+    const rawMenuScreen = state[base + P.menuScreen] ?? 0;
+    const menuSubscreen = state[base + P.menuSubscreen] ?? 0;
+    const menuScreen =
+      gameState === 3 && Number.isInteger(menuSubscreen) && menuSubscreen > 0
+        ? menuSubscreen
+        : rawMenuScreen;
     const menuCursor = state[base + 0x0745] ?? 0;
     const timerStatus = u16(0x0943);
     const bcdToInt = (b: number) => ((b >> 4) & 0x0f) * 10 + (b & 0x0f);
@@ -895,6 +901,7 @@ export async function readMetroidWram(ttlMs = 0): Promise<MetroidWramSnapshot | 
       pose,
       facingDir,
       menuScreen,
+      menuSubscreen,
       menuCursor,
       controls,
       enemies,
