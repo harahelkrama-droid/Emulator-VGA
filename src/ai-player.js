@@ -6,6 +6,7 @@ const SAMPLE_SNES = { width: 256, height: 224 };
 const SAMPLE_GBA = { width: 240, height: 160 };
 const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
+const MENU_INPUT_PULSE_MS = 50;
 const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
 const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
@@ -626,7 +627,7 @@ export class AutonomousGamePlayer {
           now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS &&
           shouldSendMetroidMenuInput(wram, this.menuFlow, menuDecision.keys, this.sentMenuInputs, now)
         ) {
-          decision = { ...menuDecision, pulse: true };
+          decision = { ...menuDecision, pulse: true, pulseMs: MENU_INPUT_PULSE_MS };
           this.lastMenuActionAt = now;
         } else {
           decision = { keys: [], action: `Aguardando o menu responder · ${menuDecision.action}` };
