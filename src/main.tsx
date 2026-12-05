@@ -7,7 +7,10 @@ createRoot(document.getElementById('root')!).render(<App />);
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./service-worker.js', { updateViaCache: 'none' }).catch(() => {
+    const serviceWorkerUrl = /\/standalone-export(?:\/index\.html)?\/?$/.test(window.location.pathname)
+      ? '../service-worker.js'
+      : './service-worker.js';
+    navigator.serviceWorker.register(serviceWorkerUrl, { updateViaCache: 'none' }).catch(() => {
       // Ignora erro de registro se bloqueado pelo ambiente
     });
   });
