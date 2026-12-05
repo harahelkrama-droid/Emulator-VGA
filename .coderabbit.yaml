@@ -1,0 +1,22 @@
+language: "pt-BR"
+reviews:
+  profile: "assertive" # Faz uma análise mais rigorosa e detalhada
+  request_changes_workflow: true
+  high_level_summary: true
+  auto_review:
+    enabled: true
+  path_instructions:
+    - path: "**/*.{tsx,jsx,vue,html,css,scss}"
+      instructions: |
+        Analise rigorosamente a parte visual e de UI/UX:
+        1. Verifique problemas de responsividade (mobile vs desktop) e quebra de layout.
+        2. Aponte falhas de contraste, acessibilidade (tags alt, aria-labels) e alinhamento.
+        3. Identifique estilos duplicados ou classes CSS conflitantes.
+        4. Para cada problema, inclua um bloco de prompt claro para que um agente de IA corrija o código.
+    - path: "**/*.{ts,js,py,go,java,php}"
+      instructions: |
+        Analise rigorosamente a lógica e arquitetura:
+        1. Procure bugs de lógica, loops infinitos, vazamento de memória e falhas no tratamento de erros.
+        2. Verifique vulnerabilidades de segurança e exposição de dados.
+        3. Aponte gargalos de performance e consultas ineficientes.
+        4. Para cada falha, gere um prompt técnico detalhado para correção por IA.
