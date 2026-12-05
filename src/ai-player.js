@@ -276,7 +276,7 @@ export class AutonomousGamePlayer {
     this.sentMenuInputs = new Map();
     this.fastForwardActive = false;
     this.menuFlow = {
-      stage: 'choose-start',
+      stage: 'choose-special',
       specialCursors: new Set(),
       specialPreviousCursor: null,
       specialPendingToggle: false,
