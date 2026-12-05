@@ -263,7 +263,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         onReady: () => {
           if (disposed) return;
           setReady(true);
-          setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Enter(Start), V(Select)');
+          setFootMessage('Pronto · Setas · A/B/X/Y/L/R iguais aos botões · Enter(Start) · V(Select)');
         },
         onError: (message) => {
           if (disposed) return;

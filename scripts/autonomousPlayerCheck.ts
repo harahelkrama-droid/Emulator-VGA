@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { KEYBOARD_MAP } from '../src/lib/emulatorBridge';
 import {
   classifyAutonomousFrame,
   decideAutonomousInput,
@@ -7,6 +8,10 @@ import {
   readSpecialToggleEnabled,
   shouldSendMetroidMenuInput,
 } from '../src/ai-player.js';
+
+for (const key of ['A', 'B', 'X', 'Y', 'L', 'R'] as const) {
+  assert.equal(KEYBOARD_MAP[key].key.toLowerCase(), key.toLowerCase());
+}
 
 const WIDTH = 256;
 const HEIGHT = 224;

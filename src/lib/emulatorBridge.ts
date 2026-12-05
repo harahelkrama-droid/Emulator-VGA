@@ -37,18 +37,18 @@ declare global {
 }
 
 export const KEYBOARD_MAP: Record<Exclude<AIKey, 'NONE'>, { key: string; code: string; keyCode: number; ejsIndex: number }> = {
-  B: { key: 'x', code: 'KeyX', keyCode: 88, ejsIndex: 0 },
-  Y: { key: 's', code: 'KeyS', keyCode: 83, ejsIndex: 1 },
+  B: { key: 'b', code: 'KeyB', keyCode: 66, ejsIndex: 0 },
+  Y: { key: 'y', code: 'KeyY', keyCode: 89, ejsIndex: 1 },
   SELECT: { key: 'v', code: 'KeyV', keyCode: 86, ejsIndex: 2 },
   START: { key: 'Enter', code: 'Enter', keyCode: 13, ejsIndex: 3 },
   UP: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, ejsIndex: 4 },
   DOWN: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, ejsIndex: 5 },
   LEFT: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37, ejsIndex: 6 },
   RIGHT: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, ejsIndex: 7 },
-  A: { key: 'z', code: 'KeyZ', keyCode: 90, ejsIndex: 8 },
-  X: { key: 'a', code: 'KeyA', keyCode: 65, ejsIndex: 9 },
-  L: { key: 'q', code: 'KeyQ', keyCode: 81, ejsIndex: 10 },
-  R: { key: 'e', code: 'KeyE', keyCode: 69, ejsIndex: 11 },
+  A: { key: 'a', code: 'KeyA', keyCode: 65, ejsIndex: 8 },
+  X: { key: 'x', code: 'KeyX', keyCode: 88, ejsIndex: 9 },
+  L: { key: 'l', code: 'KeyL', keyCode: 76, ejsIndex: 10 },
+  R: { key: 'r', code: 'KeyR', keyCode: 82, ejsIndex: 11 },
 };
 
 // 240×160 é a tela do GBA. O SNES é 256×224: com as constantes antigas, o letterbox jogava
@@ -264,18 +264,18 @@ export function mountEmulator(options: {
   };
   window.EJS_defaultControls = {
     0: {
-      0: { value: 'x', value2: 'BUTTON_2' },
-      1: { value: 's', value2: 'BUTTON_4' },
+      0: { value: KEYBOARD_MAP.B.key, value2: 'BUTTON_2' },
+      1: { value: KEYBOARD_MAP.Y.key, value2: 'BUTTON_4' },
       2: { value: 'v', value2: 'SELECT' },
       3: { value: 'enter', value2: 'START' },
       4: { value: 'up arrow', value2: 'DPAD_UP' },
       5: { value: 'down arrow', value2: 'DPAD_DOWN' },
       6: { value: 'left arrow', value2: 'DPAD_LEFT' },
       7: { value: 'right arrow', value2: 'DPAD_RIGHT' },
-      8: { value: 'z', value2: 'BUTTON_1' },
-      9: { value: 'a', value2: 'BUTTON_3' },
-      10: { value: 'q', value2: 'LEFT_TOP_SHOULDER' },
-      11: { value: 'e', value2: 'RIGHT_TOP_SHOULDER' },
+      8: { value: KEYBOARD_MAP.A.key, value2: 'BUTTON_1' },
+      9: { value: KEYBOARD_MAP.X.key, value2: 'BUTTON_3' },
+      10: { value: KEYBOARD_MAP.L.key, value2: 'LEFT_TOP_SHOULDER' },
+      11: { value: KEYBOARD_MAP.R.key, value2: 'RIGHT_TOP_SHOULDER' },
     },
     1: {},
     2: {},
