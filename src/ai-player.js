@@ -221,7 +221,7 @@ export function decideMetroidMenuInput(wram, menuFlow) {
       };
     }
     menuFlow.stage = 'choose-difficulty';
-    return { keys: ['A'], action: 'Iniciando para selecionar a dificuldade' };
+    return { keys: ['START'], action: 'Pressionando Start para iniciar e selecionar a dificuldade' };
   }
   if (wram.gameState <= 2 && wram.roomId === 0) {
     return { keys: ['START'], action: 'Abrindo o menu do jogo' };

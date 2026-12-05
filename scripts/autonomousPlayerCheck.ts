@@ -76,7 +76,7 @@ assert.equal(flow.stage, 'exit-special');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 3), flow)?.keys, ['UP']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 2), flow)?.keys, ['UP']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 1), flow)?.keys, ['UP']);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), flow)?.keys, ['A']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), flow)?.keys, ['START']);
 assert.equal(flow.stage, 'choose-difficulty');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), flow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 1), flow)?.keys, ['A']);
