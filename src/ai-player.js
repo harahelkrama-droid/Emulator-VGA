@@ -9,7 +9,7 @@ const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
 const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
-const MAIN_MENU_SPECIAL_CURSOR = 3;
+const MAIN_MENU_SPECIAL_CURSOR = 2;
 const MAIN_MENU_START_CURSOR = 0;
 const EASY_DIFFICULTY_CURSOR = 1;
 
@@ -239,7 +239,7 @@ export function decideMetroidMenuInput(wram, menuFlow) {
     return { keys: ['A'], action: 'Confirmando dificuldade Fácil' };
   }
   if (wram.gameState <= 4 && wram.roomId === 0) {
-    return { keys: ['A'], action: 'Avançando para as opções do jogo' };
+    return { keys: [], action: `Aguardando identificação da tela de menu (${wram.menuScreen})` };
   }
   return null;
 }
@@ -276,7 +276,7 @@ export class AutonomousGamePlayer {
     this.sentMenuInputs = new Map();
     this.fastForwardActive = false;
     this.menuFlow = {
-      stage: 'choose-special',
+      stage: 'choose-start',
       specialCursors: new Set(),
       specialPreviousCursor: null,
       specialPendingToggle: false,
@@ -404,7 +404,7 @@ export class AutonomousGamePlayer {
       this.onStatus({
         ...observation,
         state: menuActive
-          ? `Menu · ${wram.menuScreen === 5 ? 'Português' : wram.menuScreen === 2 || wram.menuScreen === 3 ? 'dificuldade Fácil' : 'inicial'}`
+          ? `Menu · ${wram.menuScreen === 16 ? 'inicial' : wram.menuScreen === 5 ? 'Português' : wram.menuScreen === 2 || wram.menuScreen === 3 ? 'dificuldade Fácil' : `tela ${wram.menuScreen}`}`
           : observation.state,
         action: decision.action,
         keys: decision.keys,
