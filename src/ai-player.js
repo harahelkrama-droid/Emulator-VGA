@@ -6,9 +6,53 @@ const SAMPLE_HEIGHT = 32;
 const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
 const MENU_INPUT_INTERVAL_MS = 1500;
+const MENU_SCREEN_OPTIONS = 16;
+const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
+const MAIN_MENU_SPECIAL_CURSOR = 1;
+const MAIN_MENU_START_CURSOR = 2;
+const EASY_DIFFICULTY_CURSOR = 1;
 
 function luminance(rgba, offset) {
   return rgba[offset] * 0.299 + rgba[offset + 1] * 0.587 + rgba[offset + 2] * 0.114;
+}
+
+function hasDialogueBox(rgba, width, height, bottomStart) {
+  const boundaries = [];
+  for (let y = bottomStart + 1; y < height - 1; y++) {
+    let strongEdges = 0;
+    for (let x = 1; x < width - 1; x++) {
+      const current = luminance(rgba, (y * width + x) * 4);
+      const above = luminance(rgba, ((y - 1) * width + x) * 4);
+      if (Math.abs(current - above) > 48) strongEdges++;
+    }
+    if (strongEdges / Math.max(1, width - 2) >= 0.58) boundaries.push(y);
+  }
+
+  for (let topIndex = 0; topIndex < boundaries.length; topIndex++) {
+    for (let bottomIndex = topIndex + 1; bottomIndex < boundaries.length; bottomIndex++) {
+      const top = boundaries[topIndex];
+      const bottom = boundaries[bottomIndex];
+      if (bottom - top < Math.max(5, Math.floor(height * 0.18))) continue;
+
+      let interiorPixels = 0;
+      let brightPixels = 0;
+      let textEdges = 0;
+      for (let y = top + 2; y < bottom - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const value = luminance(rgba, (y * width + x) * 4);
+          const right = luminance(rgba, (y * width + x + 1) * 4);
+          interiorPixels++;
+          if (value > 150 && value < 250) brightPixels++;
+          if (Math.abs(value - right) > 45) textEdges++;
+        }
+      }
+
+      const brightRatio = brightPixels / Math.max(1, interiorPixels);
+      const edgeRatio = textEdges / Math.max(1, interiorPixels);
+      if (brightRatio >= 0.01 && brightRatio <= 0.38 && edgeRatio >= 0.012) return true;
+    }
+  }
+  return false;
 }
 
 export function classifyAutonomousFrame(rgba, width, height, previousRgba, stillForMs = 0) {
@@ -42,23 +86,20 @@ export function classifyAutonomousFrame(rgba, width, height, previousRgba, still
 
   const averageLuminance = rowLum.reduce((sum, value) => sum + value, 0) / height;
   const bottomStart = Math.floor(height * 0.58);
-  let horizontalEdges = 0;
-  for (let y = bottomStart + 1; y < height - 1; y++) {
-    if (Math.abs(rowLum[y] - rowLum[y - 1]) > 34) horizontalEdges++;
-  }
+  const dialogueVisible = hasDialogueBox(rgba, width, height, bottomStart);
 
   let state = 'Aguardando tela';
   if (averageLuminance < 7) {
     state = 'Carregando / transição';
+  } else if (dialogueVisible) {
+    state = 'Diálogo / caixa detectada';
   } else if (motion > 0.018) {
     state = 'Gameplay / em movimento';
-  } else if (horizontalEdges >= 2 && stillForMs >= 300) {
-    state = 'Diálogo / caixa provável';
   } else if (stillForMs >= 900) {
     state = 'Menu / tela estática';
   }
 
-  return { state, motion: Math.round(motion * 100) };
+  return { state, motion: Math.round(motion * 100), dialogueVisible };
 }
 
 export function decideAutonomousInput(state, tick, direction, stalledTicks) {
@@ -67,7 +108,7 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
     return { keys: [key], action: `Avançando menu com calma (${key})`, pulse: true };
   }
 
-  if (state === 'Diálogo / caixa provável') {
+  if (state === 'Diálogo / caixa detectada' || state === 'Diálogo / cutscene') {
     return { keys: [], action: 'Diálogo: acelerando o emulador a 3× sem pressionar botões', fastForward: true };
   }
 
@@ -90,9 +131,43 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
   return { keys: [], action: 'Aguardando uma tela legível' };
 }
 
-export function decideMetroidMenuInput(wram) {
+export function decideMetroidMenuInput(wram, menuFlow) {
   if (!wram?.valid) return null;
-  if (wram.gameState === 0x0c || wram.gameState <= 2) {
+  if (menuFlow.stage === 'enter-special') {
+    if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+      return { keys: [], action: 'Aguardando a tela Especial abrir' };
+    }
+    if (wram.roomId === 0) {
+      menuFlow.stage = 'special-options';
+      menuFlow.specialCursors.clear();
+      menuFlow.lastSpecialAction = null;
+      return { keys: [], action: 'Menu Especial aberto; preparando as opções' };
+    }
+  }
+  if (menuFlow.stage === 'special-options') {
+    if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+      menuFlow.stage = 'choose-start';
+    } else if (wram.roomId === 0) {
+      if (!menuFlow.specialCursors.has(wram.menuCursor)) {
+        menuFlow.specialCursors.add(wram.menuCursor);
+        menuFlow.lastSpecialAction = 'TOGGLE';
+        return { keys: ['A'], action: `Ativando opção Especial ${wram.menuCursor + 1}` };
+      }
+      if (menuFlow.lastSpecialAction !== 'DOWN') {
+        menuFlow.lastSpecialAction = 'DOWN';
+        return { keys: ['DOWN'], action: 'Verificando a próxima opção Especial' };
+      }
+      menuFlow.stage = 'exit-special';
+      return { keys: ['B'], action: 'Saindo do menu Especial' };
+    }
+  }
+  if (menuFlow.stage === 'exit-special') {
+    if (wram.menuScreen !== MENU_SCREEN_OPTIONS) {
+      return { keys: [], action: 'Aguardando o menu Especial fechar' };
+    }
+    menuFlow.stage = 'choose-start';
+  }
+  if (wram.gameState === 0x0c) {
     return { keys: ['START'], action: 'Abrindo o menu do jogo' };
   }
   if (wram.menuScreen === 1) {
@@ -110,19 +185,44 @@ export function decideMetroidMenuInput(wram) {
     }
     return { keys: ['A'], action: 'Confirmando idioma Português' };
   }
-  if (wram.menuScreen === 16) {
-    return {
-      keys: [wram.menuCursor > 0 ? 'UP' : 'A'],
-      action: wram.menuCursor > 0 ? 'Selecionando iniciar jogo' : 'Confirmando início do jogo',
-    };
+  if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+    if (menuFlow.stage === 'choose-special') {
+      if (wram.menuCursor !== MAIN_MENU_SPECIAL_CURSOR) {
+        return {
+          keys: [wram.menuCursor < MAIN_MENU_SPECIAL_CURSOR ? 'DOWN' : 'UP'],
+          action: 'Localizando Especial no menu principal',
+        };
+      }
+      menuFlow.stage = 'enter-special';
+      menuFlow.lastSpecialAction = null;
+      return { keys: ['A'], action: 'Abrindo o menu Especial' };
+    }
+
+    if (menuFlow.stage === 'enter-special') {
+      return { keys: [], action: 'Aguardando a tela Especial abrir' };
+    }
+
+    if (wram.menuCursor !== MAIN_MENU_START_CURSOR) {
+      return {
+        keys: [wram.menuCursor < MAIN_MENU_START_CURSOR ? 'DOWN' : 'UP'],
+        action: 'Localizando Iniciar no menu principal',
+      };
+    }
+    menuFlow.stage = 'choose-difficulty';
+    return { keys: ['A'], action: 'Iniciando para selecionar a dificuldade' };
   }
-  if (wram.menuScreen === 2 || wram.menuScreen === 3) {
-    if (wram.menuCursor < 1) {
+  if (wram.gameState <= 2 && wram.roomId === 0) {
+    return { keys: ['START'], action: 'Abrindo o menu do jogo' };
+  }
+  if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) {
+    menuFlow.stage = 'choose-difficulty';
+    if (wram.menuCursor < EASY_DIFFICULTY_CURSOR) {
       return { keys: ['DOWN'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
-    if (wram.menuCursor > 1) {
+    if (wram.menuCursor > EASY_DIFFICULTY_CURSOR) {
       return { keys: ['UP'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
+    menuFlow.stage = 'confirm-difficulty';
     return { keys: ['A'], action: 'Confirmando dificuldade Fácil' };
   }
   if (wram.gameState <= 4 && wram.roomId === 0) {
@@ -152,6 +252,7 @@ export class AutonomousGamePlayer {
     this.lastObservationState = 'Aguardando tela';
     this.lastMenuActionAt = 0;
     this.fastForwardActive = false;
+    this.menuFlow = { stage: 'choose-special', specialCursors: new Set(), lastSpecialAction: null };
   }
 
   setDialogFastForward(enabled) {
@@ -210,29 +311,34 @@ export class AutonomousGamePlayer {
 
       const now = performance.now();
       if (this.lastSignature === null || signature !== this.lastSignature) this.stillSince = now;
-      const observation = classifyAutonomousFrame(
+      let observation = classifyAutonomousFrame(
         pixels,
         SAMPLE_WIDTH,
         SAMPLE_HEIGHT,
         this.previousPixels,
         now - this.stillSince,
       );
+      if (wram?.valid && wram.roomId > 0 && wram.gameState !== 8 && wram.gameState !== 0x0b) {
+        observation = { ...observation, state: 'Diálogo / cutscene', dialogueVisible: true };
+      } else if (wram?.valid && wram.gameState === 8 && wram.roomId > 0 && wram.menuScreen === 0) {
+        observation = { ...observation, state: 'Gameplay / em movimento', dialogueVisible: false };
+      }
       this.lastSignature = signature;
       this.previousPixels = new Uint8ClampedArray(pixels);
       this.tick++;
 
       if (observation.state === 'Gameplay / em movimento') {
         this.stalledTicks = 0;
-      } else if (observation.state === 'Menu / tela estática' || observation.state === 'Diálogo / caixa provável') {
+      } else if (observation.state === 'Menu / tela estática' || observation.state.startsWith('Diálogo')) {
         this.stalledTicks = 0;
       } else if (observation.state === this.lastObservationState && observation.state.startsWith('Gameplay')) {
         this.stalledTicks++;
       }
       this.lastObservationState = observation.state;
 
-      const menuDecision = decideMetroidMenuInput(wram);
+      const menuDecision = decideMetroidMenuInput(wram, this.menuFlow);
       const menuActive = Boolean(menuDecision);
-      const dialogActive = !menuActive && observation.state === 'Diálogo / caixa provável';
+      const dialogActive = !menuActive && observation.state.startsWith('Diálogo');
       this.setDialogFastForward(dialogActive);
 
       let decision;
