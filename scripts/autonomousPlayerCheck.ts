@@ -74,6 +74,31 @@ assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 1), flow)?.keys, ['A']);
 assert.equal(flow.stage, 'await-difficulty-result');
 assert.equal(decideMetroidMenuInput({ ...metroidMenu(0, 0, 8), roomId: 123 }, flow), null);
 
+const postDifficultyControlsFlow = {
+  stage: 'await-difficulty-result',
+  controlsExitPending: false,
+  controlsExitSent: false,
+  controlsReturnToStart: false,
+};
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 0), postDifficultyControlsFlow)?.keys, ['DOWN']);
+assert.equal(postDifficultyControlsFlow.controlsReturnToStart, false);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 8), postDifficultyControlsFlow)?.keys, ['A']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), postDifficultyControlsFlow)?.keys, []);
+assert.equal(postDifficultyControlsFlow.stage, 'await-manual-start');
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), postDifficultyControlsFlow)?.keys, []);
+assert.equal(postDifficultyControlsFlow.stage, 'await-manual-start');
+
+const initialControlsFlow = {
+  stage: 'choose-start',
+  controlsExitPending: false,
+  controlsExitSent: false,
+  controlsReturnToStart: false,
+};
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 8), initialControlsFlow)?.keys, ['A']);
+assert.equal(initialControlsFlow.controlsReturnToStart, true);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), initialControlsFlow)?.keys, []);
+assert.equal(initialControlsFlow.stage, 'choose-start');
+
 const languageFlow = { ...flow, stage: 'choose-start' };
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 0), languageFlow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 6), languageFlow)?.keys, ['A']);

@@ -32,6 +32,7 @@ function createMetroidMenuFlow() {
     stage: 'choose-start',
     controlsExitPending: false,
     controlsExitSent: false,
+    controlsReturnToStart: false,
     lastMainMenuCursor: null,
     mainMenuStableSamples: 0,
   };
@@ -183,14 +184,31 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.mainMenuStableSamples = 0;
   }
   if (menuFlow.controlsExitPending && wram.menuScreen !== MENU_SCREEN_CONTROLS) {
+    const shouldResumeStart = menuFlow.controlsReturnToStart;
     menuFlow.controlsExitPending = false;
     menuFlow.controlsExitSent = false;
+    menuFlow.controlsReturnToStart = false;
     if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
-      menuFlow.stage = 'choose-start';
-      return { keys: [], action: 'Controles fechados; seguindo para Iniciar' };
+      menuFlow.stage = shouldResumeStart ? 'choose-start' : 'await-manual-start';
+      return {
+        keys: [],
+        action: shouldResumeStart
+          ? 'Controles fechados; seguindo para Iniciar'
+          : 'Controles fechados após Fácil; aguardando a transição do jogo sem repetir a dificuldade',
+      };
+    }
+    if (!shouldResumeStart) {
+      menuFlow.stage = 'await-manual-start';
+      return {
+        keys: [],
+        action: 'Controles fechados após Fácil; aguardando a transição do jogo sem repetir a dificuldade',
+      };
     }
   }
   if (wram.menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
+    if (!menuFlow.controlsExitPending) {
+      menuFlow.controlsReturnToStart = menuFlow.stage !== 'await-difficulty-result';
+    }
     menuFlow.controlsExitPending = true;
     if (menuFlow.controlsExitSent) {
       return { keys: [], action: 'Controles · aguardando a tela Sair responder' };
