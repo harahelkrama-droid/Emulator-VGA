@@ -70,6 +70,10 @@ const flow = {
 };
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(0, 0, 1), flow)?.keys, ['START']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(1, 0), flow)?.keys, ['START']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 0), flow)?.keys, ['DOWN']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 7), flow)?.keys, ['DOWN']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 8), flow)?.keys, ['A']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 9), flow)?.keys, ['UP']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 0), flow)?.keys, ['DOWN']);
 for (let cursor = 1; cursor < 6; cursor++) {
   assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, cursor), flow)?.keys, ['DOWN']);
@@ -116,7 +120,7 @@ const controlsFlow = {
   specialOnCount: 0,
   specialVerificationError: null,
 };
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 1), controlsFlow)?.keys, []);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(4, 1), controlsFlow)?.keys, ['DOWN']);
 assert.equal(controlsFlow.stage, 'choose-special');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 1), controlsFlow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 2), controlsFlow)?.keys, ['A']);

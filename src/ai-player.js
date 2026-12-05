@@ -11,6 +11,7 @@ const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
 const MENU_SCREEN_CONTROLS = 4;
+const CONTROLS_EXIT_CURSOR = 8;
 const MAIN_MENU_SPECIAL_CURSOR = 2;
 const MAIN_MENU_START_CURSOR = 0;
 const EASY_DIFFICULTY_CURSOR = 1;
@@ -180,7 +181,19 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     if (menuFlow.stage === 'enter-special' || menuFlow.stage === 'special-options') {
       menuFlow.stage = 'choose-special';
     }
-    return { keys: [], action: 'Tela de Controles detectada; aguardando retorno ao menu principal' };
+    if (wram.menuCursor < CONTROLS_EXIT_CURSOR) {
+      return {
+        keys: ['DOWN'],
+        action: `Tela de Controles · indo para Sair (${wram.menuCursor}/${CONTROLS_EXIT_CURSOR})`,
+      };
+    }
+    if (wram.menuCursor > CONTROLS_EXIT_CURSOR) {
+      return {
+        keys: ['UP'],
+        action: `Tela de Controles · indo para Sair (${wram.menuCursor}/${CONTROLS_EXIT_CURSOR})`,
+      };
+    }
+    return { keys: ['A'], action: 'Tela de Controles · selecionando Sair para voltar ao menu' };
   }
   if (wram.menuScreen === 5) {
     if (wram.menuCursor < 6) {
