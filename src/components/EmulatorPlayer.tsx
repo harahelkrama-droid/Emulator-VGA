@@ -12,7 +12,7 @@ import { useSaveStates } from '../hooks/useSaveStates';
 import { makeSaveGameKey } from '../lib/saveDb';
 import { setSnesRomHeader } from '../lib/snesWram';
 import { toAssetUrl } from '../lib/urls';
-import type { AIKey, AIStatusSnapshot, GameItem } from '../types/emulator';
+import type { AIKey, AIStatusSnapshot, EncounterKnowledgeRecord, GameItem } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
 interface EmulatorPlayerProps {
@@ -27,6 +27,9 @@ interface AutonomousStatus {
   action: string;
   keys: AIKey[];
   snapshot?: AIStatusSnapshot;
+  learnedKnowledge?: Array<
+    Omit<EncounterKnowledgeRecord, 'id' | 'game' | 'defeatedCount' | 'observedAt'>
+  >;
 }
 
 interface AIActivityEntry {
@@ -96,6 +99,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     refreshSlots,
     saveSlot,
     loadSlot,
+    addKnowledge,
   } = useSaveStates(makeSaveGameKey(game), onNotify, () => {});
 
   const stopAI = () => {
@@ -354,6 +358,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       onStatus: (status: AutonomousStatus) => {
         setAiStatus(status);
         recordAIActivity(status);
+        for (const learnedKnowledge of status.learnedKnowledge ?? []) {
+          void addKnowledge(learnedKnowledge).catch((error: unknown) => {
+            onNotify(
+              `Não foi possível salvar o conhecimento aprendido: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          });
+        }
       },
       setInputs: (keys: AIKey[]) => setHeldGameInputs(keys),
       onFastForward: (multiplier: number | null) => setEmulatorFastForward(multiplier),

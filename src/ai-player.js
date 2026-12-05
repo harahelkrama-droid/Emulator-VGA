@@ -541,7 +541,7 @@ export class AutonomousGamePlayer {
         return;
       }
 
-      const wram = await readMetroidWram(500);
+      const wram = await readMetroidWram(0);
       if (!this.running) return;
 
       const sampleSize = getSampleSize();
@@ -597,7 +597,6 @@ export class AutonomousGamePlayer {
         Boolean(wram?.valid && wram.roomId > 0 && wram.gameState !== 8);
       const dialogActive =
         !menuActive && !structuredMetroidState && observation.state.startsWith('Diálogo');
-      this.setDialogFastForward(dialogActive);
       const runLocalVision = () => {
         const localAction = this.localVisionAgent.decide(
           {
@@ -613,12 +612,15 @@ export class AutonomousGamePlayer {
           'Super / Super Fácil',
           wram,
         );
+        nextSampleInterval = localAction.time;
         return {
           keys: localAction.keys ?? (localAction.key && localAction.key !== 'NONE' ? [localAction.key] : []),
           action: localAction.reason || localAction.sceneLabel || 'Analisando tela e posição',
-          pulse: true,
-          pulseMs: Math.max(90, Math.min(160, localAction.time)),
+          pulse: localAction.phase === 'menu',
+          pulseMs: MENU_INPUT_PULSE_MS,
           snapshot: localAction.snapshot,
+          fastForward: localAction.phase === 'cutscene',
+          learnedKnowledge: localAction.learnedKnowledge,
         };
       };
 
@@ -647,13 +649,6 @@ export class AutonomousGamePlayer {
         decision = runLocalVision();
       } else if (dialogActive) {
         decision = decideAutonomousInput(observation.state, this.tick, this.direction, this.stalledTicks);
-      } else if (
-        observation.state === 'Menu / tela estática' &&
-        typeof window !== 'undefined' &&
-        window.EJS_core === 'snes' &&
-        !wram?.valid
-      ) {
-        decision = { keys: [], action: 'Menu visual detectado; aguardando leitura confiável da tela antes de pressionar teclas' };
       } else if (now - this.lastMenuActionAt < MENU_INPUT_INTERVAL_MS && observation.state === 'Menu / tela estática') {
         decision = { keys: [], action: 'Aguardando o menu responder' };
       } else {
@@ -664,6 +659,7 @@ export class AutonomousGamePlayer {
       }
 
       if (decision.direction) this.direction = decision.direction;
+      this.setDialogFastForward(dialogActive || decision.fastForward === true);
       this.setInputs(decision.keys);
       window.clearTimeout(this.releaseTimer);
       if (decision.pulse) {
@@ -693,6 +689,7 @@ export class AutonomousGamePlayer {
         action: decision.action,
         keys: decision.keys,
         snapshot: decision.snapshot,
+        learnedKnowledge: decision.learnedKnowledge,
       });
     } catch (error) {
       this.stop();

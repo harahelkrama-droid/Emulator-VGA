@@ -32,7 +32,7 @@ export type AIKey =
 
 export type AIEngine = 'local-vision' | 'ollama' | 'gemini';
 export type AIProfile = 'action' | 'rpg';
-export type AIPhase = 'menu' | 'run' | 'win' | 'missing' | 'unsure';
+export type AIPhase = 'menu' | 'run' | 'cutscene' | 'win' | 'missing' | 'unsure';
 
 export type AgentBehaviorMode =
   | 'MENU'
