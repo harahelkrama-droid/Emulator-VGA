@@ -9,7 +9,9 @@ import {
   setHeldGameInputs,
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
+import { makeSaveGameKey } from '../lib/saveDb';
 import { setSnesRomHeader } from '../lib/snesWram';
+import { toAssetUrl } from '../lib/urls';
 import type { AIKey, AIStatusSnapshot, GameItem } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -83,8 +85,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const aiActivityRef = useRef<AIActivityEntry[]>([]);
   const aiActivityStartedAtRef = useRef<number | null>(null);
   const aiActivityIdRef = useRef(0);
-  const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
-  const isGba = /\.gba$/i.test(game.file);
+  // `blob:` não tem extensão: usar o nome do arquivo escolhido, e não `file.split('.')`.
+  const rawExt = (game.fileExt || game.file.split('.').pop() || '').toLowerCase();
+  const isGba = rawExt === 'gba';
+  const fileName = `${game.title}.${isGba ? 'gba' : rawExt === 'smc' || rawExt === 'fig' ? 'smc' : 'sfc'}`;
   const {
     slots,
     pendingOverwriteSlot,
@@ -92,7 +96,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     refreshSlots,
     saveSlot,
     loadSlot,
-  } = useSaveStates(game.file, onNotify, () => {});
+  } = useSaveStates(makeSaveGameKey(game), onNotify, () => {});
 
   const stopAI = () => {
     aiPlayerRef.current?.stop();
@@ -195,6 +199,23 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   };
 
   useEffect(() => {
+    // Tecla presa: se o foco sair da janela (alt-tab, troca de app no celular) com uma seta
+    // apertada, o `keyup` nunca chega e o emulador continua andando sozinho ao voltar.
+    const release = () => releaseAllGameInputs();
+    const onVisibility = () => {
+      if (document.hidden) release();
+    };
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', release);
+    };
+  }, []);
+
+  useEffect(() => {
     const syncLayout = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
       setIsPortraitViewport(window.innerHeight > window.innerWidth);
@@ -212,12 +233,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   useEffect(() => {
     if (isGba) return;
     let cancelled = false;
-    const romUrl = game.isLocalBlob ? game.file : encodeURI(game.file);
+    const romUrl = game.isLocalBlob ? game.file : toAssetUrl(game.file);
     void fetch(romUrl)
       .then(async (response) => {
         if (!response.ok) return;
         const rom = new Uint8Array(await response.arrayBuffer());
-        if (!cancelled && rom.length >= 0x8000) setSnesRomHeader(rom);
+        if (cancelled || rom.length < 0x8000) return;
+        // Tenta o header no offset do arquivo escolhido (inclusive `.smc` com copier header de
+        // 512 bytes). Se nada casar, o jogo pode não ser Super Metroid — a IA cai no modo visual.
+        setSnesRomHeader(rom);
       })
       .catch(() => {
         // Outros jogos SNES não usam a leitura específica de menu do Super Metroid.
@@ -232,10 +256,20 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setFootMessage('Inicializando núcleo do emulador…');
     void refreshSlots();
     if (!mountRef.current) return;
+    // Cada ROM local vira um blob de 4 MB que ficava vivo para sempre (a URL nunca era revogada).
+    const revokeOnExit = () => {
+      if (game.isLocalBlob && game.file.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(game.file);
+        } catch {
+          // ignorado: a URL pode já ter sido revogada
+        }
+      }
+    };
 
     let disposed = false;
     let cleanupEmulator: (() => void) | null = null;
-    const targetUrl = game.isLocalBlob ? game.file : encodeURI(game.file);
+    const targetUrl = game.isLocalBlob ? game.file : toAssetUrl(game.file);
 
     const boot = async () => {
       if (!game.isLocalBlob) {
@@ -279,6 +313,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       disposed = true;
       stopAI();
       cleanupEmulator?.();
+      revokeOnExit();
     };
   }, [game.file]);
 

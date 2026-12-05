@@ -7,7 +7,8 @@ coverage/
 Thumbs.db
 *.log
 .env*
-!.env.example
+# lockfile oficial é o package-lock.json (npm); bun.lock dessincronizava as versões
+bun.lock
 # ROMs: não publique jogos no GitHub sem autorização expressa
 *.gba
 *.sfc

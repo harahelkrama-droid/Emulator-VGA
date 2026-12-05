@@ -16,11 +16,42 @@ export const SUPER_METROID_PROFILE: GameMemoryProfile = {
 };
 
 export type SupportedSnesRom = 'vanilla' | 'xfusion';
-export function detectSnesRomHeader(romBytes: Uint8Array): { title: string; profile: SupportedSnesRom } | null {
+
+/**
+ * Os offsets de cabeçalho cujo título é conhecido. `null` = tem que descobrir.
+ *
+ * O bug que isto resolve: o leitor só olhava `0x7FC0` e `0xFFC0`. Com um `.smc`/`.fig`
+ * (ROM com 512 bytes de header de copier — o formato que o EmulatorJS aceita e que muita
+ * gente tem em casa) o título está em `0x81C0` e a detecção devolvia `null`. Resultado:
+ * `readMetroidWram()` sai fora na primeira linha e a IA inteira fica sem WRAM.
+ */
+export interface DetectedSnesRom {
+  title: string;
+  profile: SupportedSnesRom;
+}
+
+const HEADER_OFFSETS = [0x7fc0, 0x81c0, 0xffc0, 0x101c0];
+
+/** Retorna os offsets do cabeçalho em ordem de tentativa, já descontando o copier header. */
+export function snesHeaderOffsets(romBytes: Uint8Array): number[] {
+  const copier = romBytes.length % 0x8000 === 512 ? 512 : 0;
+  const primary = copier ? HEADER_OFFSETS.map((offset) => offset + copier) : HEADER_OFFSETS;
+  // Sempre tentamos também sem o header: arquivo "já limpo" com nome .smc não é raro.
+  return copier ? [...primary, ...HEADER_OFFSETS] : primary;
+}
+
+export function detectSnesRomHeader(
+  romBytes: Uint8Array,
+  offsets: number[] = snesHeaderOffsets(romBytes),
+): DetectedSnesRom | null {
   const decoder = new TextDecoder('latin1');
-  for (const offset of [0x7fc0, 0xffc0]) {
+  for (const offset of offsets) {
     if (romBytes.length < offset + 21) continue;
-    const title = decoder.decode(romBytes.subarray(offset, offset + 21)).replace(/[\0\xff]+$/g, '').trim().toUpperCase();
+    const title = decoder
+      .decode(romBytes.subarray(offset, offset + 21))
+      .replace(/[\0\xff]+$/g, '')
+      .trim()
+      .toUpperCase();
     if (/SUPER\s*METROID/.test(title)) return { title, profile: 'vanilla' };
     if (/SNESFOREVER/.test(title)) return { title, profile: 'xfusion' };
   }

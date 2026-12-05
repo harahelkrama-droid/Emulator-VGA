@@ -29,6 +29,19 @@ function openSaveDB(): Promise<IDBDatabase> {
   });
 }
 
+/**
+ * Chave estável do jogo nos saves.
+ *
+ * A chave era o `file` do `GameItem`. Para ROM local isso é uma URL de blob
+ * (`blob:https://host/uuid`) que muda a cada carregamento — ou seja, o save do slot 1 sumia
+ * quando o usuário reabria o mesmo arquivo. Nome + tamanho do arquivo é o que sobra de
+ * estável para uma ROM aberta do aparelho.
+ */
+export function makeSaveGameKey(game: { title: string; file: string; sizeBytes?: number }): string {
+  if (game.sizeBytes) return `${game.title}::${game.sizeBytes}`;
+  return game.file;
+}
+
 function makeSlotId(gameKey: string, slot: 1 | 2): string {
   return `${gameKey}::slot-${slot}`;
 }

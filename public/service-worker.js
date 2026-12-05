@@ -98,9 +98,12 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(req);
+      // NAVEGAÇÃO É CACHE-FIRST. Antes era `network-first` para `req.mode === 'navigate'`, o que
+      // derrubava a página no servidor a cada clique no menu/botão voltar: sem rede (ou com o
+      // dev server lento), o `fetch` estourava e o `respondWith` devolvia `Response.error()` —
+      // tela em branco em vez do app que já estava no cache.
       const networkFirst =
-        isSameOrigin &&
-        (req.mode === 'navigate' || url.pathname.endsWith('/games.json') || url.pathname.endsWith('/index.html'));
+        isSameOrigin && (url.pathname.endsWith('/games.json') || url.pathname.endsWith('/index.html'));
 
       if (cached && !networkFirst) return cached;
 

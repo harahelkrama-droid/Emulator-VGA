@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { Download, FileArchive, FolderOpen, Gamepad2 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
-import { buildStandaloneGitHubHtml } from './lib/githubExport';
+import { loadStandaloneHtml } from './lib/githubExport';
 import { buildZipArchive, type ZipFileEntry } from './lib/zipBuilder';
 import type { GameItem } from './types/emulator';
+import { toAssetUrl } from './lib/urls';
 
 function formatSystem(file: string): string {
   return /\.gba$/i.test(file) ? 'Game Boy Advance' : 'Super Nintendo';
@@ -42,8 +43,8 @@ export default function App() {
   const handleOpenLocalRom = (file: File | undefined) => {
     if (!file) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    if (!['gba', 'sfc', 'smc'].includes(ext)) {
-      notify('Formato inválido. Selecione um arquivo .gba, .sfc ou .smc.');
+    if (!['gba', 'sfc', 'smc', 'fig'].includes(ext)) {
+      notify('Formato inválido. Selecione um arquivo .gba, .sfc, .smc ou .fig.');
       return;
     }
     const blobUrl = URL.createObjectURL(file);
@@ -52,6 +53,8 @@ export default function App() {
       file: blobUrl,
       description: 'ROM carregada diretamente do seu aparelho.',
       isLocalBlob: true,
+      fileExt: ext,
+      sizeBytes: file.size,
     };
     setModalGame(null);
     setActiveGame(localItem);
@@ -72,7 +75,7 @@ export default function App() {
 
   const handleDownloadGitHubHtml = async () => {
     try {
-      const html = await buildStandaloneGitHubHtml();
+      const { html, origin, light } = await loadStandaloneHtml();
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -82,7 +85,11 @@ export default function App() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify('index.html atualizado gerado para o repositório GitHub.');
+      notify(
+        light
+          ? `Gerado a partir da cópia leve (${origin}). Para o app completo, rode npm run build antes de exportar.`
+          : `index.html standalone gerado (${Math.round(html.length / 1024)} KB, base: ${origin}).`,
+      );
     } catch (error) {
       notify((error as Error).message || 'Não foi possível gerar o HTML standalone.');
     }
@@ -98,12 +105,12 @@ export default function App() {
         'games.json',
         'assets/Super Metroid.png',
       ];
-      const entries: ZipFileEntry[] = [
-        { name: 'index.html', data: await buildStandaloneGitHubHtml() },
-      ];
+      const { html, origin, light } = await loadStandaloneHtml();
+      const entries: ZipFileEntry[] = [{ name: 'index.html', data: html }];
       const fetched = await Promise.all(
         staticFiles.map(async (name) => {
-          const res = await fetch(`./${name}`, { cache: 'no-store' });
+          // nome com espaço ("assets/Super Metroid.png") precisa ir codificado
+          const res = await fetch(encodeURI(`./${name}`), { cache: 'no-store' });
           if (!res.ok) return null;
           return { name, data: new Uint8Array(await res.arrayBuffer()) };
         }),
@@ -123,9 +130,13 @@ export default function App() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify(`Pacote .zip gerado com ${entries.length} arquivos para o GitHub.`);
-    } catch {
-      notify('Não foi possível gerar o pacote .zip.');
+      notify(
+        light
+          ? `Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
+          : `Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}).`,
+      );
+    } catch (error) {
+      notify((error as Error).message || 'Não foi possível gerar o pacote .zip.');
     }
   };
 
@@ -200,7 +211,7 @@ export default function App() {
               Abrir ROM
               <input
                 type="file"
-                accept=".gba,.sfc,.smc"
+                accept=".gba,.sfc,.smc,.fig"
                 className="hidden"
                 onChange={(e) => {
                   handleOpenLocalRom(e.target.files?.[0]);
@@ -246,13 +257,13 @@ export default function App() {
                   {g.cover ? (
                     <>
                       <img
-                        src={g.cover}
+                        src={toAssetUrl(g.cover)}
                         alt=""
                         aria-hidden="true"
                         className="absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-md"
                       />
                       <img
-                        src={g.cover}
+                        src={toAssetUrl(g.cover)}
                         alt={`Capa de ${g.title}`}
                         referrerPolicy="no-referrer"
                         className="relative z-10 max-h-full max-w-full object-contain"

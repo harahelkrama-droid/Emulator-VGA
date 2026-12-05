@@ -4,6 +4,15 @@ export interface GameItem {
   cover?: string;
   description?: string;
   isLocalBlob?: boolean;
+  /**
+   * Extensão de verdade da ROM escolhida pelo usuário (`smc`, `fig`, `sfc`, …).
+   * Uma URL de blob (`blob:https://host/uuid`) não tem extensão, então derivar o formato de
+   * `file` fazia todo `.smc` local virar `.sfc` — e o leitor de WRAM só reconhece o cabeçalho
+   * de Super Metroid quando sabe o que está lendo.
+   */
+  fileExt?: string;
+  /** tamanho em bytes da ROM escolhida — vira a chave estável dos save states locais */
+  sizeBytes?: number;
 }
 
 export type AIKey =

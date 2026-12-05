@@ -215,10 +215,21 @@ console.log(lines.join('\n'));
   // OS LIMIARES ESCALAM COM A JANELA: `npm run check:playtest` roda 5 min de jogo, o relatório
   // cobrou 25. Fixar "≥5 salas" faria o probe rápido reprovar por comprimento, não por defeito —
   // e um portão que reclama do tamanho é um portão que vão desligar.
-  const gameSec = Math.max(...rows.map((r) => r.gms || 0)) / 1000;
+  // A JANELA VEM DA MEDIANA DO FIM, NÃO DO MÁXIMO. O `gms` é tempo de jogo em ms, e uma linha
+  // isolada com valor inflado (ou herdada de um tick de menu) já bastava para o limiar de R2
+  // subir junto e perdoar a sala congelada — o portão media o próprio erro que devia pegar.
+  const gmsTail = rows
+    .slice(-20)
+    .map((r) => r.gms || 0)
+    .sort((a, b) => a - b);
+  const gameSec = (gmsTail.length ? gmsTail[Math.floor(gmsTail.length / 2)] : 0) / 1000;
   const minutes = gameSec / 60;
   const minRooms = Math.max(3, Math.round(minutes / 4));
-  const maxFrozen = Math.max(240, Math.round(minutes * 10));
+  // Piso de 120 e teto de 240: antes era `Math.max(240, …)`, então em qualquer janela curta o
+  // limiar virava 240 ticks fixos e uma sala congelada de 145 ticks (x=37, ~4 min de jogo real
+  // na cadência de 1,2 decisões/s) passava como se fosse sessão de 25 min. O requisito do
+  // projeto é "nunca mais que 2 min sem progresso" — 120 ticks já é folga sobre isso.
+  const maxFrozen = Math.min(240, Math.max(120, Math.round(minutes * 10)));
   const roomCount = rooms.size;
   const r1 = roomCount >= minRooms;
   const r2 = worstFrozen <= maxFrozen;

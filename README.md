@@ -11,11 +11,37 @@ Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo*
 - `public/assets/` — capas em PNG/JPG/JPEG/WEBP.
 - `public/manifest.webmanifest`, `public/service-worker.js`, `public/app-icon.svg` — suporte PWA e cache offline resiliente.
 
+## Como rodar e testar
+
+```bash
+npm ci                     # lockfile oficial (bun.lock foi removido: dessincronizava versões)
+npm run dev                # http://localhost:3000
+npm run lint               # tsc --noEmit
+npm run check:all          # 7 suítes puras (guardião, codex, mapa, agente, espacial, autônomo)
+npm run build              # app + standalone + cópia publicável + validação do bundle
+```
+
+Node **22** (ou ≥ 20.19): o Vite 8 e o `@vitejs/plugin-react` 6 exigem `^20.19.0 || >=22.12.0`.
+O CI (`.github/workflows/checks.yml`) roda `tsc`, `check:all`, `build` e `check:standalone`; o
+`pages.yml` publica a pasta `dist/` com `npm ci`.
+
 ## Cuidado importante ao publicar no GitHub Pages
 
 1. O `.gitignore` ignora arquivos `*.gba`, `*.sfc` e `*.smc` por padrão para evitar envio acidental de ROMs sem autorização.
 2. **Atenção ao `games.json`**: se o seu repositório no GitHub não incluir os arquivos em `games/`, mantenha `games.json` como `[]` no GitHub Pages (caso contrário, clicar em um cartão gerará erro 404 ao carregar a ROM) e use o botão **Abrir ROM** para jogar arquivos locais, ou envie ROMs autorizadas junto com o `games.json` correspondente.
-3. Para publicar apenas o site estático atualizado no GitHub Pages (`Settings → Pages → Deploy from a branch → main / root`), clique em **Baixar index.html p/ GitHub** dentro do app e substitua `index.html`, `atualizacoes.html`, `manifest.webmanifest`, `service-worker.js` e `app-icon.svg` na raiz do repositório.
+3. Para publicar o site estático, use o job `pages.yml` (publica `dist/`) **ou** clique em **Baixar .zip p/ GitHub** dentro do app e envie o conteúdo para a raiz do repositório.
+
+   O exportador **valida** o que baixa: recusa o shell do dev server (aquele que responde `200`
+   com `<script src="/src/main.tsx">` em qualquer rota desconhecida) e só aceita o bundle
+   standalone de verdade. A ordem é `standalone-export/index.html` → `dist-standalone/index.html`
+   → `standalone.html` (cópia leve). Se o único candidato válido for a cópia leve, o app avisa:
+   rode `npm run build` antes de exportar para publicar o app completo.
+   `scripts/embedStandalone.mjs` grava a mesma cópia em `dist/standalone-export/` (o que o Pages
+   publica) e em `public/standalone-export/` (o que o dev server serve), e
+   `scripts/checkStandaloneBundle.mjs` falha se as duas divergirem.
+
+4. ROMs com header de copier de 512 bytes (`.smc`/`.fig`) são aceitas: a detecção do cabeçalho
+   SNES testa os offsets `0x7FC0/0x81C0/0xFFC0/0x101C0` com e sem o header de 512 bytes.
 
 ## Codex de Chefes (guia estratégico consultável)
 

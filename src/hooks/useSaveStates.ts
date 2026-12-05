@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { getEmulatorGameManager, isEmulatorReady } from '../lib/emulatorBridge';
+import { getEmulatorGameManager, isEmulatorReady, primeRamCacheAfterStateChange } from '../lib/emulatorBridge';
 import { clearAIKnowledge, getSaveSummary, readAIKnowledge, readSaveSlot, upsertAIKnowledge, writeSaveSlot } from '../lib/saveDb';
 import type { EncounterKnowledgeRecord, SaveSlotSummary } from '../types/emulator';
 
@@ -34,6 +34,8 @@ export function useSaveStates(gameFile: string, onNotify: (message: string) => v
     const gm = getEmulatorGameManager();
     if (!gm || typeof gm.loadState !== 'function') { onNotify('Núcleo sem suporte para carregar save state.'); return; }
     await gm.loadState(saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state));
+    // o mundo mudou inteiro: sem isso a IA segue com a RAM, o offset e o mapa da partida anterior
+    primeRamCacheAfterStateChange();
     noteSaveLoaded(); onNotify(`Slot ${slot} carregado.`);
   }, [gameFile, noteSaveLoaded, onNotify]);
   const addKnowledge = useCallback(async (entry: Omit<EncounterKnowledgeRecord, 'id' | 'game' | 'defeatedCount' | 'observedAt'>) => setKnowledgeLog(await upsertAIKnowledge(gameFile, entry)), [gameFile]);
