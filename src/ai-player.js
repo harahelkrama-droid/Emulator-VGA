@@ -243,6 +243,14 @@ export function decideMetroidMenuInput(wram, menuFlow) {
   return null;
 }
 
+export function shouldSendMetroidMenuInput(wram, menuFlow, keys, sentInputs) {
+  if (!wram?.valid || keys.length === 0) return false;
+  const signature = `${menuFlow.stage}:${wram.menuScreen}:${wram.menuCursor}:${keys.join('+')}`;
+  if (sentInputs.has(signature)) return false;
+  sentInputs.add(signature);
+  return true;
+}
+
 export class AutonomousGamePlayer {
   constructor({ onStatus, setInputs, onFastForward }) {
     this.onStatus = onStatus;
@@ -263,6 +271,7 @@ export class AutonomousGamePlayer {
     this.stillSince = 0;
     this.lastObservationState = 'Aguardando tela';
     this.lastMenuActionAt = 0;
+    this.sentMenuInputs = new Set();
     this.fastForwardActive = false;
     this.menuFlow = {
       stage: 'choose-special',
@@ -361,7 +370,12 @@ export class AutonomousGamePlayer {
 
       let decision;
       if (menuActive && menuDecision) {
-        if (now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS) {
+        if (menuDecision.keys.length === 0) {
+          decision = menuDecision;
+        } else if (
+          now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS &&
+          shouldSendMetroidMenuInput(wram, this.menuFlow, menuDecision.keys, this.sentMenuInputs)
+        ) {
           decision = { ...menuDecision, pulse: true };
           this.lastMenuActionAt = now;
         } else {

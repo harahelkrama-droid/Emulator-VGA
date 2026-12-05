@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { classifyAutonomousFrame, decideAutonomousInput, decideMetroidMenuInput } from '../src/ai-player.js';
+import {
+  classifyAutonomousFrame,
+  decideAutonomousInput,
+  decideMetroidMenuInput,
+  shouldSendMetroidMenuInput,
+} from '../src/ai-player.js';
 
 const WIDTH = 48;
 const HEIGHT = 32;
@@ -73,5 +78,12 @@ assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), flow)?.keys, ['A']);
 assert.equal(flow.stage, 'choose-difficulty');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), flow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 1), flow)?.keys, ['A']);
+
+const sentMenuInputs = new Set<string>();
+const navigationFlow = { stage: 'choose-special' };
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), true);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), false);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 1), navigationFlow, ['DOWN'], sentMenuInputs), true);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), false);
 
 console.log('IA autônoma: diálogo animado, gameplay e sequência Especial → Iniciar → Fácil OK');
