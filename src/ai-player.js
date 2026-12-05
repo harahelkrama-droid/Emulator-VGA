@@ -47,6 +47,9 @@ function createMetroidMenuFlow() {
     specialPendingToggle: null,
     specialOnCount: 0,
     specialVerificationError: null,
+    specialComplete: false,
+    controlsExitPending: false,
+    controlsExitSent: false,
   };
 }
 
@@ -177,9 +180,26 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: ['START'], action: 'Menu · retomando a partida com Enter' };
   }
   if (wram.roomId > 0) return null;
+  if (menuFlow.controlsExitPending && wram.menuScreen !== MENU_SCREEN_CONTROLS) {
+    menuFlow.controlsExitPending = false;
+    menuFlow.controlsExitSent = false;
+    if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+      menuFlow.stage = menuFlow.specialComplete ? 'await-manual-start' : 'choose-special';
+      return {
+        keys: [],
+        action: menuFlow.specialComplete
+          ? 'Controles fechados; parei no menu para não repetir a seleção de dificuldade'
+          : 'Controles fechados; retomando a configuração Especial antes de iniciar',
+      };
+    }
+  }
   if (wram.menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
+    menuFlow.controlsExitPending = true;
     if (menuFlow.stage === 'enter-special' || menuFlow.stage === 'special-options') {
       menuFlow.stage = 'choose-special';
+    }
+    if (menuFlow.controlsExitSent) {
+      return { keys: [], action: 'Controles · aguardando a tela Sair responder' };
     }
     if (wram.menuCursor < CONTROLS_EXIT_CURSOR) {
       return {
@@ -193,6 +213,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
         action: `Tela de Controles · indo para Sair (${wram.menuCursor}/${CONTROLS_EXIT_CURSOR})`,
       };
     }
+    menuFlow.controlsExitSent = true;
     return { keys: ['A'], action: 'Tela de Controles · selecionando Sair para voltar ao menu' };
   }
   if (wram.menuScreen === 5) {
@@ -287,6 +308,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
       menuFlow.specialWaitingForMove = false;
       if (menuFlow.specialCursors.has(wram.menuCursor)) {
         menuFlow.stage = 'exit-special';
+        menuFlow.specialComplete = true;
         return { keys: ['B'], action: 'Especial · todas as opções verificadas; saindo do menu' };
       }
     }
@@ -314,6 +336,9 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     }
     menuFlow.stage = 'choose-start';
   }
+  if (menuFlow.stage === 'await-manual-start') {
+    return { keys: [], action: 'Menu · aguardando confirmação manual para evitar repetir a dificuldade' };
+  }
   if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
     if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
     if (menuFlow.stage === 'choose-special') {
@@ -331,24 +356,38 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
       return { keys: [], action: 'Aguardando a tela Especial abrir' };
     }
 
-    if (wram.menuCursor !== MAIN_MENU_START_CURSOR) {
-      return {
-        keys: [wram.menuCursor < MAIN_MENU_START_CURSOR ? 'DOWN' : 'UP'],
-        action: 'Localizando Iniciar no menu principal',
-      };
+    if (menuFlow.stage === 'choose-start') {
+      if (wram.menuCursor !== MAIN_MENU_START_CURSOR) {
+        return {
+          keys: [wram.menuCursor < MAIN_MENU_START_CURSOR ? 'DOWN' : 'UP'],
+          action: 'Localizando Iniciar no menu principal',
+        };
+      }
+      menuFlow.stage = 'choose-difficulty';
+      return { keys: ['START'], action: 'Pressionando Start para iniciar e selecionar a dificuldade' };
     }
-    menuFlow.stage = 'choose-difficulty';
-    return { keys: ['START'], action: 'Pressionando Start para iniciar e selecionar a dificuldade' };
+
+    if (menuFlow.stage === 'await-difficulty-result') {
+      menuFlow.stage = 'await-manual-start';
+      return { keys: [], action: 'A dificuldade não iniciou o jogo; parei para evitar repetir o ciclo' };
+    }
+
+    return { keys: [], action: `Menu principal · aguardando transição segura (${menuFlow.stage})` };
   }
   if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) {
-    menuFlow.stage = 'choose-difficulty';
+    if (menuFlow.stage !== 'choose-difficulty') {
+      return {
+        keys: [],
+        action: `Dificuldade inesperada durante ${menuFlow.stage}; aguardando retorno ao menu principal`,
+      };
+    }
     if (wram.menuCursor < EASY_DIFFICULTY_CURSOR) {
       return { keys: ['DOWN'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
     if (wram.menuCursor > EASY_DIFFICULTY_CURSOR) {
       return { keys: ['UP'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
-    menuFlow.stage = 'confirm-difficulty';
+    menuFlow.stage = 'await-difficulty-result';
     return { keys: ['A'], action: 'Menu · Fácil selecionado; confirmando início do jogo' };
   }
   if (wram.gameState <= 4 && wram.roomId === 0) {
