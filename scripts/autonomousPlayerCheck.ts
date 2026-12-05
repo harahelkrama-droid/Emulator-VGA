@@ -153,6 +153,51 @@ assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), recoveryFlow)?.keys,
 assert.equal(recoveryFlow.stage, 'choose-special');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), recoveryFlow)?.keys, ['DOWN']);
 
+const settlingFlow = {
+  stage: 'choose-special',
+  specialCursors: new Set<number>(),
+  specialPreviousCursor: null as number | null,
+  specialWaitingForMove: false,
+  specialPendingToggle: null,
+  specialOnCount: 0,
+  specialVerificationError: null,
+  lastMainMenuCursor: null as number | null,
+  mainMenuStableSamples: 0,
+};
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 23 })?.keys,
+  [],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 14 })?.keys,
+  [],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 4 })?.keys,
+  [],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 4 })?.keys,
+  ['DOWN'],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 1), settlingFlow, { motion: 0 })?.keys,
+  [],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 1), settlingFlow, { motion: 0 })?.keys,
+  ['DOWN'],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 2), settlingFlow, { motion: 0 })?.keys,
+  [],
+);
+assert.deepEqual(
+  decideMetroidMenuInput(metroidMenu(16, 2), settlingFlow, { motion: 0 })?.keys,
+  ['A'],
+);
+assert.equal(settlingFlow.stage, 'enter-special');
+
 const noRepeatFlow = {
   ...recoveryFlow,
   stage: 'choose-difficulty',

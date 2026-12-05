@@ -15,6 +15,8 @@ const CONTROLS_EXIT_CURSOR = 8;
 const MAIN_MENU_SPECIAL_CURSOR = 2;
 const MAIN_MENU_START_CURSOR = 0;
 const EASY_DIFFICULTY_CURSOR = 1;
+const MAIN_MENU_STABLE_MOTION_MAX = 5;
+const MAIN_MENU_STABLE_SAMPLES = 2;
 const SPECIAL_GREEN_DELTA = 2;
 const SPECIAL_VISUAL_WAIT_TICKS = 5;
 
@@ -50,6 +52,8 @@ function createMetroidMenuFlow() {
     specialComplete: false,
     controlsExitPending: false,
     controlsExitSent: false,
+    lastMainMenuCursor: null,
+    mainMenuStableSamples: 0,
   };
 }
 
@@ -180,6 +184,24 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: ['START'], action: 'Menu · retomando a partida com Enter' };
   }
   if (wram.roomId > 0) return null;
+  let mainMenuSettled = true;
+  if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
+    if (menuFlow.lastMainMenuCursor !== wram.menuCursor) {
+      menuFlow.lastMainMenuCursor = wram.menuCursor;
+      menuFlow.mainMenuStableSamples = 0;
+    }
+    if (Number.isFinite(visual.motion)) {
+      if (visual.motion <= MAIN_MENU_STABLE_MOTION_MAX) {
+        menuFlow.mainMenuStableSamples++;
+      } else {
+        menuFlow.mainMenuStableSamples = 0;
+      }
+      mainMenuSettled = menuFlow.mainMenuStableSamples >= MAIN_MENU_STABLE_SAMPLES;
+    }
+  } else {
+    menuFlow.lastMainMenuCursor = null;
+    menuFlow.mainMenuStableSamples = 0;
+  }
   if (menuFlow.controlsExitPending && wram.menuScreen !== MENU_SCREEN_CONTROLS) {
     menuFlow.controlsExitPending = false;
     menuFlow.controlsExitSent = false;
@@ -341,6 +363,9 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   }
   if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
     if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
+    if (!mainMenuSettled) {
+      return { keys: [], action: 'Menu principal · aguardando a animação/cursor estabilizar' };
+    }
     if (menuFlow.stage === 'choose-special') {
       if (wram.menuCursor !== MAIN_MENU_SPECIAL_CURSOR) {
         return {
@@ -557,6 +582,7 @@ export class AutonomousGamePlayer {
 
       const menuDecision = decideMetroidMenuInput(wram, this.menuFlow, {
         greenCount: countGreenIndicators(pixels),
+        motion: observation.motion,
       });
       const menuActive = Boolean(menuDecision);
       const structuredMetroidState =
