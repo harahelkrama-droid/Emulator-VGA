@@ -26,7 +26,7 @@ import { LibretroHost } from 'romdev-core-host';
 // @ts-ignore
 import * as snesPlatform from 'romdev-platform-snes';
 import { LocalVisionAgent, shouldMorphAtSideDoorThreshold, shouldMorphToEnterSideDoor, shouldPrepareMorphForSideDoor } from '../src/lib/localVisionAI';
-import { readMetroidWram } from '../src/lib/snesWram';
+import { readMetroidWram, setSnesRomHeader } from '../src/lib/snesWram';
 import { invalidateRamCache } from '../src/lib/emulatorBridge';
 import type { AIAction, AIKey, CapturedFrame } from '../src/types/emulator';
 
@@ -56,6 +56,8 @@ const TARGET_DIFF = process.env.TARGET_DIFF || 'Super / Super Fácil';
 const host = new LibretroHost({ log: () => {} });
 await host.loadCore(snesPlatform.core.jsPath, snesPlatform.core.wasmPath);
 await host.loadMedia({ platform: 'snes', path: ROM });
+const romProfile = setSnesRomHeader(new Uint8Array(fs.readFileSync(ROM)));
+if (!romProfile) throw new Error(`ROM SNES não reconhecida pelo leitor de WRAM: ${ROM}`);
 if (INITIAL_STATE_PATH) {
   if (!fs.existsSync(INITIAL_STATE_PATH)) throw new Error(`INITIAL_STATE_PATH não encontrado: ${INITIAL_STATE_PATH}`);
   const stateBytes = new Uint8Array(fs.readFileSync(INITIAL_STATE_PATH));
