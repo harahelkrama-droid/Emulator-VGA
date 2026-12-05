@@ -249,8 +249,15 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: ['A'], action: 'Menu · Português selecionado; confirmando idioma' };
   }
   if (wram.menuScreen === 1 && wram.roomId === 0) {
+    if (menuFlow.stage === 'await-game-transition') {
+      return { keys: [], action: 'Menu · seleção de arquivo inesperada após iniciar; aguardando sem reiniciar a partida' };
+    }
     if (!['choose-save', 'choose-language'].includes(menuFlow.stage)) {
-      return { keys: [], action: 'Menu · seleção de arquivo inesperada; aguardando sem repetir o início' };
+      menuFlow.stage = 'choose-language';
+      menuFlow.specialVisited.clear();
+      menuFlow.specialStartPending = false;
+      menuFlow.specialPendingToggle = null;
+      menuFlow.specialVerificationError = null;
     }
     menuFlow.stage = 'choose-language';
     if (wram.menuCursor > 0) {

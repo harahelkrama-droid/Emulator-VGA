@@ -166,8 +166,9 @@ const unexpectedDifficultyFlow = menuFlow();
 unexpectedDifficultyFlow.stage = 'choose-special';
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), unexpectedDifficultyFlow)?.keys, []);
 assert.equal(unexpectedDifficultyFlow.stage, 'choose-special');
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(1, 0), unexpectedDifficultyFlow)?.keys, []);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 6), unexpectedDifficultyFlow)?.keys, []);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(1, 0), unexpectedDifficultyFlow)?.keys, ['START']);
+assert.equal(unexpectedDifficultyFlow.stage, 'choose-language');
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 6), unexpectedDifficultyFlow)?.keys, ['A']);
 
 const normalizeSpecialFlow = menuFlow();
 normalizeSpecialFlow.stage = 'enter-special';
