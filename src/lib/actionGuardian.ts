@@ -1081,7 +1081,8 @@ export class DoorAttemptBudget {
    *   sensor "perto da porta" pisca quando ela anda na soleira), não uma saída. Depois disso é
    *   saída de verdade: a conta é zerada, porque ela foi fazer outra coisa.
    */
-  constructor(private readonly budget = 120, private readonly grace = 8) {}
+  // Reserva quatro ticks para a nova direção começar a produzir progresso antes do limite R2.
+  constructor(private readonly budget = 116, private readonly grace = 8) {}
 
   /**
    * @param doorKey  porta-alvo da sala, ou `null` quando ela não está na soleira de nenhuma

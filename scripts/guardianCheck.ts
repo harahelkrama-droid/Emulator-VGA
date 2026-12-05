@@ -395,6 +395,20 @@ section('I. pacing: ida e volta pela sala não é progresso');
 
 section('J. DoorAttemptBudget: a soleira tem prazo, e piscar o sensor não dá anistia');
 {
+  const defaultBudget = new DoorAttemptBudget();
+  let defaultGiveUpTick = 0;
+  for (let t = 0; t < 120; t++) {
+    if (defaultBudget.feed(t, 0x8cb3, 'RIGHT@13:9')) {
+      defaultGiveUpTick = t + 1;
+      break;
+    }
+  }
+  check(
+    'o orçamento padrão deixa margem para sair antes do limite R2 de 120 ticks',
+    defaultGiveUpTick > 0 && defaultGiveUpTick <= 116,
+    `${defaultGiveUpTick}`,
+  );
+
   const b = new DoorAttemptBudget(120);
   let fired = 0;
   for (let t = 0; t < 119; t++) if (b.feed(t, 0x8cb3, 'RIGHT@13:9')) fired++;

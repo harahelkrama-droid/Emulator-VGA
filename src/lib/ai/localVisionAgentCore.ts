@@ -3282,8 +3282,8 @@ export class LocalVisionAgent {
     if (shouldDeferEscapeForDoorAttempt(activeDoor, wram.samusX, wram.samusY)) {
       // O degrau forçado roda antes de executeExploreState e podia inverter o movimento no mesmo
       // tick em que o planejador chegou à soleira (trace real: LEFT@0:3-3 no tick 812, RIGHT no
-      // tick 813). A tentativa de porta tem seu próprio orçamento de 120 ticks; deixamos o passo
-      // de navegação/porta terminar antes de liberar outra busca por estagnação.
+      // tick 813). A tentativa de porta tem seu próprio orçamento, menor que o limite R2, para
+      // deixar a nova direção produzir progresso antes de liberar outra busca por estagnação.
       this.guardian.ladder.reset();
       this.loopDetected = false;
       this.forcedEscapeDir = null;
@@ -8361,7 +8361,7 @@ export class LocalVisionAgent {
           'run',
           motionPct,
           'Exploração · Porta desistida',
-          '120 ticks na soleira sem a porta abrir · marcada como trancada e rota refeita',
+          `${this.guardian.doorBudget.state.budget} ticks na soleira sem a porta abrir · marcada como trancada e rota refeita`,
           wram,
         );
       }
