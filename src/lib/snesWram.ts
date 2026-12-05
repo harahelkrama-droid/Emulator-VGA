@@ -22,6 +22,10 @@ export function setSnesRomHeader(romBytes: Uint8Array, offsets?: number[]): Supp
   return detectedRomProfile;
 }
 
+export function resetSnesRomHeader(): void {
+  detectedRomProfile = null;
+}
+
 export function getSnesRomProfile(): SupportedSnesRom | null {
   return detectedRomProfile;
 }

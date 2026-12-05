@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Cpu, Gamepad2, Maximize2, Power, Save, Trash2, X } from 'lucide-react';
 import { AutonomousGamePlayer } from '../ai-player.js';
 import {
@@ -10,7 +10,7 @@ import {
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
 import { makeSaveGameKey } from '../lib/saveDb';
-import { setSnesRomHeader } from '../lib/snesWram';
+import { resetSnesRomHeader, setSnesRomHeader } from '../lib/snesWram';
 import { toAssetUrl } from '../lib/urls';
 import type { AIKey, AIStatusSnapshot, EncounterKnowledgeRecord, GameItem } from '../types/emulator';
 import { TouchControls } from './TouchControls';
@@ -74,6 +74,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const mountRef = useRef<HTMLDivElement | null>(null);
   const screenWrapRef = useRef<HTMLDivElement | null>(null);
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
+  const snesRomHeaderRef = useRef<Uint8Array | null>(null);
   const [ready, setReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
@@ -92,6 +93,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const rawExt = (game.fileExt || game.file.split('.').pop() || '').toLowerCase();
   const isGba = rawExt === 'gba';
   const fileName = `${game.title}.${isGba ? 'gba' : rawExt === 'smc' || rawExt === 'fig' ? 'smc' : 'sfc'}`;
+  const noteSaveLoaded = useCallback(() => {
+    aiPlayerRef.current?.reset();
+  }, []);
   const {
     slots,
     pendingOverwriteSlot,
@@ -99,8 +103,17 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     refreshSlots,
     saveSlot,
     loadSlot,
+    knowledgeLog,
+    setKnowledgeLog,
+    loadKnowledge,
     addKnowledge,
-  } = useSaveStates(makeSaveGameKey(game), onNotify, () => {});
+    clearKnowledge,
+  } = useSaveStates(makeSaveGameKey(game), onNotify, noteSaveLoaded);
+
+  useEffect(() => {
+    setKnowledgeLog([]);
+    void loadKnowledge();
+  }, [loadKnowledge, setKnowledgeLog]);
 
   const stopAI = () => {
     aiPlayerRef.current?.stop();
@@ -235,6 +248,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   }, []);
 
   useEffect(() => {
+    resetSnesRomHeader();
+    snesRomHeaderRef.current = null;
     if (isGba) return;
     let cancelled = false;
     const romUrl = game.isLocalBlob ? game.file : toAssetUrl(game.file);
@@ -243,6 +258,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         if (!response.ok) return;
         const rom = new Uint8Array(await response.arrayBuffer());
         if (cancelled || rom.length < 0x8000) return;
+        snesRomHeaderRef.current = rom;
         // Tenta o header no offset do arquivo escolhido (inclusive `.smc` com copier header de
         // 512 bytes). Se nada casar, o jogo pode não ser Super Metroid — a IA cai no modo visual.
         setSnesRomHeader(rom);
@@ -310,6 +326,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           onNotify(message);
         },
       });
+      if (snesRomHeaderRef.current) setSnesRomHeader(snesRomHeaderRef.current);
     };
 
     void boot();
@@ -501,7 +518,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
               type="button"
               disabled={!ready || !slots[slot - 1].savedAt}
               onClick={() => {
-                stopAI();
                 void loadSlot(slot);
               }}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
@@ -562,6 +578,50 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           </div>
         </div>
       )}
+
+      <div className="border-t border-[#24314a] bg-[#0c1322] px-4 py-3.5 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#eef3fb]">
+              Conhecimento da IA <span className="font-mono-data text-[#6ee7b7]">({knowledgeLog.length})</span>
+            </h3>
+            <p className="mt-0.5 text-xs text-[#94a3bf]">Aprendizados registrados para este jogo neste navegador.</p>
+          </div>
+          <button
+            type="button"
+            disabled={knowledgeLog.length === 0}
+            onClick={() => {
+              if (!window.confirm('Apagar todo o conhecimento salvo para este jogo?')) return;
+              void clearKnowledge()
+                .then(() => onNotify('Conhecimento da IA apagado para este jogo.'))
+                .catch((error: unknown) =>
+                  onNotify(
+                    `Não foi possível apagar o conhecimento: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  ),
+                );
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Trash2 className="h-4 w-4" />
+            Limpar conhecimento
+          </button>
+        </div>
+        {knowledgeLog.length > 0 && (
+          <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-[#94a3bf]">
+            {knowledgeLog.slice(0, 12).map((entry) => (
+              <li key={entry.id} className="truncate">
+                <span className="text-[#eef3fb]">{entry.powerName}</span>
+                {' · '}
+                {entry.entityLabel}
+                {' · '}
+                {entry.defeatedCount} registro{entry.defeatedCount === 1 ? '' : 's'}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       <div className="border-t border-[#24314a] bg-[#0c1322] px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">

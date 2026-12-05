@@ -491,6 +491,23 @@ export class AutonomousGamePlayer {
     this.onFastForward(enabled ? 3 : null);
   }
 
+  reset() {
+    this.localVisionAgent.reset();
+    this.tick = 0;
+    this.direction = 'RIGHT';
+    this.stalledTicks = 0;
+    this.previousPixels = null;
+    this.lastSignature = null;
+    this.stillSince = 0;
+    this.lastObservationState = 'Aguardando tela';
+    this.lastMenuActionAt = 0;
+    this.sentMenuInputs.clear();
+    this.menuFlow = createMetroidMenuFlow();
+    window.clearTimeout(this.releaseTimer);
+    this.setInputs([]);
+    this.setDialogFastForward(false);
+  }
+
   start() {
     if (this.running) return;
     if (!this.context) {

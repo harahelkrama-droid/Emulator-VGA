@@ -1,5 +1,5 @@
 import type { AIKey, CapturedFrame } from '../types/emulator';
-import { resetWramCache } from './snesWram';
+import { resetSnesRomHeader, resetWramCache } from './snesWram';
 
 interface EJSGameManager {
   getState?: () => Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>;
@@ -225,6 +225,7 @@ export function destroyEmulator(): void {
   // troca de ROM / desmontagem: o estado guardado não descreve mais nada
   invalidateRamCache();
   resetWramCache();
+  resetSnesRomHeader();
   try {
     const emu = window.EJS_emulator;
     if (emu) {
