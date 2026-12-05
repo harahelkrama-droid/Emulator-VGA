@@ -11,14 +11,12 @@ const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
 const MENU_SCREEN_CONTROLS = 4;
+const MENU_SCREEN_SPECIAL = 6;
 const CONTROLS_EXIT_CURSOR = 8;
-const MAIN_MENU_SPECIAL_CURSOR = 2;
 const MAIN_MENU_START_CURSOR = 0;
 const EASY_DIFFICULTY_CURSOR = 1;
 const MAIN_MENU_STABLE_MOTION_MAX = 5;
 const MAIN_MENU_STABLE_SAMPLES = 2;
-const SPECIAL_GREEN_DELTA = 2;
-const SPECIAL_VISUAL_WAIT_TICKS = 5;
 
 function getSampleSize() {
   if (typeof window !== 'undefined' && window.EJS_core === 'gba') return SAMPLE_GBA;
@@ -29,27 +27,9 @@ function luminance(rgba, offset) {
   return rgba[offset] * 0.299 + rgba[offset + 1] * 0.587 + rgba[offset + 2] * 0.114;
 }
 
-export function countGreenIndicators(rgba) {
-  let count = 0;
-  for (let i = 0; i < rgba.length; i += 4) {
-    const red = rgba[i];
-    const green = rgba[i + 1];
-    const blue = rgba[i + 2];
-    if (green >= 70 && green - red >= 20 && green >= red * 1.25 && green >= blue * 1.12) count++;
-  }
-  return count;
-}
-
 function createMetroidMenuFlow() {
   return {
-    stage: 'choose-special',
-    specialCursors: new Set(),
-    specialPreviousCursor: null,
-    specialWaitingForMove: false,
-    specialPendingToggle: null,
-    specialOnCount: 0,
-    specialVerificationError: null,
-    specialComplete: false,
+    stage: 'choose-start',
     controlsExitPending: false,
     controlsExitSent: false,
     lastMainMenuCursor: null,
@@ -206,20 +186,12 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.controlsExitPending = false;
     menuFlow.controlsExitSent = false;
     if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
-      menuFlow.stage = menuFlow.specialComplete ? 'await-manual-start' : 'choose-special';
-      return {
-        keys: [],
-        action: menuFlow.specialComplete
-          ? 'Controles fechados; parei no menu para não repetir a seleção de dificuldade'
-          : 'Controles fechados; retomando a configuração Especial antes de iniciar',
-      };
+      menuFlow.stage = 'choose-start';
+      return { keys: [], action: 'Controles fechados; seguindo para Iniciar' };
     }
   }
   if (wram.menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
     menuFlow.controlsExitPending = true;
-    if (menuFlow.stage === 'enter-special' || menuFlow.stage === 'special-options') {
-      menuFlow.stage = 'choose-special';
-    }
     if (menuFlow.controlsExitSent) {
       return { keys: [], action: 'Controles · aguardando a tela Sair responder' };
     }
@@ -260,127 +232,20 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (wram.gameState <= 2 && wram.roomId === 0) {
     return { keys: ['START'], action: 'Menu · Enter 1/2, abrindo a seleção de arquivo' };
   }
-  if (menuFlow.stage === 'enter-special') {
-    if (wram.menuScreen !== 6) {
-      return { keys: [], action: 'Aguardando a tela Especial abrir' };
-    }
-    menuFlow.stage = 'special-options';
-    menuFlow.specialCursors.clear();
-    menuFlow.specialPreviousCursor = null;
-    menuFlow.specialWaitingForMove = false;
-    menuFlow.specialPendingToggle = null;
-    menuFlow.specialOnCount = 0;
-    return { keys: [], action: 'Menu Especial aberto; verificando cada opção pela cor verde' };
-  }
-  if (menuFlow.stage === 'special-options') {
-    if (menuFlow.specialVerificationError) {
-      return { keys: [], action: menuFlow.specialVerificationError };
-    }
-    if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
-      if (menuFlow.specialPendingToggle) {
-        menuFlow.specialPendingToggle = null;
-        menuFlow.stage = 'choose-start';
-        return { keys: [], action: 'Menu Especial · opção Sair confirmada; indo para Iniciar' };
-      }
-      return { keys: [], action: 'Aguardando o menu Especial abrir' };
-    }
-    if (wram.menuScreen !== 6) {
-      return { keys: [], action: `Aguardando o menu Especial · tela ${wram.menuScreen}` };
-    }
-    if (menuFlow.specialPendingToggle) {
-      const pending = menuFlow.specialPendingToggle;
-      if (!Number.isFinite(visual.greenCount)) {
-        menuFlow.specialVerificationError =
-          `Não foi possível verificar visualmente o ON verde da opção ${pending.cursor + 1}; aguardando revisão.`;
-        return { keys: [], action: menuFlow.specialVerificationError };
-      }
-      const greenDelta = visual.greenCount - pending.beforeGreen;
-      if (greenDelta >= SPECIAL_GREEN_DELTA) {
-        menuFlow.specialCursors.add(pending.cursor);
-        menuFlow.specialOnCount = menuFlow.specialCursors.size;
-        menuFlow.specialPendingToggle = null;
-        menuFlow.specialPreviousCursor = pending.cursor;
-        menuFlow.specialWaitingForMove = true;
-        return {
-          keys: ['DOWN'],
-          action: `Especial · opção ${pending.cursor + 1} confirmada ON (verde) · ${menuFlow.specialOnCount} verificadas`,
-        };
-      }
-      if (greenDelta <= -SPECIAL_GREEN_DELTA && !pending.restore) {
-        pending.restore = true;
-        pending.beforeGreen = visual.greenCount;
-        pending.waitTicks = 0;
-        return {
-          keys: ['A'],
-          action: `Especial · opção ${pending.cursor + 1} já estava ON; religando e conferindo o verde`,
-        };
-      }
-      pending.waitTicks++;
-      if (pending.waitTicks >= SPECIAL_VISUAL_WAIT_TICKS) {
-        menuFlow.specialVerificationError =
-          `A tela não confirmou a cor verde da opção ${pending.cursor + 1}; parei sem avançar para não desligar outra função.`;
-        return { keys: [], action: menuFlow.specialVerificationError };
-      }
-      return { keys: [], action: `Especial · aguardando confirmação visual da opção ${pending.cursor + 1}` };
-    }
-    if (menuFlow.specialWaitingForMove) {
-      if (wram.menuCursor === menuFlow.specialPreviousCursor) {
-        return { keys: [], action: 'Especial · aguardando o cursor avançar' };
-      }
-      menuFlow.specialWaitingForMove = false;
-      if (menuFlow.specialCursors.has(wram.menuCursor)) {
-        menuFlow.stage = 'exit-special';
-        menuFlow.specialComplete = true;
-        return { keys: ['B'], action: 'Especial · todas as opções verificadas; saindo do menu' };
-      }
-    }
-    if (menuFlow.specialCursors.has(wram.menuCursor)) {
-      menuFlow.specialPreviousCursor = wram.menuCursor;
-      menuFlow.specialWaitingForMove = true;
-      return { keys: ['DOWN'], action: 'Especial · avançando para verificar a próxima opção' };
-    }
-    if (!Number.isFinite(visual.greenCount)) {
-      menuFlow.specialVerificationError =
-        `Não foi possível ler a tela Especial na opção ${wram.menuCursor + 1}; aguardando revisão.`;
-      return { keys: [], action: menuFlow.specialVerificationError };
-    }
-    menuFlow.specialPendingToggle = {
-      cursor: wram.menuCursor,
-      beforeGreen: visual.greenCount,
-      restore: false,
-      waitTicks: 0,
-    };
-    return { keys: ['A'], action: `Especial · alternando opção ${wram.menuCursor + 1} para ON e verificando verde` };
-  }
-  if (menuFlow.stage === 'exit-special') {
-    if (wram.menuScreen !== MENU_SCREEN_OPTIONS) {
-      return { keys: [], action: 'Aguardando o menu Especial fechar' };
-    }
+  if (wram.menuScreen === MENU_SCREEN_SPECIAL) {
     menuFlow.stage = 'choose-start';
+    return { keys: ['B'], action: 'Saindo do menu de opções sem alterar nenhuma configuração' };
   }
   if (menuFlow.stage === 'await-manual-start') {
     return { keys: [], action: 'Menu · aguardando confirmação manual para evitar repetir a dificuldade' };
   }
   if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
-    if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
+    if (menuFlow.stage === 'language-confirmed' || menuFlow.stage === 'choose-difficulty') {
+      menuFlow.stage = 'choose-start';
+    }
     if (!mainMenuSettled) {
       return { keys: [], action: 'Menu principal · aguardando a animação/cursor estabilizar' };
     }
-    if (menuFlow.stage === 'choose-special') {
-      if (wram.menuCursor !== MAIN_MENU_SPECIAL_CURSOR) {
-        return {
-          keys: [wram.menuCursor < MAIN_MENU_SPECIAL_CURSOR ? 'DOWN' : 'UP'],
-          action: 'Localizando Especial no menu principal',
-        };
-      }
-      menuFlow.stage = 'enter-special';
-      return { keys: ['A'], action: 'Abrindo o menu Especial' };
-    }
-
-    if (menuFlow.stage === 'enter-special') {
-      return { keys: [], action: 'Aguardando a tela Especial abrir' };
-    }
-
     if (menuFlow.stage === 'choose-start') {
       if (wram.menuCursor !== MAIN_MENU_START_CURSOR) {
         return {
@@ -400,12 +265,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: [], action: `Menu principal · aguardando transição segura (${menuFlow.stage})` };
   }
   if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) {
-    if (menuFlow.stage !== 'choose-difficulty') {
-      return {
-        keys: [],
-        action: `Dificuldade inesperada durante ${menuFlow.stage}; aguardando retorno ao menu principal`,
-      };
-    }
+    menuFlow.stage = 'choose-difficulty';
     if (wram.menuCursor < EASY_DIFFICULTY_CURSOR) {
       return { keys: ['DOWN'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
@@ -421,10 +281,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   return null;
 }
 
-/**
- * @param {{ specialOnCount?: number } | null} [menuFlow]
- */
-export function describeMetroidMenuObservation(wram, visualState = '', menuFlow = null) {
+export function describeMetroidMenuObservation(wram, visualState = '') {
   if (!wram?.valid) return null;
   if (wram.roomId > 0 && wram.gameState !== 0x0c) return null;
 
@@ -436,14 +293,11 @@ export function describeMetroidMenuObservation(wram, visualState = '', menuFlow 
   else if (wram.menuScreen === MENU_SCREEN_OPTIONS) screenLabel = 'menu principal';
   else if (wram.menuScreen === MENU_SCREEN_CONTROLS) screenLabel = 'controles';
   else if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) screenLabel = 'dificuldade';
-  else if (wram.menuScreen === 6) screenLabel = 'opções especiais';
+  else if (wram.menuScreen === MENU_SCREEN_SPECIAL) screenLabel = 'menu secundário';
 
   const cursor = wram.menuScreen > 0 ? ` · cursor ${wram.menuCursor}` : '';
   const visual = visualState ? ` · imagem ${visualState}` : '';
-  const verified = wram.menuScreen === 6 && menuFlow
-    ? ` · especiais ON ${menuFlow.specialOnCount}`
-    : '';
-  return `Menu · ${screenLabel}${cursor}${verified}${visual}`;
+  return `Menu · ${screenLabel}${cursor}${visual}`;
 }
 
 export function shouldSendMetroidMenuInput(wram, menuFlow, keys, sentInputs, now) {
@@ -581,7 +435,6 @@ export class AutonomousGamePlayer {
       this.lastObservationState = observation.state;
 
       const menuDecision = decideMetroidMenuInput(wram, this.menuFlow, {
-        greenCount: countGreenIndicators(pixels),
         motion: observation.motion,
       });
       const menuActive = Boolean(menuDecision);
