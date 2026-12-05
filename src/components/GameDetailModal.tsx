@@ -1,5 +1,6 @@
 import { X, Play } from 'lucide-react';
 import type { GameItem } from '../types/emulator';
+import { toAssetUrl } from '../lib/urls';
 
 interface GameDetailModalProps {
   game: GameItem | null;
@@ -41,13 +42,13 @@ export function GameDetailModal({ game, onClose, onPlay }: GameDetailModalProps)
             {game.cover ? (
               <>
                 <img
-                  src={game.cover}
+                  src={toAssetUrl(game.cover)}
                   alt=""
                   aria-hidden="true"
                   className="absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-lg"
                 />
                 <img
-                  src={game.cover}
+                  src={toAssetUrl(game.cover)}
                   alt={`Capa de ${game.title}`}
                   referrerPolicy="no-referrer"
                   className="relative z-10 max-h-full max-w-full object-contain"

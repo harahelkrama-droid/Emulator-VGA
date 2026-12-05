@@ -23,9 +23,15 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # Vite 8 e @vitejs/plugin-react 6 exigem ^20.19.0 || >=22.12.0.
+          # Com "20" puro o runner pegava 20.19.0 ou menos e o build falhava.
+          node-version: "22"
+          cache: npm
       - name: Install dependencies
-        run: npm install
+        # `npm ci` respeita o package-lock (o `npm install` do Pages re-resolvia versões e
+        # podia trazer Vite fora da faixa testada). Se o lock estiver dessincronizado, o job
+        # falha alto em vez de publicar um build diferente do que passou no CI.
+        run: npm ci
       - name: Build static site
         run: npm run build
       - name: Add .nojekyll

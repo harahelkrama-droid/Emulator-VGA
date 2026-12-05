@@ -1,4 +1,5 @@
 import type { AIKey, CapturedFrame } from '../types/emulator';
+import { resetWramCache } from './snesWram';
 
 interface EJSGameManager {
   getState?: () => Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>;
@@ -151,6 +152,7 @@ export function restartEmulatorGame(): boolean {
   const gm = getEmulatorGameManager();
   if (gm && typeof gm.restart === 'function') {
     gm.restart();
+    primeRamCacheAfterStateChange();
     return true;
   }
   return false;
@@ -187,6 +189,7 @@ let ramCacheTtl = 0;
 
 export function invalidateRamCache(): void {
   ramCache = null;
+  ramCacheTtl = 0;
 }
 
 export async function readEmulatorRam(ttlMs = 0): Promise<Uint8Array | null> {
@@ -206,14 +209,22 @@ export async function readEmulatorRam(ttlMs = 0): Promise<Uint8Array | null> {
   }
 }
 
-/** carregar save state / reset: o cache tem que morrer junto, senão a IA lê o mundo antigo */
+/**
+ * Carregar save state / reiniciar / trocar de ROM: o cache de RAM tem que morrer junto, senão
+ * a IA lê o mundo antigo por até um TTL inteiro e o `readMetroidWram` reaproveita o offset de
+ * WRAM e a tabela de blocos da partida anterior.
+ */
 export function primeRamCacheAfterStateChange(): void {
   invalidateRamCache();
+  resetWramCache();
 }
 
 export function destroyEmulator(): void {
   releaseAllGameInputs();
   setEmulatorFastForward(null);
+  // troca de ROM / desmontagem: o estado guardado não descreve mais nada
+  invalidateRamCache();
+  resetWramCache();
   try {
     const emu = window.EJS_emulator;
     if (emu) {
@@ -241,8 +252,8 @@ export function mountEmulator(options: {
   onError: (message: string) => void;
 }): () => void {
   const ext = options.fileName.split('.').pop()?.toLowerCase() ?? '';
-  if (!['gba', 'sfc', 'smc'].includes(ext)) {
-    options.onError('Formato não suportado. Use arquivos .gba, .sfc ou .smc.');
+  if (!['gba', 'sfc', 'smc', 'fig'].includes(ext)) {
+    options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc ou .fig.');
     return () => {};
   }
 
@@ -288,28 +299,44 @@ export function mountEmulator(options: {
     quickLoad: false,
   };
 
-  window.EJS_onGameStart = () => {
-    if (!cancelled) options.onReady();
+  // `onReady` pode chegar por dois caminhos (evento do EmulatorJS e o polling do núcleo).
+  // O flag garante um aviso só — antes o player recebia o mesmo "pronto" duas vezes.
+  let settled = false;
+  const markReady = () => {
+    if (cancelled || settled) return;
+    settled = true;
+    options.onReady();
   };
 
-  const pollId = window.setInterval(() => {
-    if (cancelled) {
-      window.clearInterval(pollId);
-      return;
-    }
-    if (isEmulatorReady()) {
-      window.clearInterval(pollId);
-      options.onReady();
-    }
-  }, 350);
+  window.EJS_onGameStart = () => {
+    markReady();
+  };
 
   const EJS_MIRRORS = [
     'https://cdn.emulatorjs.org/stable/data/loader.js',
     'https://cdnjs.cloudflare.com/ajax/libs/emulatorjs/3.1.0/loader.js',
-    'https://cdn.jsdelivr.net/npm/emulatorjs@3.1.0/dist/loader.js',
+    // O pacote npm `emulatorjs` foi despublicado e o layout real é `data/loader.js`, não
+    // `dist/loader.js` — a URL antiga devolvia 404 e o terceiro espelho nunca servia de nada.
+    'https://cdn.jsdelivr.net/npm/emulatorjs@4.2.3/data/loader.js',
   ];
 
   let mirrorIndex = 0;
+  const pollIdRef = { current: 0 };
+  /** Um contador só, religado a cada espelho: o `onerror` do espelho A não pode matar o poll do B. */
+  const startPolling = () => {
+    window.clearInterval(pollIdRef.current);
+    pollIdRef.current = window.setInterval(() => {
+      if (cancelled) {
+        window.clearInterval(pollIdRef.current);
+        return;
+      }
+      if (isEmulatorReady()) {
+        window.clearInterval(pollIdRef.current);
+        markReady();
+      }
+    }, 350);
+  };
+
   const tryLoadMirror = () => {
     if (cancelled) return;
     const src = EJS_MIRRORS[mirrorIndex];
@@ -317,27 +344,27 @@ export function mountEmulator(options: {
     script.id = 'ejs-script';
     script.src = src;
     script.onerror = () => {
-      window.clearInterval(pollId);
+      // Só desiste quando o ÚLTIMO espelho falhou. Antes, a falha de um espelho parava o
+      // polling e o núcleo que carregasse depois nunca avisava "pronto".
+      script.remove();
       if (cancelled) return;
       mirrorIndex++;
       if (mirrorIndex < EJS_MIRRORS.length) {
-        // Tenta o próximo espelho automaticamente
         tryLoadMirror();
         return;
       }
+      window.clearInterval(pollIdRef.current);
       options.onError('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão.');
     };
-    script.onload = () => {
-      // script carregado com sucesso; o poll de isEmulatorReady já está rodando
-    };
     document.body.appendChild(script);
+    startPolling();
   };
 
   tryLoadMirror();
 
   return () => {
     cancelled = true;
-    window.clearInterval(pollId);
+    window.clearInterval(pollIdRef.current);
     destroyEmulator();
   };
 }

@@ -1,11 +1,28 @@
 import type { AIKey, ArmorAnalysis, EquipmentPieceStatus } from '../types/emulator';
 import { getEmulatorGameManager, readEmulatorRam } from './emulatorBridge';
-import { SUPER_METROID_PROFILE as P, detectSnesRomHeader, type SupportedSnesRom } from './profiles/superMetroidProfile';
+import {
+  SUPER_METROID_PROFILE as P,
+  detectSnesRomHeader,
+  snesHeaderOffsets,
+  type SupportedSnesRom,
+  type DetectedSnesRom,
+} from './profiles/superMetroidProfile';
 
-export { detectSnesRomHeader };
+export { detectSnesRomHeader, snesHeaderOffsets };
+export type { DetectedSnesRom };
 let detectedRomProfile: SupportedSnesRom | null = null;
-export function setSnesRomHeader(romBytes: Uint8Array): SupportedSnesRom | null {
-  detectedRomProfile = detectSnesRomHeader(romBytes)?.profile ?? null;
+
+/**
+ * Guarda o perfil detectado do ROM. `offsets` (opcional) é o cabeçalho que o núcleo leu de
+ * verdade — quando o EmulatorJS já normalizou o arquivo, o offset de dentro do núcleo pode
+ * não ser o do arquivo que o usuário escolheu.
+ */
+export function setSnesRomHeader(romBytes: Uint8Array, offsets?: number[]): SupportedSnesRom | null {
+  detectedRomProfile = detectSnesRomHeader(romBytes, offsets)?.profile ?? null;
+  return detectedRomProfile;
+}
+
+export function getSnesRomProfile(): SupportedSnesRom | null {
   return detectedRomProfile;
 }
 
@@ -137,6 +154,22 @@ let cachedDoorWidth = 0;
 let cachedDoorHeight = 0;
 let cachedDoorShapes: CachedDoorShape[] = [];
 
+/**
+ * Zera o que foi aprendido sobre o último estado lido (offset da WRAM, tabela de blocos e
+ * formas de porta). Precisa rodar quando o mundo muda por fora do laço: carregar save state,
+ * reiniciar o jogo ou trocar de ROM — senão a IA continua analisando o mundo anterior.
+ */
+export function resetWramCache(): void {
+  cachedRamOffset = -1;
+  cachedStateLen = -1;
+  cachedBlockTypes = null;
+  cachedBtsBytes = null;
+  cachedDoorRoomId = -1;
+  cachedDoorWidth = 0;
+  cachedDoorHeight = 0;
+  cachedDoorShapes = [];
+}
+
 function findRamBase(state: Uint8Array): number {
   // Estratégia 1: cache válido (mesmo tamanho de estado)
   if (cachedRamOffset > 10 && cachedStateLen === state.length) {
@@ -159,7 +192,10 @@ function findRamBase(state: Uint8Array): number {
   }
 
   // Estratégia 3: offsets conhecidos comuns do SNES (fallback quando a assinatura varia por versão do core)
-  const knownOffsets = [0x0000, 0x1000, 0x2000, 0x7E0000, 0x7F0000, 0x100000];
+  // 0x7E0000/0x7F0000/0x100000 não existem: um save state do snes9x tem ~300 KB, então esses
+  // offsets caem sempre no `off + 0x2000 >= state.length`. O caso real que faltava é o save
+  // state cru do núcleo, com a WRAM começando em 0.
+  const knownOffsets = [0x0000, 0x1000, 0x2000];
   for (const off of knownOffsets) {
     if (off + 0x2000 >= state.length) continue;
     // Validação rápida: gameState em 0x0998 deve ser um valor plausível (0..0x2A ou 8)
