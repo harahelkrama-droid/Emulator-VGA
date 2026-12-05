@@ -9,9 +9,12 @@ import {
   shouldSendMetroidMenuInput,
 } from '../src/ai-player.js';
 
-for (const key of ['A', 'B', 'X', 'Y', 'L', 'R'] as const) {
-  assert.equal(KEYBOARD_MAP[key].key.toLowerCase(), key.toLowerCase());
-}
+assert.equal(KEYBOARD_MAP.A.key, 'z');
+assert.equal(KEYBOARD_MAP.B.key, 'x');
+assert.equal(KEYBOARD_MAP.X.key, 'a');
+assert.equal(KEYBOARD_MAP.Y.key, 's');
+assert.equal(KEYBOARD_MAP.L.key, 'q');
+assert.equal(KEYBOARD_MAP.R.key, 'e');
 
 const WIDTH = 256;
 const HEIGHT = 224;
@@ -88,6 +91,12 @@ assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 3), true);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 2), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 4), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 8), null);
+
+const startupTransitionFlow = menuFlow();
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), startupTransitionFlow)?.keys, []);
+assert.equal(startupTransitionFlow.stage, 'choose-save');
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(1, 0), startupTransitionFlow)?.keys, ['START']);
+assert.equal(startupTransitionFlow.stage, 'choose-language');
 
 const flow = menuFlow();
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(0, 0, 1), flow)?.keys, ['START']);

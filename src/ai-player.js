@@ -358,7 +358,9 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   }
   if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
     if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
-    if (menuFlow.stage === 'choose-save') menuFlow.stage = 'choose-special';
+    if (menuFlow.stage === 'choose-save') {
+      return { keys: [], action: 'Menu principal · aguardando a seleção de arquivo' };
+    }
     if (menuFlow.stage === 'exit-special') {
       menuFlow.stage = 'choose-start';
       return { keys: [], action: 'Especial · menu fechado; seguindo para Iniciar' };

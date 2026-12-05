@@ -37,18 +37,18 @@ declare global {
 }
 
 export const KEYBOARD_MAP: Record<Exclude<AIKey, 'NONE'>, { key: string; code: string; keyCode: number; ejsIndex: number }> = {
-  B: { key: 'b', code: 'KeyB', keyCode: 66, ejsIndex: 0 },
-  Y: { key: 'y', code: 'KeyY', keyCode: 89, ejsIndex: 1 },
+  B: { key: 'x', code: 'KeyX', keyCode: 88, ejsIndex: 0 },
+  Y: { key: 's', code: 'KeyS', keyCode: 83, ejsIndex: 1 },
   SELECT: { key: 'v', code: 'KeyV', keyCode: 86, ejsIndex: 2 },
   START: { key: 'Enter', code: 'Enter', keyCode: 13, ejsIndex: 3 },
   UP: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38, ejsIndex: 4 },
   DOWN: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, ejsIndex: 5 },
   LEFT: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37, ejsIndex: 6 },
   RIGHT: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, ejsIndex: 7 },
-  A: { key: 'a', code: 'KeyA', keyCode: 65, ejsIndex: 8 },
-  X: { key: 'x', code: 'KeyX', keyCode: 88, ejsIndex: 9 },
-  L: { key: 'l', code: 'KeyL', keyCode: 76, ejsIndex: 10 },
-  R: { key: 'r', code: 'KeyR', keyCode: 82, ejsIndex: 11 },
+  A: { key: 'z', code: 'KeyZ', keyCode: 90, ejsIndex: 8 },
+  X: { key: 'a', code: 'KeyA', keyCode: 65, ejsIndex: 9 },
+  L: { key: 'q', code: 'KeyQ', keyCode: 81, ejsIndex: 10 },
+  R: { key: 'e', code: 'KeyE', keyCode: 69, ejsIndex: 11 },
 };
 
 // 240×160 é a tela do GBA. O SNES é 256×224: com as constantes antigas, o letterbox jogava
