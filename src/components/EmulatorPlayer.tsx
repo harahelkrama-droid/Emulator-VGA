@@ -5,9 +5,11 @@ import {
   mountEmulator,
   releaseAllGameInputs,
   restartEmulatorGame,
+  setEmulatorFastForward,
   setHeldGameInputs,
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
+import { setSnesRomHeader } from '../lib/snesWram';
 import type { AIKey, GameItem } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
@@ -59,6 +61,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     aiPlayerRef.current?.stop();
     aiPlayerRef.current = null;
     releaseAllGameInputs();
+    setEmulatorFastForward(null);
     setAiActive(false);
   };
 
@@ -76,6 +79,24 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       window.removeEventListener('orientationchange', syncLayout);
     };
   }, []);
+
+  useEffect(() => {
+    if (isGba) return;
+    let cancelled = false;
+    const romUrl = game.isLocalBlob ? game.file : encodeURI(game.file);
+    void fetch(romUrl)
+      .then(async (response) => {
+        if (!response.ok) return;
+        const rom = new Uint8Array(await response.arrayBuffer());
+        if (!cancelled && rom.length >= 0x8000) setSnesRomHeader(rom);
+      })
+      .catch(() => {
+        // Outros jogos SNES não usam a leitura específica de menu do Super Metroid.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [game.file, game.isLocalBlob, isGba]);
 
   useEffect(() => {
     setReady(false);
@@ -165,6 +186,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     const player = new AutonomousGamePlayer({
       onStatus: (status: AutonomousStatus) => setAiStatus(status),
       setInputs: (keys: AIKey[]) => setHeldGameInputs(keys),
+      onFastForward: (multiplier: number | null) => setEmulatorFastForward(multiplier),
     });
     aiPlayerRef.current = player;
     player.start();

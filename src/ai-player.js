@@ -1,9 +1,11 @@
 import { findGameCanvas } from './lib/emulatorBridge';
+import { readMetroidWram } from './lib/snesWram';
 
 const SAMPLE_WIDTH = 48;
 const SAMPLE_HEIGHT = 32;
-const SAMPLE_INTERVAL_MS = 300;
+const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
+const MENU_INPUT_INTERVAL_MS = 1500;
 
 function luminance(rgba, offset) {
   return rgba[offset] * 0.299 + rgba[offset + 1] * 0.587 + rgba[offset + 2] * 0.114;
@@ -61,13 +63,12 @@ export function classifyAutonomousFrame(rgba, width, height, previousRgba, still
 
 export function decideAutonomousInput(state, tick, direction, stalledTicks) {
   if (state === 'Menu / tela estática') {
-    const key = Math.floor(tick / 3) % 2 === 0 ? 'START' : 'A';
-    return { keys: [key], action: `Iniciando pelo menu (${key})` };
+    const key = Math.floor(tick / 4) % 2 === 0 ? 'START' : 'A';
+    return { keys: [key], action: `Avançando menu com calma (${key})`, pulse: true };
   }
 
   if (state === 'Diálogo / caixa provável') {
-    const key = Math.floor(tick / 3) % 2 === 0 ? 'A' : 'B';
-    return { keys: [key], action: `Avançando diálogo (${key})` };
+    return { keys: [], action: 'Diálogo: acelerando o emulador a 3× sem pressionar botões', fastForward: true };
   }
 
   if (state === 'Gameplay / em movimento' || state === 'Gameplay / sem movimento') {
@@ -89,10 +90,52 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
   return { keys: [], action: 'Aguardando uma tela legível' };
 }
 
+export function decideMetroidMenuInput(wram) {
+  if (!wram?.valid) return null;
+  if (wram.gameState === 0x0c || wram.gameState <= 2) {
+    return { keys: ['START'], action: 'Abrindo o menu do jogo' };
+  }
+  if (wram.menuScreen === 1) {
+    return {
+      keys: [wram.menuCursor > 0 ? 'UP' : 'A'],
+      action: wram.menuCursor > 0 ? 'Selecionando o arquivo de jogo' : 'Confirmando o arquivo de jogo',
+    };
+  }
+  if (wram.menuScreen === 5) {
+    if (wram.menuCursor < 6) {
+      return { keys: ['DOWN'], action: `Selecionando Português (${wram.menuCursor}/6)` };
+    }
+    if (wram.menuCursor > 6) {
+      return { keys: ['UP'], action: `Selecionando Português (${wram.menuCursor}/6)` };
+    }
+    return { keys: ['A'], action: 'Confirmando idioma Português' };
+  }
+  if (wram.menuScreen === 16) {
+    return {
+      keys: [wram.menuCursor > 0 ? 'UP' : 'A'],
+      action: wram.menuCursor > 0 ? 'Selecionando iniciar jogo' : 'Confirmando início do jogo',
+    };
+  }
+  if (wram.menuScreen === 2 || wram.menuScreen === 3) {
+    if (wram.menuCursor < 1) {
+      return { keys: ['DOWN'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
+    }
+    if (wram.menuCursor > 1) {
+      return { keys: ['UP'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
+    }
+    return { keys: ['A'], action: 'Confirmando dificuldade Fácil' };
+  }
+  if (wram.gameState <= 4 && wram.roomId === 0) {
+    return { keys: ['A'], action: 'Avançando para as opções do jogo' };
+  }
+  return null;
+}
+
 export class AutonomousGamePlayer {
-  constructor({ onStatus, setInputs }) {
+  constructor({ onStatus, setInputs, onFastForward }) {
     this.onStatus = onStatus;
     this.setInputs = setInputs;
+    this.onFastForward = onFastForward;
     this.canvas = document.createElement('canvas');
     this.canvas.width = SAMPLE_WIDTH;
     this.canvas.height = SAMPLE_HEIGHT;
@@ -107,6 +150,14 @@ export class AutonomousGamePlayer {
     this.lastSignature = null;
     this.stillSince = 0;
     this.lastObservationState = 'Aguardando tela';
+    this.lastMenuActionAt = 0;
+    this.fastForwardActive = false;
+  }
+
+  setDialogFastForward(enabled) {
+    if (enabled === this.fastForwardActive) return;
+    this.fastForwardActive = enabled;
+    this.onFastForward(enabled ? 3 : null);
   }
 
   start() {
@@ -129,9 +180,10 @@ export class AutonomousGamePlayer {
     window.clearTimeout(this.timer);
     window.clearTimeout(this.releaseTimer);
     this.setInputs([]);
+    this.setDialogFastForward(false);
   }
 
-  sample() {
+  async sample() {
     if (!this.running) return;
 
     try {
@@ -146,6 +198,9 @@ export class AutonomousGamePlayer {
         this.timer = window.setTimeout(() => this.sample(), SAMPLE_INTERVAL_MS);
         return;
       }
+
+      const wram = await readMetroidWram(1100);
+      if (!this.running) return;
 
       this.context.imageSmoothingEnabled = false;
       this.context.drawImage(source, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
@@ -175,7 +230,30 @@ export class AutonomousGamePlayer {
       }
       this.lastObservationState = observation.state;
 
-      const decision = decideAutonomousInput(observation.state, this.tick, this.direction, this.stalledTicks);
+      const menuDecision = decideMetroidMenuInput(wram);
+      const menuActive = Boolean(menuDecision);
+      const dialogActive = !menuActive && observation.state === 'Diálogo / caixa provável';
+      this.setDialogFastForward(dialogActive);
+
+      let decision;
+      if (menuActive && menuDecision) {
+        if (now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS) {
+          decision = { ...menuDecision, pulse: true };
+          this.lastMenuActionAt = now;
+        } else {
+          decision = { keys: [], action: `Aguardando o menu responder · ${menuDecision.action}` };
+        }
+      } else if (dialogActive) {
+        decision = decideAutonomousInput(observation.state, this.tick, this.direction, this.stalledTicks);
+      } else if (now - this.lastMenuActionAt < MENU_INPUT_INTERVAL_MS && observation.state === 'Menu / tela estática') {
+        decision = { keys: [], action: 'Aguardando o menu responder' };
+      } else {
+        decision = decideAutonomousInput(observation.state, this.tick, this.direction, this.stalledTicks);
+        if (observation.state === 'Menu / tela estática' && decision.keys.length > 0) {
+          this.lastMenuActionAt = now;
+        }
+      }
+
       if (decision.direction) this.direction = decision.direction;
       this.setInputs(decision.keys);
       window.clearTimeout(this.releaseTimer);
@@ -185,6 +263,9 @@ export class AutonomousGamePlayer {
 
       this.onStatus({
         ...observation,
+        state: menuActive
+          ? `Menu · ${wram.menuScreen === 5 ? 'Português' : wram.menuScreen === 2 || wram.menuScreen === 3 ? 'dificuldade Fácil' : 'inicial'}`
+          : observation.state,
         action: decision.action,
         keys: decision.keys,
       });
@@ -198,6 +279,6 @@ export class AutonomousGamePlayer {
       });
     }
 
-    if (this.running) this.timer = window.setTimeout(() => this.sample(), SAMPLE_INTERVAL_MS);
+    if (this.running) this.timer = window.setTimeout(() => void this.sample(), SAMPLE_INTERVAL_MS);
   }
 }
