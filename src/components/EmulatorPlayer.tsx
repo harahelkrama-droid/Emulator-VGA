@@ -461,7 +461,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           } ${
             isFullscreen
               ? 'h-screen w-screen'
-              : 'aspect-[4/3] max-h-[58dvh] w-full max-w-[880px] rounded-lg sm:max-h-[70vh]'
+              : 'emulator-screen max-w-[880px] rounded-lg'
           }`}
         >
           <div
@@ -475,6 +475,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }
           />
+          {showTouchPad && !aiActive && isFullscreen && <TouchControls overlay />}
           {aiActive && (
             <button
               type="button"

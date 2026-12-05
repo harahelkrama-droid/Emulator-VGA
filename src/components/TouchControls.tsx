@@ -7,12 +7,17 @@ interface TouchButtonProps {
   className?: string;
 }
 
+interface TouchControlsProps {
+  overlay?: boolean;
+}
+
 function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
   return (
     <button
       type="button"
       onPointerDown={(e) => {
         e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
         sendGameInput(controlKey, true);
       }}
       onPointerUp={(e) => {
@@ -20,7 +25,6 @@ function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
         sendGameInput(controlKey, false);
       }}
       onPointerCancel={() => sendGameInput(controlKey, false)}
-      onPointerLeave={() => sendGameInput(controlKey, false)}
       className={`flex min-h-[46px] min-w-[46px] touch-none select-none items-center justify-center rounded-xl border border-[#2b3a57] bg-[#172033] text-xs font-bold text-[#eef3fb] transition-colors active:bg-[#6ee7b7] active:text-[#07151a] ${className}`}
     >
       {label}
@@ -28,9 +32,15 @@ function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
   );
 }
 
-export function TouchControls() {
+export function TouchControls({ overlay = false }: TouchControlsProps) {
   return (
-    <div className="border-t border-[#24314a] bg-[#0b1120] px-4 py-4 select-none touch-none">
+    <div
+      className={`select-none touch-none ${
+        overlay
+          ? 'pointer-events-auto absolute inset-x-0 bottom-0 z-30 border-t border-white/15 bg-[#0b1120]/65 px-2 py-2 backdrop-blur-sm'
+          : 'border-t border-[#24314a] bg-[#0b1120] px-4 py-4'
+      }`}
+    >
       <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-4">
         {/* D-Pad */}
         <div className="grid grid-cols-3 grid-rows-3 gap-1.5" aria-label="Direcional">
@@ -38,7 +48,7 @@ export function TouchControls() {
           <TouchButton label="▲" controlKey="UP" />
           <div />
           <TouchButton label="◀" controlKey="LEFT" />
-          <TouchButton label="SEL" controlKey="SELECT" className="text-[10px] text-[#94a3bf]" />
+          <div />
           <TouchButton label="▶" controlKey="RIGHT" />
           <div />
           <TouchButton label="▼" controlKey="DOWN" />
@@ -51,7 +61,10 @@ export function TouchControls() {
             <TouchButton label="L" controlKey="L" className="min-w-[54px]" />
             <TouchButton label="R" controlKey="R" className="min-w-[54px]" />
           </div>
-          <TouchButton label="START" controlKey="START" className="min-w-[116px] text-[11px]" />
+          <div className="flex gap-2">
+            <TouchButton label="START" controlKey="START" className="min-w-[116px] text-[11px]" />
+            <TouchButton label="SEL" controlKey="SELECT" className="min-w-[54px] text-[10px] text-[#94a3bf]" />
+          </div>
         </div>
 
         {/* ABXY */}

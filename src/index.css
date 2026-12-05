@@ -54,6 +54,19 @@
   margin: auto !important;
 }
 
+.emulator-screen {
+  width: min(100%, 77.333dvh);
+  max-height: 58dvh;
+  aspect-ratio: 4 / 3;
+}
+
+@media (min-width: 640px) {
+  .emulator-screen {
+    width: min(100%, 93.333dvh);
+    max-height: 70dvh;
+  }
+}
+
 /* Tela cheia em modo paisagem limpo: oculta controles flutuantes/virtuais sobre o jogo */
 .fs-clean-controls .ejs_menu_bar,
 .fs-clean-controls .ejs_menu_button,
