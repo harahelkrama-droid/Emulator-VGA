@@ -1,5 +1,5 @@
 import { findGameCanvas } from './lib/emulatorBridge';
-import { readMetroidWram } from './lib/snesWram';
+import { readMetroidWram, resolveMetroidMenuScreen } from './lib/snesWram';
 import { LocalVisionAgent } from './lib/localVisionAI';
 
 const SAMPLE_SNES = { width: 256, height: 224 };
@@ -34,25 +34,20 @@ function luminance(rgba, offset) {
 export function readSpecialToggleEnabled(rgba, width, height, cursor) {
   if (!rgba || width < 1 || height < 1 || cursor < 0 || cursor >= SPECIAL_TOGGLE_COUNT) return null;
 
-  const left = Math.floor(width * 0.69);
-  const right = Math.floor(width * 0.81);
-  const centerY = Math.floor(height * (0.247 + cursor * 0.071));
-  const radiusY = Math.max(2, Math.floor(height * 0.022));
-  let greenPixels = 0;
+  const left = Math.floor(width * 0.625);
+  const right = Math.floor(width * 0.9);
+  const centerY = Math.round((height * (54 + cursor * 16)) / 224);
+  const radiusY = Math.max(2, Math.round(height * (5 / 224)));
+  let whitePixels = 0;
 
   for (let y = Math.max(0, centerY - radiusY); y <= Math.min(height - 1, centerY + radiusY); y++) {
     for (let x = left; x < right; x++) {
       const offset = (y * width + x) * 4;
-      const red = rgba[offset];
-      const green = rgba[offset + 1];
-      const blue = rgba[offset + 2];
-      if (green >= 70 && green - red >= 18 && green >= red * 1.2 && green >= blue * 1.05) {
-        greenPixels++;
-      }
+      if (rgba[offset] > 160 && rgba[offset + 1] > 160 && rgba[offset + 2] > 160) whitePixels++;
     }
   }
 
-  return greenPixels >= 18;
+  return whitePixels >= 18;
 }
 
 function createMetroidMenuFlow() {
@@ -69,9 +64,9 @@ function createMetroidMenuFlow() {
 }
 
 function getMetroidMenuScreen(wram) {
-  return wram?.gameState === 3 && Number.isInteger(wram.menuSubscreen) && wram.menuSubscreen > 0
-    ? wram.menuSubscreen
-    : wram?.menuScreen;
+  return wram
+    ? resolveMetroidMenuScreen(wram.gameState, wram.menuScreen, wram.menuSubscreen)
+    : undefined;
 }
 
 function hasDialogueBox(rgba, width, height, bottomStart) {

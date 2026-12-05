@@ -11,7 +11,13 @@ import type {
   SpecialEntityType,
   USearchPhase,
 } from '../../types/emulator';
-import type { DoorInfo, EnemyInfo, MetroidWramSnapshot, RoomItemTarget } from '../snesWram';
+import {
+  resolveMetroidMenuScreen,
+  type DoorInfo,
+  type EnemyInfo,
+  type MetroidWramSnapshot,
+  type RoomItemTarget,
+} from '../snesWram';
 import {
   buildChecklist,
   checkGate,
@@ -89,10 +95,7 @@ import { detectDangerColor } from '../visionDanger';
 import { getMissionSystem, type SectorId, type MissionSystem } from '../missionSystem';
 
 function getMetroidMenuScreen(wram: MetroidWramSnapshot): number {
-  const menuSubscreen = wram.menuSubscreen;
-  return wram.gameState === 3 && typeof menuSubscreen === 'number' && menuSubscreen > 0
-    ? menuSubscreen
-    : wram.menuScreen;
+  return resolveMetroidMenuScreen(wram.gameState, wram.menuScreen, wram.menuSubscreen);
 }
 
 /**

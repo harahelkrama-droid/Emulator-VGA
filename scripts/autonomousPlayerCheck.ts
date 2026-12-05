@@ -85,16 +85,26 @@ assert.equal(classifyAutonomousFrame(gameplay2, WIDTH, HEIGHT, gameplay1).state,
 
 const specialOffFrame = frame();
 const specialOnFrame = frame((x, y) => {
-  const onLeft = Math.floor(WIDTH * 0.69);
-  const onRight = Math.floor(WIDTH * 0.81);
-  const onCenter = Math.floor(HEIGHT * (0.247 + 3 * 0.071));
-  const onRadius = Math.max(2, Math.floor(HEIGHT * 0.022));
+  const onLeft = Math.floor(WIDTH * 0.625);
+  const onRight = Math.floor(WIDTH * 0.9);
+  const onCenter = Math.round((HEIGHT * (54 + 3 * 16)) / 224);
+  const onRadius = Math.max(2, Math.round(HEIGHT * (5 / 224)));
+  return x >= onLeft && x < onRight && Math.abs(y - onCenter) <= onRadius
+    ? [220, 220, 220]
+    : [24, 24, 24];
+});
+const specialGreenOffFrame = frame((x, y) => {
+  const onLeft = Math.floor(WIDTH * 0.625);
+  const onRight = Math.floor(WIDTH * 0.9);
+  const onCenter = Math.round((HEIGHT * (54 + 3 * 16)) / 224);
+  const onRadius = Math.max(2, Math.round(HEIGHT * (5 / 224)));
   return x >= onLeft && x < onRight && Math.abs(y - onCenter) <= onRadius
     ? [20, 200, 30]
     : [24, 24, 24];
 });
 assert.equal(readSpecialToggleEnabled(specialOffFrame, WIDTH, HEIGHT, 3), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 3), true);
+assert.equal(readSpecialToggleEnabled(specialGreenOffFrame, WIDTH, HEIGHT, 3), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 2), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 4), false);
 assert.equal(readSpecialToggleEnabled(specialOnFrame, WIDTH, HEIGHT, 8), null);
@@ -150,22 +160,29 @@ assert.equal(decideMetroidMenuInput(metroidMenu(0, 0, 8), flow), null);
 
 const xfusionOptionFlow = menuFlow();
 xfusionOptionFlow.stage = 'choose-special';
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(3, 2, 3, 16), xfusionOptionFlow)?.keys, ['A']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(3, 2, 3, 4), xfusionOptionFlow)?.keys, ['A']);
 assert.equal(
-  describeMetroidMenuObservation(metroidMenu(3, 2, 3, 16)),
+  describeMetroidMenuObservation(metroidMenu(3, 2, 3, 4)),
   'Menu · menu principal · cursor 2',
 );
 assert.equal(
-  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 4)),
+  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 8)),
   'Menu · controles · cursor 3',
 );
 assert.equal(
-  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 6)),
+  describeMetroidMenuObservation(metroidMenu(4, 3, 3, 10)),
   'Menu · opções especiais · cursor 3',
 );
+const xfusionDifficultyFlow = menuFlow();
+xfusionDifficultyFlow.stage = 'choose-difficulty';
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(3, 0, 3, 6), xfusionDifficultyFlow)?.keys, ['DOWN']);
 assert.equal(
   describeMetroidMenuObservation(metroidMenu(4, 3)),
   'Menu · controles · cursor 3',
+);
+assert.equal(
+  describeMetroidMenuObservation(metroidMenu(2, 0, 3, 2)),
+  'Menu · idioma · cursor 0',
 );
 
 assert.equal(

@@ -25,8 +25,14 @@ import path from 'node:path';
 import { LibretroHost } from 'romdev-core-host';
 // @ts-ignore
 import * as snesPlatform from 'romdev-platform-snes';
+import {
+  decideMetroidMenuInput,
+  describeMetroidMenuObservation,
+  readSpecialToggleEnabled,
+  shouldSendMetroidMenuInput,
+} from '../src/ai-player.js';
 import { LocalVisionAgent, shouldMorphAtSideDoorThreshold, shouldMorphToEnterSideDoor, shouldPrepareMorphForSideDoor } from '../src/lib/localVisionAI';
-import { readMetroidWram, setSnesRomHeader } from '../src/lib/snesWram';
+import { readMetroidWram, resolveMetroidMenuScreen, setSnesRomHeader } from '../src/lib/snesWram';
 import { invalidateRamCache } from '../src/lib/emulatorBridge';
 import type { AIAction, AIKey, CapturedFrame } from '../src/types/emulator';
 
@@ -47,7 +53,11 @@ const DEBUG_SCREENSHOT_TICKS = new Set(
     .map((tick) => Number(tick.trim()))
     .filter((tick) => Number.isFinite(tick) && tick > 0),
 );
-const MENU_BUDGET_TICKS = Number(process.env.MENU_BUDGET_TICKS || 320); // ~60 s for the agent to escape the title on its own
+const MENU_BUDGET_TICKS = Number(process.env.MENU_BUDGET_TICKS || 320); // bounded menu-controller decisions before failing
+const MENU_SAMPLE_FRAMES = 72;
+const MENU_NAVIGATION_FRAMES = 60;
+const MENU_TAP_FRAMES = 3;
+const MENU_INPUT_INTERVAL_MS = 1200;
 const AI_PROFILE = (process.env.AI_PROFILE || 'action') as 'action' | 'rpg';
 const TARGET_DIFF = process.env.TARGET_DIFF || 'Super / Super Fácil';
 
@@ -176,6 +186,14 @@ const RETRO_BUTTON: Record<Exclude<AIKey, 'NONE'>, string> = {
   L: 'l',
   R: 'r',
 };
+const MENU_AI_KEYS: ReadonlySet<string> = new Set([
+  'UP', 'DOWN', 'LEFT', 'RIGHT', 'A', 'B', 'X', 'Y', 'L', 'R', 'START', 'SELECT', 'NONE',
+]);
+
+function parseMenuAIKey(key: string): AIKey {
+  if (!MENU_AI_KEYS.has(key)) throw new Error(`Controlador de menu retornou tecla desconhecida: ${key}`);
+  return key as AIKey;
+}
 
 function applyKeys(keys: AIKey[]): void {
   const port: Record<string, boolean> = {};
@@ -199,6 +217,7 @@ fs.writeFileSync(eventsPath, '');
 let jsonlBuf = '';
 let eventsBuf = '';
 let frameIdx = 0;
+let gameplayFrameIdx = 0;
 let startedWall = Date.now();
 
 function emitEvent(e: Record<string, unknown>): void {
@@ -230,7 +249,7 @@ const runLog: Record<string, unknown> = {
   startedAt: new Date().toISOString(),
   rom: path.basename(ROM),
   core: 'snes9x (romdev-core-host, WASM libretro)',
-  agent: 'src/lib/localVisionAI.ts LocalVisionAgent.decide()',
+  agent: 'ai-player menu controller + src/lib/localVisionAI.ts LocalVisionAgent.decide()',
   profile: AI_PROFILE,
   targetDifficulty: TARGET_DIFF,
   targetGameMinutes: GAME_MINUTES,
@@ -242,7 +261,19 @@ emitEvent({ kind: 'RUN_START', ...runLog });
 
 let tick = 0;
 let decisionMsTotal = 0;
-let phase: 'MENU_AGENT' | 'MENU_SCRIPTED' | 'RUN' = INITIAL_STATE_PATH ? 'RUN' : 'MENU_AGENT';
+let phase: 'MENU_AGENT' | 'RUN' = INITIAL_STATE_PATH ? 'RUN' : 'MENU_AGENT';
+const menuFlow = {
+  stage: 'choose-save',
+  specialVisited: new Set<number>(),
+  specialStartPending: false,
+  specialPendingToggle: null as { cursor: number; waitTicks: number } | null,
+  specialVerificationError: null as string | null,
+  controlsExitPending: false,
+  controlsExitSent: false,
+  controlsReturnStage: null as string | null,
+};
+const sentMenuInputs = new Map<string, number>();
+let lastMenuProgress = '';
 
 // Optional route trace for reproducing pathfinder decisions from a live WRAM room snapshot.
 // Enable with DEBUG_PATH_ROOM_ID=<decimal room id> and an optional tick interval.
@@ -292,39 +323,8 @@ let deaths = 0;
 let deathEpisode = false;
 const DEATH_GAME_STATES = new Set([6, 7, 0x1f, 0x20]);
 
-// scripted menu escape (what a human does: Enter on title, Enter/A on file select)
-async function scriptedStart(budgetTicks: number): Promise<boolean> {
-  for (let i = 0; i < budgetTicks; i++) {
-    const p = wramPeek();
-    if (p.gameState === 8) return true;
-    const cycle = i % 8;
-    // tap START, and once in a while also A (confirm) / UP (cursor)
-    if (cycle === 0) {
-      applyKeys(['START']);
-      step(6);
-      applyKeys([]);
-      step(10);
-    } else if (cycle === 3) {
-      applyKeys(['A']);
-      step(6);
-      applyKeys([]);
-      step(10);
-    } else if (cycle === 5) {
-      applyKeys(['UP']);
-      step(4);
-      applyKeys([]);
-      step(6);
-    } else {
-      step(12);
-    }
-    frameIdx += 12;
-  }
-  return wramPeek().gameState === 8;
-}
-
-let tickWall = Date.now();
 let cdTicksSeen = 0;
-while (frameIdx < TARGET_FRAMES) {
+while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
   tick++;
   if (FORCE_CD_AFTER > 0 && tick >= FORCE_CD_AFTER && tick < FORCE_CD_AFTER + FORCE_CD_SECONDS * 6) {
     // ~6 ticks de decisão por segundo de jogo na cadência do laço; o ROM reescreve as células, então
@@ -356,16 +356,96 @@ while (frameIdx < TARGET_FRAMES) {
   debugPathResults = [];
   const frameFresh = tick % 2 === 1; // emulate the app's frame cache (maxCacheAgeMs)
   const frame = captureFrame(frameFresh);
+  if (
+    phase === 'MENU_AGENT' &&
+    wram?.valid &&
+    wram.gameState === 8 &&
+    wram.roomId > 0 &&
+    menuFlow.specialVisited.size === 8
+  ) {
+    phase = 'RUN';
+    emitEvent({
+      kind: 'PHASE',
+      tick,
+      phase: 'RUN',
+      note: `menu completo: ${menuFlow.specialVisited.size}/8 opções Especial ON; gameState=8, roomId=${wram.roomId}`,
+    });
+  }
+  if (phase === 'MENU_AGENT' && tick >= MENU_BUDGET_TICKS) {
+    emitEvent({
+      kind: 'FATAL',
+      tick,
+      note: `menu não concluído; etapa=${menuFlow.stage}, Especial=${menuFlow.specialVisited.size}/8`,
+    });
+    break;
+  }
   const t0 = Date.now();
   let action: AIAction;
-  try {
-    action = agent.decide(frame, AI_PROFILE, TARGET_DIFF, wram);
-  } catch (err) {
-    emitEvent({ kind: 'AGENT_THROW', tick, message: (err as Error).message, stack: ((err as Error).stack || '').split('\n').slice(0, 4).join(' | ') });
-    action = { key: 'NONE', keys: ['NONE'], time: 120, phase: 'run', reason: 'exception' } as AIAction;
+  let menuHoldFrames: number | null = null;
+  if (phase === 'MENU_AGENT') {
+    const specialEnabled =
+      wram?.valid &&
+      resolveMetroidMenuScreen(wram.gameState, wram.menuScreen, wram.menuSubscreen) === 6
+        ? readSpecialToggleEnabled(frame.rgba, frame.width, frame.height, wram.menuCursor)
+        : null;
+    const visitedBefore = new Set(menuFlow.specialVisited);
+    const menuDecision = decideMetroidMenuInput(wram, menuFlow, { specialEnabled });
+    const now = frameIdx * FRAME_MS + MENU_INPUT_INTERVAL_MS;
+    let menuKeys: AIKey[] = [];
+    let reason = menuDecision?.action ?? 'Aguardando identificação/transição de menu';
+
+    if (
+      menuDecision?.keys.length &&
+      shouldSendMetroidMenuInput(wram, menuFlow, menuDecision.keys, sentMenuInputs, now)
+    ) {
+      menuKeys = menuDecision.keys.map(parseMenuAIKey);
+      const isNavigation = menuKeys.some((key) => key === 'UP' || key === 'DOWN');
+      menuHoldFrames = isNavigation ? MENU_NAVIGATION_FRAMES : MENU_TAP_FRAMES;
+    } else if (menuDecision?.keys.length) {
+      reason = `Aguardando o menu responder · ${reason}`;
+    } else {
+      menuHoldFrames = 0;
+    }
+
+    for (const cursor of menuFlow.specialVisited) {
+      if (!visitedBefore.has(cursor)) {
+        emitEvent({ kind: 'MENU_OPTION_ON', tick, option: cursor + 1, total: 8 });
+      }
+    }
+    const progress = `${menuFlow.stage}:${wram?.menuScreen}:${wram?.menuCursor}:${menuFlow.specialVisited.size}`;
+    if (progress !== lastMenuProgress) {
+      emitEvent({
+        kind: 'MENU_PROGRESS',
+        tick,
+        stage: menuFlow.stage,
+        screen: wram ? describeMetroidMenuObservation(wram) : null,
+        menuSubscreen: wram?.menuSubscreen ?? null,
+        cursor: wram?.menuCursor ?? null,
+        specialOptionsOn: menuFlow.specialVisited.size,
+      });
+      lastMenuProgress = progress;
+    }
+    action = {
+      key: menuKeys[0] ?? 'NONE',
+      keys: menuKeys.length ? menuKeys : ['NONE'],
+      time: MENU_INPUT_INTERVAL_MS,
+      phase: 'menu',
+      reason,
+    };
+  } else {
+    try {
+      action = agent.decide(frame, AI_PROFILE, TARGET_DIFF, wram);
+    } catch (err) {
+      emitEvent({ kind: 'AGENT_THROW', tick, message: (err as Error).message, stack: ((err as Error).stack || '').split('\n').slice(0, 4).join(' | ') });
+      action = { key: 'NONE', keys: ['NONE'], time: 120, phase: 'run', reason: 'exception' } as AIAction;
+    }
   }
   const decisionMs = Date.now() - t0;
   decisionMsTotal += decisionMs;
+  const actionHoldFrames =
+    phase === 'MENU_AGENT'
+      ? menuHoldFrames ?? 0
+      : Math.max(1, Math.round(Math.min(160, Math.max(17, action.time || 120)) / FRAME_MS));
 
   const keys = action.keys && action.keys.length > 0 ? action.keys : [action.key];
   if (
@@ -401,7 +481,7 @@ while (frameIdx < TARGET_FRAMES) {
           horizontal: horizontalKeys.length > 0 ? horizontalKeys[horizontalKeys.length - 1] : 'NONE',
           scene: action.sceneLabel ?? action.snapshot?.sceneLabel ?? null,
           reason: action.reason ?? action.snapshot?.reason ?? null,
-          holdFrames: Math.max(1, Math.round(Math.min(160, Math.max(17, action.time || 120)) / FRAME_MS)),
+          holdFrames: actionHoldFrames,
         },
         controller: {
           moveDir: debugAgent.moveDir,
@@ -449,24 +529,6 @@ while (frameIdx < TARGET_FRAMES) {
         },
       }) + '\n',
     );
-  }
-
-  if (phase === 'MENU_AGENT') {
-    if (wram && wram.valid && wram.gameState === 8) {
-      phase = 'RUN';
-      emitEvent({ kind: 'PHASE', tick, phase: 'RUN', note: 'agente saiu do menu sozinho' });
-    } else if (tick >= MENU_BUDGET_TICKS) {
-      phase = 'MENU_SCRIPTED';
-      emitEvent({ kind: 'PHASE', tick, phase: 'MENU_SCRIPTED', note: `agente nao saiu do menu em ${tick} ticks` });
-      const ok = await scriptedStart(4000);
-      if (!ok) {
-        emitEvent({ kind: 'FATAL', tick, note: 'menu nao superado nem pelo roteiro de start' });
-        break;
-      }
-      phase = 'RUN';
-      emitEvent({ kind: 'PHASE', tick: tickWall = Date.now(), phase: 'RUN', note: 'start aplicado por macro' });
-      continue;
-    }
   }
 
   if (wram && wram.valid) {
@@ -525,13 +587,19 @@ while (frameIdx < TARGET_FRAMES) {
     }
   }
 
+  const holdFrames = actionHoldFrames;
   applyKeys(keys);
-  // same cadence contract as EmulatorPlayer: floor is one frame (17 ms), not 90 ms — that
-  // floor is what made a short hop physically unexpressible (finding F5).
-  const holdMs = Math.min(160, Math.max(17, action.time || 120));
-  const holdFrames = Math.max(1, Math.round(holdMs / FRAME_MS));
-  step(holdFrames);
-  frameIdx += holdFrames;
+  if (phase === 'MENU_AGENT') {
+    step(holdFrames);
+    applyKeys([]);
+    step(MENU_SAMPLE_FRAMES - holdFrames);
+    frameIdx += MENU_SAMPLE_FRAMES;
+  } else {
+    // Same cadence contract as EmulatorPlayer: floor is one frame (17 ms), not 90 ms.
+    step(holdFrames);
+    frameIdx += holdFrames;
+    gameplayFrameIdx += holdFrames;
+  }
   maybeSnapshot();
   if (DEBUG_SCREENSHOT_TICKS.has(tick)) {
     try {
@@ -547,8 +615,8 @@ while (frameIdx < TARGET_FRAMES) {
   const boss = snap?.bossFight;
   const rec = {
     tick,
-    f: frameIdx,
-    gms: Math.round(frameIdx * FRAME_MS),
+    f: gameplayFrameIdx,
+    gms: Math.round(gameplayFrameIdx * FRAME_MS),
     phase,
     fresh: frameFresh,
     dms: decisionMs,
@@ -611,7 +679,7 @@ while (frameIdx < TARGET_FRAMES) {
     jsonlBuf = '';
     eventsBuf = '';
     const wallS = (Date.now() - startedWall) / 1000;
-    const gameS = frameIdx / 60;
+    const gameS = gameplayFrameIdx / 60;
     process.stdout.write(
       `[tick ${tick}] game=${gameS.toFixed(0)}s wall=${wallS.toFixed(1)}s x${(gameS / wallS).toFixed(1)} ` +
         `mode=${rec.mode} keys=${rec.keys} hp=${rec.hp}/${rec.hpMax} room=${rec.room} x=${rec.x} ` +
@@ -628,12 +696,17 @@ const finalPeek = wramPeek();
 const summary = {
   ...runLog,
   ticks: tick,
-  frames: frameIdx,
-  gameSeconds: Math.round(frameIdx / 60),
+  frames: gameplayFrameIdx,
+  gameSeconds: Math.round(gameplayFrameIdx / 60),
   wallSeconds: Math.round((Date.now() - startedWall) / 1000),
   avgDecisionMs: Math.round((decisionMsTotal / tick) * 100) / 100,
   deaths,
   phase,
+  menu: {
+    stage: menuFlow.stage,
+    specialOptionsOn: menuFlow.specialVisited.size,
+    complete: menuFlow.specialVisited.size === 8 && phase === 'RUN',
+  },
   finalPeek,
   selfCorrections: agent.exportSelfCorrections(),
   // só existe quando FORCE_COUNTDOWN_AFTER foi usado — é a prova de que o agente viu o contador do
@@ -642,3 +715,4 @@ const summary = {
 };
 fs.writeFileSync(path.join(OUT_DIR, 'summary.json'), JSON.stringify(summary, null, 2));
 process.stdout.write('\n' + JSON.stringify(summary, null, 2) + '\n');
+if (!summary.menu.complete) process.exitCode = 1;

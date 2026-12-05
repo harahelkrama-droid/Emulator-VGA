@@ -137,6 +137,23 @@ export interface MetroidWramSnapshot {
   inventoryIssue: string | null;
 }
 
+const X_FUSION_MENU_SCREEN_BY_SUBSCREEN: Record<number, number> = {
+  2: 5,
+  4: 16,
+  6: 2,
+  8: 4,
+  10: 6,
+};
+
+export function resolveMetroidMenuScreen(
+  gameState: number,
+  menuScreen: number,
+  menuSubscreen?: number,
+): number {
+  if (gameState !== 3 || menuSubscreen === undefined || menuSubscreen === 0) return menuScreen;
+  return X_FUSION_MENU_SCREEN_BY_SUBSCREEN[menuSubscreen] ?? menuScreen;
+}
+
 interface CachedDoorShape {
   key: string;
   side: DoorInfo['side'];
@@ -533,10 +550,7 @@ export async function readMetroidWram(ttlMs = 0): Promise<MetroidWramSnapshot | 
     const facingDir = state[base + 0x0a1e] ?? 0;
     const rawMenuScreen = state[base + P.menuScreen] ?? 0;
     const menuSubscreen = state[base + P.menuSubscreen] ?? 0;
-    const menuScreen =
-      gameState === 3 && Number.isInteger(menuSubscreen) && menuSubscreen > 0
-        ? menuSubscreen
-        : rawMenuScreen;
+    const menuScreen = resolveMetroidMenuScreen(gameState, rawMenuScreen, menuSubscreen);
     const menuCursor = state[base + 0x0745] ?? 0;
     const timerStatus = u16(0x0943);
     const bcdToInt = (b: number) => ((b >> 4) & 0x0f) * 10 + (b & 0x0f);
