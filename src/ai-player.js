@@ -5,11 +5,11 @@ const SAMPLE_WIDTH = 48;
 const SAMPLE_HEIGHT = 32;
 const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
-const MENU_INPUT_INTERVAL_MS = 1500;
+const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
-const MAIN_MENU_SPECIAL_CURSOR = 1;
-const MAIN_MENU_START_CURSOR = 2;
+const MAIN_MENU_SPECIAL_CURSOR = 2;
+const MAIN_MENU_START_CURSOR = 0;
 const EASY_DIFFICULTY_CURSOR = 1;
 
 function luminance(rgba, offset) {
@@ -148,17 +148,29 @@ export function decideMetroidMenuInput(wram, menuFlow) {
     if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
       menuFlow.stage = 'choose-start';
     } else if (wram.roomId === 0) {
+      if (menuFlow.specialWaitingForMove) {
+        if (wram.menuCursor === menuFlow.specialPreviousCursor) {
+          return { keys: [], action: 'Aguardando o menu Especial responder' };
+        }
+        menuFlow.specialWaitingForMove = false;
+        if (menuFlow.specialCursors.has(wram.menuCursor)) {
+          menuFlow.stage = 'exit-special';
+          return { keys: ['B'], action: 'Saindo do menu Especial' };
+        }
+      }
       if (!menuFlow.specialCursors.has(wram.menuCursor)) {
         menuFlow.specialCursors.add(wram.menuCursor);
-        menuFlow.lastSpecialAction = 'TOGGLE';
+        menuFlow.specialPreviousCursor = wram.menuCursor;
+        menuFlow.specialPendingToggle = true;
         return { keys: ['A'], action: `Ativando opção Especial ${wram.menuCursor + 1}` };
       }
-      if (menuFlow.lastSpecialAction !== 'DOWN') {
-        menuFlow.lastSpecialAction = 'DOWN';
+      if (menuFlow.specialPendingToggle) {
+        menuFlow.specialPendingToggle = false;
+        menuFlow.specialPreviousCursor = wram.menuCursor;
+        menuFlow.specialWaitingForMove = true;
         return { keys: ['DOWN'], action: 'Verificando a próxima opção Especial' };
       }
-      menuFlow.stage = 'exit-special';
-      return { keys: ['B'], action: 'Saindo do menu Especial' };
+      return { keys: [], action: 'Aguardando o menu Especial responder' };
     }
   }
   if (menuFlow.stage === 'exit-special') {
@@ -252,7 +264,13 @@ export class AutonomousGamePlayer {
     this.lastObservationState = 'Aguardando tela';
     this.lastMenuActionAt = 0;
     this.fastForwardActive = false;
-    this.menuFlow = { stage: 'choose-special', specialCursors: new Set(), lastSpecialAction: null };
+    this.menuFlow = {
+      stage: 'choose-special',
+      specialCursors: new Set(),
+      specialPreviousCursor: null,
+      specialPendingToggle: false,
+      specialWaitingForMove: false,
+    };
   }
 
   setDialogFastForward(enabled) {
@@ -300,7 +318,7 @@ export class AutonomousGamePlayer {
         return;
       }
 
-      const wram = await readMetroidWram(1100);
+      const wram = await readMetroidWram(500);
       if (!this.running) return;
 
       this.context.imageSmoothingEnabled = false;
