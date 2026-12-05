@@ -404,6 +404,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     );
   };
 
+  const aiSnapshot = aiStatus.snapshot;
+  const bossFight = aiSnapshot?.bossFight;
+  const armorAnalysis = aiSnapshot?.armorAnalysis;
+  const guardian = aiSnapshot?.guardian;
+
   return (
     <section
       id="active-player"
@@ -527,6 +532,18 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           ))}
           <button
             type="button"
+            disabled={!aiActive}
+            onClick={() => {
+              aiPlayerRef.current?.reset();
+              onNotify('Memória da IA zerada. O agente continuará com um contexto novo.');
+            }}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Cpu className="h-4 w-4" />
+            Zerar memória da IA
+          </button>
+          <button
+            type="button"
             disabled={!ready}
             onClick={handleRestartGame}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
@@ -579,49 +596,54 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
       )}
 
-      <div className="border-t border-[#24314a] bg-[#0c1322] px-4 py-3.5 sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-[#eef3fb]">
-              Conhecimento da IA <span className="font-mono-data text-[#6ee7b7]">({knowledgeLog.length})</span>
-            </h3>
-            <p className="mt-0.5 text-xs text-[#94a3bf]">Aprendizados registrados para este jogo neste navegador.</p>
+      <details className="border-t border-[#24314a] bg-[#0c1322]">
+        <summary className="cursor-pointer px-4 py-3.5 text-sm font-bold text-[#eef3fb] sm:px-5">
+          Banco de Conhecimento <span className="font-mono-data text-[#6ee7b7]">({knowledgeLog.length})</span>
+          <span className="ml-2 text-xs font-normal text-[#94a3bf]">
+            Aprendizados registrados para este jogo
+          </span>
+        </summary>
+        <div className="px-4 pb-3.5 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs text-[#94a3bf]">Memória persistida neste navegador para este jogo.</p>
+            </div>
+            <button
+              type="button"
+              disabled={knowledgeLog.length === 0}
+              onClick={() => {
+                if (!window.confirm('Apagar todo o conhecimento salvo para este jogo?')) return;
+                void clearKnowledge()
+                  .then(() => onNotify('Conhecimento da IA apagado para este jogo.'))
+                  .catch((error: unknown) =>
+                    onNotify(
+                      `Não foi possível apagar o conhecimento: ${
+                        error instanceof Error ? error.message : String(error)
+                      }`,
+                    ),
+                  );
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-4 w-4" />
+              Limpar conhecimento
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={knowledgeLog.length === 0}
-            onClick={() => {
-              if (!window.confirm('Apagar todo o conhecimento salvo para este jogo?')) return;
-              void clearKnowledge()
-                .then(() => onNotify('Conhecimento da IA apagado para este jogo.'))
-                .catch((error: unknown) =>
-                  onNotify(
-                    `Não foi possível apagar o conhecimento: ${
-                      error instanceof Error ? error.message : String(error)
-                    }`,
-                  ),
-                );
-            }}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Trash2 className="h-4 w-4" />
-            Limpar conhecimento
-          </button>
+          {knowledgeLog.length > 0 && (
+            <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-[#94a3bf]">
+              {knowledgeLog.slice(0, 12).map((entry) => (
+                <li key={entry.id} className="truncate">
+                  <span className="text-[#eef3fb]">{entry.powerName}</span>
+                  {' · '}
+                  {entry.entityLabel}
+                  {' · '}
+                  {entry.defeatedCount} registro{entry.defeatedCount === 1 ? '' : 's'}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
-        {knowledgeLog.length > 0 && (
-          <ul className="mt-3 max-h-40 space-y-1 overflow-y-auto text-xs text-[#94a3bf]">
-            {knowledgeLog.slice(0, 12).map((entry) => (
-              <li key={entry.id} className="truncate">
-                <span className="text-[#eef3fb]">{entry.powerName}</span>
-                {' · '}
-                {entry.entityLabel}
-                {' · '}
-                {entry.defeatedCount} registro{entry.defeatedCount === 1 ? '' : 's'}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      </details>
 
       <div className="border-t border-[#24314a] bg-[#0c1322] px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -637,6 +659,154 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
         <p className="mt-1 text-xs text-[#94a3bf]">{aiStatus.action}</p>
       </div>
+
+      <details
+        open={Boolean(bossFight)}
+        className="border-t border-[#24314a] bg-[#111827]"
+      >
+        <summary className="cursor-pointer px-4 py-3.5 text-sm font-bold text-[#eef3fb] sm:px-5">
+          <span>Dados da IA</span>
+          <span className="ml-2 text-xs font-normal text-[#94a3bf]">
+            {bossFight ? `Plano do Chefe · ${bossFight.bossName}` : 'armadura, munição, guarda e exploração'}
+          </span>
+        </summary>
+        <div className="grid gap-3 px-4 pb-4 sm:grid-cols-2 sm:px-5">
+          {bossFight && (
+            <section className="rounded-xl border border-[#6ee7b7]/25 bg-[#0c1322] p-3 sm:col-span-2">
+              <h3 className="text-sm font-bold text-[#6ee7b7]">Plano do Chefe · {bossFight.bossName}</h3>
+              <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+                <div>
+                  <p className="text-[#94a3bf]">Fase</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">{bossFight.phaseLabel}</p>
+                </div>
+                <div>
+                  <p className="text-[#94a3bf]">Arma</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">{bossFight.ammoLabel || bossFight.ammo}</p>
+                </div>
+                <div>
+                  <p className="text-[#94a3bf]">Ponto fraco</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">{bossFight.weakPoint}</p>
+                </div>
+                <div>
+                  <p className="text-[#94a3bf]">Janela</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">
+                    {bossFight.windowOpen ? 'Aberta' : 'Fechada'} · {bossFight.windowLabel}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#94a3bf]">Dano causado</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">{bossFight.damageDealt}</p>
+                </div>
+                <div>
+                  <p className="text-[#94a3bf]">Acertos</p>
+                  <p className="mt-0.5 font-semibold text-[#eef3fb]">{bossFight.hits}</p>
+                </div>
+              </div>
+            </section>
+          )}
+
+          <section className="rounded-xl border border-[#24314a] bg-[#0c1322] p-3">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-[#eef3fb]">Armadura e munição</h3>
+            <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+              <p className="text-[#94a3bf]">
+                Traje <strong className="text-[#eef3fb]">{armorAnalysis?.suitTier ?? '—'}</strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Redução{' '}
+                <strong className="text-[#eef3fb]">
+                  {armorAnalysis ? `${armorAnalysis.damageReductionPct}%` : '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                HP{' '}
+                <strong className="text-[#eef3fb]">
+                  {aiSnapshot?.health ?? '—'} / {aiSnapshot?.maxHealth ?? '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Reserva{' '}
+                <strong className="text-[#eef3fb]">
+                  {aiSnapshot?.reserveEnergy ?? '—'} / {aiSnapshot?.reserveMax ?? '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Mísseis{' '}
+                <strong className="text-[#eef3fb]">
+                  {aiSnapshot?.missiles ?? '—'} / {aiSnapshot?.maxMissiles ?? '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Supers{' '}
+                <strong className="text-[#eef3fb]">
+                  {aiSnapshot?.supers ?? '—'} / {aiSnapshot?.maxSupers ?? '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Power Bombs{' '}
+                <strong className="text-[#eef3fb]">
+                  {aiSnapshot?.powerBombs ?? '—'} / {aiSnapshot?.maxPowerBombs ?? '—'}
+                </strong>
+              </p>
+              <p className="text-[#94a3bf]">
+                Peças equipadas{' '}
+                <strong className="text-[#eef3fb]">
+                  {armorAnalysis ? `${armorAnalysis.equippedCount}/${armorAnalysis.totalPieces}` : '—'}
+                </strong>
+              </p>
+            </div>
+            {armorAnalysis && (
+              <p className="mt-2 text-xs text-[#94a3bf]">
+                HP efetivo {armorAnalysis.effectiveHp} · térmica{' '}
+                {armorAnalysis.thermalProtected ? 'protegida' : 'sem proteção'} · líquidos{' '}
+                {armorAnalysis.liquidMobility ? 'mobilidade' : 'limitada'}
+              </p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#24314a] bg-[#0c1322] p-3">
+            <h3 className="text-xs font-bold uppercase tracking-wide text-[#eef3fb]">Guarda e navegação</h3>
+            {guardian ? (
+              <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                <p className="text-[#94a3bf]">
+                  Severidade <strong className="text-[#eef3fb]">{guardian.severity}</strong>
+                </p>
+                <p className="text-[#94a3bf]">
+                  Travamento <strong className="text-[#eef3fb]">{guardian.stallTicks} ticks</strong>
+                </p>
+                <p className="text-[#94a3bf]">
+                  Sala <strong className="text-[#eef3fb]">{guardian.roomTicks} ticks</strong>
+                </p>
+                <p className="text-[#94a3bf]">
+                  Degrau <strong className="text-[#eef3fb]">{guardian.escapeRung} · {guardian.escapeStep}</strong>
+                </p>
+                <p className="text-[#94a3bf]">
+                  Hipóteses descartadas <strong className="text-[#eef3fb]">{guardian.deadHypotheses}</strong>
+                </p>
+                <p className="text-[#94a3bf]">
+                  Inventário{' '}
+                  <strong className="text-[#eef3fb]">
+                    {guardian.inventoryTrusted ? 'confiável' : guardian.inventoryIssue || 'não confiável'}
+                  </strong>
+                </p>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-[#94a3bf]">Sem dados da guarda.</p>
+            )}
+            {aiSnapshot?.spatialRecovery && (
+              <p className="mt-2 rounded-lg bg-[#172033] p-2 text-xs text-[#94a3bf]">
+                Recuperação espacial · {aiSnapshot.spatialRecovery.phase} para {aiSnapshot.spatialRecovery.dir} ·{' '}
+                {aiSnapshot.spatialRecovery.region} — {aiSnapshot.spatialRecovery.reason}
+              </p>
+            )}
+            {aiSnapshot?.mapExploration?.checklistSummary && (
+              <p className="mt-2 text-xs text-[#94a3bf]">
+                <span className="font-semibold text-[#eef3fb]">Objetivos: </span>
+                {aiSnapshot.mapExploration.checklistSummary}
+              </p>
+            )}
+          </section>
+        </div>
+      </details>
 
       <div className="border-t border-[#24314a] bg-[#111827] px-4 py-4 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
