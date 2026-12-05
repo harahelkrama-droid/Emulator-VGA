@@ -1,5 +1,5 @@
-// v6: o shell mudou com a remoção da gravação de tela; descarta páginas antigas em cache.
-const CACHE_NAME = 'retroplay-offline-v6';
+// v7: descarta o shell anterior e valida o HTML com a rede em cada navegação.
+const CACHE_NAME = 'retroplay-offline-v7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -105,7 +105,9 @@ self.addEventListener('fetch', (event) => {
       if (cached && !networkFirst) return cached;
 
       try {
-        const response = await fetch(req);
+        const response = await fetch(req, {
+          cache: networkFirst ? 'no-cache' : 'default',
+        });
         return await saveResponse(cache, req, response);
       } catch (_) {
         if (cached) return cached;
