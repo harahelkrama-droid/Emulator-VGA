@@ -82,11 +82,11 @@ assert.equal(flow.stage, 'choose-difficulty');
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), flow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 1), flow)?.keys, ['A']);
 
-const sentMenuInputs = new Set<string>();
+const sentMenuInputs = new Map<string, number>();
 const navigationFlow = { stage: 'choose-special' };
-assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), true);
-assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), false);
-assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 1), navigationFlow, ['DOWN'], sentMenuInputs), true);
-assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs), false);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs, 1000), true);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs, 1500), false);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 1), navigationFlow, ['DOWN'], sentMenuInputs, 1600), true);
+assert.equal(shouldSendMetroidMenuInput(metroidMenu(16, 0), navigationFlow, ['DOWN'], sentMenuInputs, 2800), true);
 
 console.log('IA autônoma: diálogo animado, gameplay e sequência Especial → Iniciar → Fácil OK');

@@ -6,6 +6,7 @@ const SAMPLE_HEIGHT = 32;
 const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
 const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
+const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
 const MAIN_MENU_SPECIAL_CURSOR = 3;
@@ -243,11 +244,12 @@ export function decideMetroidMenuInput(wram, menuFlow) {
   return null;
 }
 
-export function shouldSendMetroidMenuInput(wram, menuFlow, keys, sentInputs) {
+export function shouldSendMetroidMenuInput(wram, menuFlow, keys, sentInputs, now) {
   if (!wram?.valid || keys.length === 0) return false;
   const signature = `${menuFlow.stage}:${wram.menuScreen}:${wram.menuCursor}:${keys.join('+')}`;
-  if (sentInputs.has(signature)) return false;
-  sentInputs.add(signature);
+  const lastSentAt = sentInputs.get(signature);
+  if (lastSentAt !== undefined && now - lastSentAt < MENU_INPUT_RETRY_MS) return false;
+  sentInputs.set(signature, now);
   return true;
 }
 
@@ -271,7 +273,7 @@ export class AutonomousGamePlayer {
     this.stillSince = 0;
     this.lastObservationState = 'Aguardando tela';
     this.lastMenuActionAt = 0;
-    this.sentMenuInputs = new Set();
+    this.sentMenuInputs = new Map();
     this.fastForwardActive = false;
     this.menuFlow = {
       stage: 'choose-special',
@@ -374,7 +376,7 @@ export class AutonomousGamePlayer {
           decision = menuDecision;
         } else if (
           now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS &&
-          shouldSendMetroidMenuInput(wram, this.menuFlow, menuDecision.keys, this.sentMenuInputs)
+          shouldSendMetroidMenuInput(wram, this.menuFlow, menuDecision.keys, this.sentMenuInputs, now)
         ) {
           decision = { ...menuDecision, pulse: true };
           this.lastMenuActionAt = now;
