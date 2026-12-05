@@ -11,6 +11,16 @@ function formatSystem(file: string): string {
   return /\.gba$/i.test(file) ? 'Game Boy Advance' : 'Super Nintendo';
 }
 
+function isGameItem(value: unknown): value is GameItem {
+  if (typeof value !== 'object' || value === null) return false;
+  const game = value as Record<string, unknown>;
+  return (
+    typeof game.title === 'string' &&
+    typeof game.file === 'string' &&
+    (game.cover === undefined || typeof game.cover === 'string')
+  );
+}
+
 export default function App() {
   const [games, setGames] = useState<GameItem[]>([]);
   const [loadingGames, setLoadingGames] = useState(true);
@@ -102,22 +112,72 @@ export default function App() {
         'manifest.webmanifest',
         'service-worker.js',
         'app-icon.svg',
-        'games.json',
-        'assets/Super Metroid.png',
       ];
       const { html, origin, light } = await loadStandaloneHtml();
       const entries: ZipFileEntry[] = [{ name: 'index.html', data: html }];
-      const fetched = await Promise.all(
-        staticFiles.map(async (name) => {
-          // nome com espaço ("assets/Super Metroid.png") precisa ir codificado
-          const res = await fetch(encodeURI(`./${name}`), { cache: 'no-store' });
-          if (!res.ok) return null;
-          return { name, data: new Uint8Array(await res.arrayBuffer()) };
+
+      const catalogResponse = await fetch('./games.json', { cache: 'no-store' });
+      if (!catalogResponse.ok) {
+        throw new Error(`Não foi possível ler games.json (HTTP ${catalogResponse.status}).`);
+      }
+      const catalogData: unknown = await catalogResponse.json();
+      if (!Array.isArray(catalogData)) throw new Error('games.json não contém uma lista válida de jogos.');
+      const catalogGames = catalogData.filter(isGameItem);
+      if (catalogGames.length !== catalogData.length) {
+        throw new Error('games.json contém entradas inválidas; corrija o catálogo antes de exportar.');
+      }
+
+      const romChecks = await Promise.all(
+        catalogGames.map(async (game) => {
+          let response = await fetch(toAssetUrl(game.file), { method: 'HEAD', cache: 'no-store' });
+          if (!response.ok) {
+            response = await fetch(toAssetUrl(game.file), {
+              headers: { Range: 'bytes=0-0' },
+              cache: 'no-store',
+            });
+            await response.body?.cancel();
+          }
+          const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+          return { game, romExists: response.ok && !contentType.includes('text/html') };
         }),
       );
-      for (const item of fetched) {
+      const availableGames = romChecks.filter(({ romExists }) => romExists).map(({ game }) => game);
+      const missingGames = romChecks.filter(({ romExists }) => !romExists).map(({ game }) => game);
+      const noRomWarning =
+        'Nenhuma ROM foi encontrada em games/. O ZIP terá games.json vazio; inclua ROMs autorizadas em public/games/ antes de publicar.';
+      if (availableGames.length === 0 && !window.confirm(`${noRomWarning}\n\nContinuar mesmo assim?`)) return;
+
+      const fetchZipFile = async (name: string): Promise<ZipFileEntry | null> => {
+        const response = await fetch(toAssetUrl(name), { cache: 'no-store' });
+        if (!response.ok) return null;
+        return { name, data: new Uint8Array(await response.arrayBuffer()) };
+      };
+      const fetchedStaticFiles = await Promise.all(staticFiles.map(fetchZipFile));
+      for (const item of fetchedStaticFiles) {
         if (item) entries.push(item);
       }
+
+      const coverPaths = Array.from(
+        new Set(availableGames.flatMap((game) => (game.cover ? [game.cover] : []))),
+      );
+      const fetchedCovers = await Promise.all(
+        coverPaths.map(async (name) => ({ name, entry: await fetchZipFile(name) })),
+      );
+      const coverEntries = new Map<string, ZipFileEntry>();
+      for (const { name, entry } of fetchedCovers) {
+        if (!entry) continue;
+        coverEntries.set(name, entry);
+        entries.push(entry);
+      }
+
+      const gamesForZip = availableGames.map((game) => {
+        if (!game.cover || coverEntries.has(game.cover)) return game;
+        const gameWithoutCover = { ...game };
+        delete gameWithoutCover.cover;
+        return gameWithoutCover;
+      });
+      entries.push({ name: 'games.json', data: JSON.stringify(gamesForZip, null, 2) });
+
       const zipBytes = buildZipArchive(entries);
       const zipCopy = new Uint8Array(zipBytes.length);
       zipCopy.set(zipBytes);
@@ -125,15 +185,21 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Emulator-GBA-atualizado.zip';
+      a.download = 'Emulator-VGA-atualizado.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      const romNotice =
+        availableGames.length === 0
+          ? `${noRomWarning} `
+          : missingGames.length > 0
+            ? `${missingGames.length} jogo(s) sem ROM foram omitidos do games.json. `
+            : '';
       notify(
         light
-          ? `Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
-          : `Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}).`,
+          ? `${romNotice}Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
+          : `${romNotice}Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}).`,
       );
     } catch (error) {
       notify((error as Error).message || 'Não foi possível gerar o pacote .zip.');
@@ -145,19 +211,27 @@ export default function App() {
       <div className="mx-auto max-w-6xl px-4 pb-16 pt-4 sm:px-6">
         {/* Top Bar Contract: 3 zonas */}
         <header className="flex items-center justify-between gap-8 border-b border-[#24314a] pb-4">
-          <a
-            href="#biblioteca"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveSection('library');
-            }}
-            className="flex shrink-0 items-center gap-2.5 text-lg font-extrabold tracking-tight text-[#eef3fb] whitespace-nowrap"
-          >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#6ee7b7] text-[#07151a]">
-              <Gamepad2 className="h-4 w-4" />
-            </span>
-            RetroPlay
-          </a>
+          <div className="flex shrink-0 flex-col">
+            <a
+              href="#biblioteca"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveSection('library');
+              }}
+              className="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-[#eef3fb] whitespace-nowrap"
+            >
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#6ee7b7] text-[#07151a]">
+                <Gamepad2 className="h-4 w-4" />
+              </span>
+              RetroPlay
+            </a>
+            <a
+              href="./atualizacoes.html"
+              className="ml-10 mt-0.5 text-[10px] font-medium text-[#94a3bf] transition-colors hover:text-[#6ee7b7]"
+            >
+              Atualizações
+            </a>
+          </div>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-[#94a3bf] md:flex">
             <a
@@ -305,7 +379,7 @@ export default function App() {
           <div className="max-w-2xl">
             <h2 className="text-base font-bold text-[#eef3fb]">Atualizar seu repositório GitHub Pages</h2>
             <p className="mt-1 text-xs leading-relaxed text-[#94a3bf]">
-              Baixe o pacote <code className="font-mono-data text-[#eef3fb]">.zip</code> completo (com <code className="font-mono-data text-[#eef3fb]">index.html</code>, <code className="font-mono-data text-[#eef3fb]">atualizacoes.html</code>, <code className="font-mono-data text-[#eef3fb]">service-worker.js</code>, <code className="font-mono-data text-[#eef3fb]">manifest.webmanifest</code>, <code className="font-mono-data text-[#eef3fb]">app-icon.svg</code> e <code className="font-mono-data text-[#eef3fb]">games.json</code>) para enviar ao repositório <code className="font-mono-data text-[#eef3fb]">harahelkrama-droid/Emulator-GBA</code>.
+              Baixe o pacote <code className="font-mono-data text-[#eef3fb]">.zip</code> para atualizar <code className="font-mono-data text-[#eef3fb]">harahelkrama-droid/Emulator-VGA</code>. Ele inclui os arquivos do app e as capas do <code className="font-mono-data text-[#eef3fb]">games.json</code>; o catálogo exportado mantém apenas jogos cuja ROM existe em <code className="font-mono-data text-[#eef3fb]">games/</code>. As ROMs não são incluídas no ZIP e devem ser enviadas separadamente se houver autorização.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">

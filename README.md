@@ -1,4 +1,4 @@
-# RetroPlay (`harahelkrama-droid/Emulator-GBA`)
+# RetroPlay (`harahelkrama-droid/Emulator-VGA`)
 
 Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo** com **IA local integrada sem necessidade de API**, leitura de memória WRAM em tempo real, filtragem de objetos estáticos do cenário, análise de peças de armadura/habilidades e controle de reset de energia.
 
@@ -29,7 +29,7 @@ O CI (`.github/workflows/checks.yml`) roda `tsc`, `check:all`, `build` e `check:
 
 1. O `.gitignore` ignora arquivos `*.gba`, `*.sfc` e `*.smc` por padrão para evitar envio acidental de ROMs sem autorização.
 2. **Atenção ao `games.json`**: se o seu repositório no GitHub não incluir os arquivos em `games/`, mantenha `games.json` como `[]` no GitHub Pages (caso contrário, clicar em um cartão gerará erro 404 ao carregar a ROM) e use o botão **Abrir ROM** para jogar arquivos locais, ou envie ROMs autorizadas junto com o `games.json` correspondente.
-3. Para publicar o site estático, use o job `pages.yml` (publica `dist/`) **ou** clique em **Baixar .zip p/ GitHub** dentro do app e envie o conteúdo para a raiz do repositório.
+3. Para publicar o site estático, use o job `pages.yml` (publica `dist/`) **ou** clique em **Baixar .zip p/ GitHub** dentro do app e envie o conteúdo para a raiz do repositório. O ZIP exportado atualiza `games.json` para listar apenas jogos cuja ROM existe em `games/`; se não encontrar ROMs, pede confirmação e exporta um catálogo vazio. O ZIP não inclui os arquivos de ROM: envie-os separadamente se houver autorização.
 
    O exportador **valida** o que baixa: recusa o shell do dev server (aquele que responde `200`
    com `<script src="/src/main.tsx">` em qualquer rota desconhecida) e só aceita o bundle
