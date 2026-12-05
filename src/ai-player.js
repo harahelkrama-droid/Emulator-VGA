@@ -9,8 +9,9 @@ const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
 const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
-const MAIN_MENU_SPECIAL_CURSOR = 2;
-const MAIN_MENU_START_CURSOR = 0;
+const MENU_SCREEN_CONTROLS = 4;
+const MAIN_MENU_SPECIAL_CURSOR = 3;
+const MAIN_MENU_START_CURSOR = 1;
 const EASY_DIFFICULTY_CURSOR = 1;
 
 function luminance(rgba, offset) {
@@ -134,6 +135,12 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
 
 export function decideMetroidMenuInput(wram, menuFlow) {
   if (!wram?.valid) return null;
+  if (wram.menuScreen === MENU_SCREEN_CONTROLS && wram.roomId === 0) {
+    if (menuFlow.stage === 'enter-special' || menuFlow.stage === 'special-options') {
+      menuFlow.stage = 'choose-special';
+    }
+    return { keys: [], action: 'Tela de Controles detectada; aguardando retorno ao menu principal' };
+  }
   if (wram.gameState <= 2 && wram.roomId === 0) {
     return { keys: ['START'], action: 'Pressionando Start para abrir o menu principal' };
   }
