@@ -150,8 +150,10 @@ assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), retryFlow)?.keys, ['
 
 const unexpectedDifficultyFlow = menuFlow();
 unexpectedDifficultyFlow.stage = 'choose-special';
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), unexpectedDifficultyFlow)?.keys, ['B']);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(2, 0), unexpectedDifficultyFlow)?.keys, []);
 assert.equal(unexpectedDifficultyFlow.stage, 'choose-special');
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(1, 0), unexpectedDifficultyFlow)?.keys, []);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(5, 6), unexpectedDifficultyFlow)?.keys, []);
 
 const normalizeSpecialFlow = menuFlow();
 normalizeSpecialFlow.stage = 'enter-special';
@@ -190,11 +192,7 @@ assert.deepEqual(
 
 const settlingFlow = menuFlow();
 settlingFlow.stage = 'choose-special';
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 23 })?.keys, []);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 14 })?.keys, []);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 4 })?.keys, []);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 4 })?.keys, ['DOWN']);
-assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 1), settlingFlow, { motion: 0 })?.keys, []);
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), settlingFlow, { motion: 23 })?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 1), settlingFlow, { motion: 0 })?.keys, ['DOWN']);
 
 const sentMenuInputs = new Map<string, number>();
