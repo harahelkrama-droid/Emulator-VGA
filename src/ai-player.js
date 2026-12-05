@@ -7,7 +7,8 @@ const SAMPLE_GBA = { width: 240, height: 160 };
 const SAMPLE_INTERVAL_MS = 600;
 const INPUT_PULSE_MS = 150;
 const MENU_INPUT_PULSE_MS = 50;
-const MENU_INPUT_INTERVAL_MS = SAMPLE_INTERVAL_MS;
+const MENU_NAVIGATION_PULSE_MS = 1000;
+const MENU_INPUT_INTERVAL_MS = 1200;
 const MENU_INPUT_RETRY_MS = 1800;
 const MENU_SCREEN_OPTIONS = 16;
 const MENU_SCREEN_DIFFICULTY = new Set([2, 3]);
@@ -526,6 +527,7 @@ export class AutonomousGamePlayer {
   async sample() {
     if (!this.running) return;
 
+    let nextSampleInterval = SAMPLE_INTERVAL_MS;
     try {
       const source = findGameCanvas();
       if (!source || !this.context) {
@@ -590,6 +592,7 @@ export class AutonomousGamePlayer {
         motion: observation.motion,
       });
       const menuActive = Boolean(menuDecision);
+      if (menuActive) nextSampleInterval = MENU_INPUT_INTERVAL_MS;
       const structuredMetroidState =
         Boolean(wram?.valid && wram.roomId > 0 && wram.gameState !== 8);
       const dialogActive =
@@ -627,7 +630,15 @@ export class AutonomousGamePlayer {
           now - this.lastMenuActionAt >= MENU_INPUT_INTERVAL_MS &&
           shouldSendMetroidMenuInput(wram, this.menuFlow, menuDecision.keys, this.sentMenuInputs, now)
         ) {
-          decision = { ...menuDecision, pulse: true, pulseMs: MENU_INPUT_PULSE_MS };
+          const isNavigationInput = menuDecision.keys.some((key) => key === 'UP' || key === 'DOWN');
+          decision = {
+            ...menuDecision,
+            pulse: true,
+            pulseMs: isNavigationInput ? MENU_NAVIGATION_PULSE_MS : MENU_INPUT_PULSE_MS,
+            action: isNavigationInput
+              ? `${menuDecision.action} · mantendo ${menuDecision.keys.join('+')} por 1 s`
+              : menuDecision.action,
+          };
           this.lastMenuActionAt = now;
         } else {
           decision = { keys: [], action: `Aguardando o menu responder · ${menuDecision.action}` };
@@ -693,6 +704,6 @@ export class AutonomousGamePlayer {
       });
     }
 
-    if (this.running) this.timer = window.setTimeout(() => void this.sample(), SAMPLE_INTERVAL_MS);
+    if (this.running) this.timer = window.setTimeout(() => void this.sample(), nextSampleInterval);
   }
 }
