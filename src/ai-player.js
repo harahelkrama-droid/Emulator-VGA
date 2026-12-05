@@ -133,6 +133,9 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
 
 export function decideMetroidMenuInput(wram, menuFlow) {
   if (!wram?.valid) return null;
+  if (wram.gameState <= 2 && wram.roomId === 0) {
+    return { keys: ['START'], action: 'Pressionando Start para abrir o menu principal' };
+  }
   if (menuFlow.stage === 'enter-special') {
     if (wram.menuScreen === MENU_SCREEN_OPTIONS) {
       return { keys: [], action: 'Aguardando a tela Especial abrir' };
@@ -222,9 +225,6 @@ export function decideMetroidMenuInput(wram, menuFlow) {
     }
     menuFlow.stage = 'choose-difficulty';
     return { keys: ['START'], action: 'Pressionando Start para iniciar e selecionar a dificuldade' };
-  }
-  if (wram.gameState <= 2 && wram.roomId === 0) {
-    return { keys: ['START'], action: 'Abrindo o menu do jogo' };
   }
   if (MENU_SCREEN_DIFFICULTY.has(wram.menuScreen)) {
     menuFlow.stage = 'choose-difficulty';

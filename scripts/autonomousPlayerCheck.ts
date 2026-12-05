@@ -58,6 +58,7 @@ const flow = {
   specialPendingToggle: false,
   specialWaitingForMove: false,
 };
+assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0, 1), flow)?.keys, ['START']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 0), flow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 1), flow)?.keys, ['DOWN']);
 assert.deepEqual(decideMetroidMenuInput(metroidMenu(16, 2), flow)?.keys, ['DOWN']);
