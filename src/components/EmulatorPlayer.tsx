@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Cpu, Gamepad2, Maximize2, Power, Save, X } from 'lucide-react';
+import { Copy, Cpu, Gamepad2, Maximize2, Power, Save, Trash2, X } from 'lucide-react';
 import { AutonomousGamePlayer } from '../ai-player.js';
 import {
   mountEmulator,
@@ -10,7 +10,7 @@ import {
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
 import { setSnesRomHeader } from '../lib/snesWram';
-import type { AIKey, GameItem } from '../types/emulator';
+import type { AIKey, AIStatusSnapshot, GameItem } from '../types/emulator';
 import { TouchControls } from './TouchControls';
 
 interface EmulatorPlayerProps {
@@ -24,7 +24,39 @@ interface AutonomousStatus {
   motion: number;
   action: string;
   keys: AIKey[];
+  snapshot?: AIStatusSnapshot;
 }
+
+interface AIActivityEntry {
+  id: number;
+  at: string;
+  elapsedMs: number;
+  state: string;
+  motion: number;
+  action: string;
+  keys: AIKey[];
+  context?: {
+    mode: AIStatusSnapshot['mode'];
+    behaviorLabel: string;
+    sceneLabel: string;
+    reason: string;
+    roomId?: number;
+    health?: number;
+    maxHealth?: number;
+    detectedEntity?: AIStatusSnapshot['detectedEntity'];
+    detectedEntityLabel?: string;
+    coreXStage?: AIStatusSnapshot['coreXStage'];
+    countdownActive?: boolean;
+    countdownSeconds?: number;
+    bossFight?: AIStatusSnapshot['bossFight'];
+    itemGate?: AIStatusSnapshot['itemGate'];
+    deathState?: AIStatusSnapshot['deathState'];
+    navTrace?: AIStatusSnapshot['navTrace'];
+  };
+}
+
+const MAX_AI_ACTIVITY_ENTRIES = 5000;
+const VISIBLE_AI_ACTIVITY_ENTRIES = 80;
 
 const INITIAL_STATUS: AutonomousStatus = {
   state: 'Aguardando início',
@@ -46,6 +78,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [showTouchPad, setShowTouchPad] = useState(false);
   const [aiActive, setAiActive] = useState(false);
   const [aiStatus, setAiStatus] = useState<AutonomousStatus>(INITIAL_STATUS);
+  const [aiActivity, setAiActivity] = useState<AIActivityEntry[]>([]);
+  const [aiActivityTruncated, setAiActivityTruncated] = useState(false);
+  const aiActivityRef = useRef<AIActivityEntry[]>([]);
+  const aiActivityStartedAtRef = useRef<number | null>(null);
+  const aiActivityIdRef = useRef(0);
   const fileName = `${game.title}.${game.file.split('.').pop()?.toLowerCase() === 'gba' ? 'gba' : 'sfc'}`;
   const isGba = /\.gba$/i.test(game.file);
   const {
@@ -63,6 +100,98 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     releaseAllGameInputs();
     setEmulatorFastForward(null);
     setAiActive(false);
+  };
+
+  const recordAIActivity = (status: AutonomousStatus) => {
+    const now = Date.now();
+    const startedAt = aiActivityStartedAtRef.current ?? now;
+    const snapshot = status.snapshot;
+    const entry: AIActivityEntry = {
+      id: aiActivityIdRef.current++,
+      at: new Date(now).toISOString(),
+      elapsedMs: now - startedAt,
+      state: status.state,
+      motion: status.motion,
+      action: status.action,
+      keys: [...status.keys],
+      ...(snapshot
+        ? {
+            context: {
+              mode: snapshot.mode,
+              behaviorLabel: snapshot.behaviorLabel,
+              sceneLabel: snapshot.sceneLabel,
+              reason: snapshot.reason,
+              roomId: snapshot.roomId,
+              health: snapshot.health,
+              maxHealth: snapshot.maxHealth,
+              detectedEntity: snapshot.detectedEntity,
+              detectedEntityLabel: snapshot.detectedEntityLabel,
+              coreXStage: snapshot.coreXStage,
+              countdownActive: snapshot.countdownActive,
+              countdownSeconds: snapshot.countdownSeconds,
+              bossFight: snapshot.bossFight,
+              itemGate: snapshot.itemGate,
+              deathState: snapshot.deathState,
+              navTrace: snapshot.navTrace?.slice(-3),
+            },
+          }
+        : {}),
+    };
+    const combined = [...aiActivityRef.current, entry];
+    if (combined.length > MAX_AI_ACTIVITY_ENTRIES) {
+      combined.splice(0, combined.length - MAX_AI_ACTIVITY_ENTRIES);
+      setAiActivityTruncated(true);
+    }
+    aiActivityRef.current = combined;
+    setAiActivity(combined);
+  };
+
+  const copyAIActivity = async () => {
+    const entries = aiActivityRef.current;
+    if (entries.length === 0) {
+      onNotify('Ainda não há ações da IA para copiar.');
+      return;
+    }
+    const startedAt = aiActivityStartedAtRef.current;
+    const report = [
+      'RetroPlay — registro da IA',
+      `Jogo: ${game.title}`,
+      `Início: ${startedAt ? new Date(startedAt).toISOString() : 'desconhecido'}`,
+      `Decisões registradas: ${entries.length}${aiActivityTruncated ? ` (somente as últimas ${MAX_AI_ACTIVITY_ENTRIES}; registro truncado)` : ''}`,
+      '',
+      ...entries.map((entry) => JSON.stringify(entry)),
+    ].join('\n');
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = report;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        try {
+          textarea.select();
+          if (!document.execCommand('copy')) {
+            throw new Error('O navegador recusou a cópia para a área de transferência.');
+          }
+        } finally {
+          textarea.remove();
+        }
+      }
+      onNotify(`Registro copiado (${entries.length} decisões). Cole-o aqui na conversa.`);
+    } catch (error) {
+      onNotify(`Não foi possível copiar o registro: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const clearAIActivity = () => {
+    aiActivityRef.current = [];
+    setAiActivity([]);
+    setAiActivityTruncated(false);
+    aiActivityIdRef.current = 0;
   };
 
   useEffect(() => {
@@ -180,11 +309,17 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     }
 
     stopAI();
+    clearAIActivity();
+    aiActivityStartedAtRef.current = Date.now();
     setShowTouchPad(false);
     setAiStatus(INITIAL_STATUS);
+    recordAIActivity({ ...INITIAL_STATUS, action: 'Sessão da IA iniciada' });
     void enterFullscreen();
     const player = new AutonomousGamePlayer({
-      onStatus: (status: AutonomousStatus) => setAiStatus(status),
+      onStatus: (status: AutonomousStatus) => {
+        setAiStatus(status);
+        recordAIActivity(status);
+      },
       setInputs: (keys: AIKey[]) => setHeldGameInputs(keys),
       onFastForward: (multiplier: number | null) => setEmulatorFastForward(multiplier),
     });
@@ -270,6 +405,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }
           />
+          {aiActive && (
+            <button
+              type="button"
+              onClick={() => void copyAIActivity()}
+              className="absolute right-2 top-2 z-20 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/25 bg-black/75 px-3 text-xs font-bold text-white shadow-lg"
+            >
+              <Copy className="h-4 w-4" />
+              Copiar registro
+            </button>
+          )}
         </div>
       </div>
 
@@ -328,7 +473,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             disabled={!ready}
-            onClick={() => (aiActive ? stopAI() : startAI())}
+            onClick={() => {
+              if (aiActive) {
+                recordAIActivity({ ...aiStatus, action: 'IA pausada pelo usuário', keys: [] });
+                stopAI();
+              } else {
+                startAI();
+              }
+            }}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 text-xs font-bold whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
               aiActive ? 'bg-[#f59e0b] text-[#111827]' : 'bg-[#6ee7b7] text-[#07151a] hover:brightness-105'
             }`}
@@ -376,6 +528,64 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <strong className="font-mono-data text-[#6ee7b7]">{aiStatus.keys.join('+') || 'nenhuma'}</strong>
         </div>
         <p className="mt-1 text-xs text-[#94a3bf]">{aiStatus.action}</p>
+      </div>
+
+      <div className="border-t border-[#24314a] bg-[#111827] px-4 py-4 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#eef3fb]">
+              Registro da IA <span className="font-mono-data text-[#6ee7b7]">({aiActivity.length})</span>
+            </h3>
+            <p className="mt-1 text-xs text-[#94a3bf]">
+              Guarda cada decisão, tela, tecla e contexto para você copiar e enviar.
+              {aiActivityTruncated ? ` Limite: últimas ${MAX_AI_ACTIVITY_ENTRIES} decisões.` : ''}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={aiActivity.length === 0}
+              onClick={() => void copyAIActivity()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#6ee7b7] px-3 text-xs font-bold text-[#07151a] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Copy className="h-4 w-4" />
+              Copiar tudo
+            </button>
+            <button
+              type="button"
+              disabled={aiActivity.length === 0}
+              onClick={clearAIActivity}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-4 w-4" />
+              Limpar
+            </button>
+          </div>
+        </div>
+        <div className="mt-3 max-h-64 space-y-2 overflow-y-auto rounded-lg border border-[#24314a] bg-[#0c1322] p-3">
+          {aiActivity.length === 0 ? (
+            <p className="text-xs text-[#94a3bf]">Inicie a IA para começar a registrar as ações.</p>
+          ) : (
+            aiActivity.slice(-VISIBLE_AI_ACTIVITY_ENTRIES).reverse().map((entry) => (
+              <div key={entry.id} className="border-b border-[#24314a] pb-2 text-xs last:border-0 last:pb-0">
+                <div className="flex flex-wrap gap-x-2 text-[#94a3bf]">
+                  <span>{new Date(entry.at).toLocaleTimeString()}</span>
+                  <span>+{(entry.elapsedMs / 1000).toFixed(1)}s</span>
+                  <span>{entry.state}</span>
+                  <span className="font-mono-data text-[#6ee7b7]">{entry.keys.join('+') || 'sem teclas'}</span>
+                </div>
+                <p className="mt-0.5 text-[#eef3fb]">{entry.action}</p>
+                {entry.context && (
+                  <p className="mt-0.5 text-[#94a3bf]">
+                    {entry.context.mode} · {entry.context.behaviorLabel}
+                    {entry.context.roomId !== undefined ? ` · sala ${entry.context.roomId}` : ''}
+                    {entry.context.detectedEntityLabel ? ` · ${entry.context.detectedEntityLabel}` : ''}
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       </div>
     </section>
   );
