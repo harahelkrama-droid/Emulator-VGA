@@ -531,6 +531,36 @@ console.log('\n\x1b[1mC. Regras duras do guia respeitadas pelo agente\x1b[0m');
     coreFight.some((b) => b!.collectWhenExposed || b!.movement === 'CHASE' || b!.ammo === 'BASIC_BEAM'),
     String(coreFight[0]?.movement),
   );
+
+  const gadora = new Sim({
+    name: 'gadora-eye',
+    bossHp: 180,
+    bossSpan: [18, 20],
+    bossBody: 'purple',
+    bossCore: 'gold',
+    mobile: false,
+    window: 'alternate',
+    samusStart: [160, 120],
+    bossX: 228,
+  });
+  agent.reset();
+  gadora.run(agent, 36);
+  const gadoraActions = gadora.actions.filter(
+    (action) => action.snapshot?.bossFight?.strategyId === 'gadora',
+  );
+  const gadoraClosedActions = gadoraActions.filter((action) => !action.snapshot?.bossFight?.windowOpen);
+  const gadoraOpenActions = gadoraActions.filter((action) => action.snapshot?.bossFight?.windowOpen);
+  check('Gadora visual na porta entra no Codex', gadoraActions.length > 10, `${gadoraActions.length} ticks`);
+  check(
+    'Gadora: olho fechado não atira',
+    gadoraClosedActions.length > 0 &&
+      gadoraClosedActions.every(
+        (action) =>
+          action.snapshot?.bossFight?.mayFire === false &&
+          !(action.keys ?? [action.key]).includes('X'),
+      ),
+  );
+  check('Gadora: olho dourado aberto libera o disparo', gadoraOpenActions.some((a) => a.snapshot?.bossFight?.mayFire));
 }
 
 console.log('\n\x1b[1mD. Vitória gera conhecimento persistido\x1b[0m');

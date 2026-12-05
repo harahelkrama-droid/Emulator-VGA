@@ -45,6 +45,7 @@ export type SpecialEntityType =
   | 'CORE_X_YELLOW'
   | 'CORE_X_RED'
   | 'CORE_X_NAKED'
+  | 'GADORA'
   | 'METROID_LARVA'
   | 'BIG_METROID'
   | 'SAX_MONSTER'

@@ -70,6 +70,12 @@ import {
   type FaultKind,
 } from '../selfCorrection';
 import {
+  classifyGadoraEye,
+  findDoorMountedGadora,
+  type GadoraEyeState,
+} from '../gadoraVision';
+import {
+  isCoreXEyeOpen,
   planBossFight,
   describeDirectiveForUi,
   GENERIC_BOSS_STRATEGY_ID,
@@ -5080,12 +5086,16 @@ export class LocalVisionAgent {
     omegaIntro: (EnemyInfo & { dist: number }) | null;
     bigMetroid: (EnemyInfo & { dist: number }) | null;
     coreXTarget: (EnemyInfo & { dist: number; stage: CoreXStage }) | null;
+    gadoraTarget: (EnemyInfo & { dist: number; doorKey: string; eyeState: GadoraEyeState }) | null;
     saxPursuer: (EnemyInfo & { dist: number; saxKind: 'SAX_VARIA' | 'SAX_GRAVITY' | 'SAX_MONSTER' }) | null;
     metroidLarva: (EnemyInfo & { dist: number }) | null;
   } {
     let omegaIntro: (EnemyInfo & { dist: number }) | null = null;
     let bigMetroid: (EnemyInfo & { dist: number }) | null = null;
     let coreXTarget: (EnemyInfo & { dist: number; stage: CoreXStage }) | null = null;
+    let gadoraTarget:
+      | (EnemyInfo & { dist: number; doorKey: string; eyeState: GadoraEyeState })
+      | null = null;
     let saxPursuer: (EnemyInfo & { dist: number; saxKind: 'SAX_VARIA' | 'SAX_GRAVITY' | 'SAX_MONSTER' }) | null = null;
     let metroidLarva: (EnemyInfo & { dist: number }) | null = null;
 
@@ -5214,6 +5224,27 @@ export class LocalVisionAgent {
         continue;
       }
 
+      const gadoraDoor = findDoorMountedGadora(e, wram.doors);
+      const gadoraTrack = track?.specialType === 'GADORA';
+      const gadoraPalette =
+        colors &&
+        (colors.orangeRatio >= 0.025 || colors.goldRatio >= 0.025 || colors.purpleRatio >= 0.035);
+      if (
+        e.hp < 450 &&
+        gadoraDoor &&
+        e.xRadius >= 14 &&
+        e.yRadius >= 14 &&
+        (track?.totalMoved ?? 0) <= 4 &&
+        (gadoraTrack || gadoraPalette)
+      ) {
+        const eyeState = classifyGadoraEye(colors?.goldRatio ?? null);
+        if (track) track.specialType = 'GADORA';
+        if (!gadoraTarget || dist < gadoraTarget.dist) {
+          gadoraTarget = { ...e, dist, doorKey: gadoraDoor.key, eyeState };
+        }
+        continue;
+      }
+
       // 4) SA-X (Varia / Gravity / Monstro Final) — somente quando VISÍVEL na tela e com cores/silhueta reais da SA-X
       const movingOrConfirmed = Boolean(
         track?.hostileConfirmed || (track?.totalMoved ?? 0) >= 2 || (track?.seenTicks ?? 0) < 8 || e.hp >= 900,
@@ -5310,6 +5341,14 @@ export class LocalVisionAgent {
         coreXTarget.stage === 'PODER_EXPOSTO'
           ? 'Core-X · Poder Exposto (Perseguir e coletar!)'
           : `Core-X (${coreXTarget.stage} · Usar Míssil)`;
+    } else if (gadoraTarget) {
+      this.activeSpecialEntity = 'GADORA';
+      this.activeSpecialLabel =
+        gadoraTarget.eyeState === 'OPEN'
+          ? 'Gadora · olho aberto (amarelo)'
+          : gadoraTarget.eyeState === 'CLOSED'
+            ? 'Gadora · olho fechado'
+            : 'Gadora · aguardando imagem válida do olho';
     } else if (saxPursuer) {
       this.activeSpecialEntity = saxPursuer.saxKind;
       this.activeSpecialLabel =
@@ -5323,7 +5362,7 @@ export class LocalVisionAgent {
       this.activeSpecialLabel = 'Metroid (Congelar + Míssil)';
     }
 
-    return { omegaIntro, bigMetroid, coreXTarget, saxPursuer, metroidLarva };
+    return { omegaIntro, bigMetroid, coreXTarget, gadoraTarget, saxPursuer, metroidLarva };
   }
 
   // Detecta objetos interativos na sala (terminais, computadores, painéis de energia, estações de save)
@@ -5952,12 +5991,22 @@ export class LocalVisionAgent {
       this.roomUnengagedHostileTicks = 0;
     }
 
-    const { omegaIntro, bigMetroid, coreXTarget, saxPursuer, metroidLarva } =
+    const { omegaIntro, bigMetroid, coreXTarget, gadoraTarget, saxPursuer, metroidLarva } =
       this.classifySpecialEntities(wram, activeEnemies);
 
     const activeItem = wram.roomItems
       .map((it) => ({ ...it, dist: Math.hypot(it.x - wram.samusX, it.y - wram.samusY) }))
       .sort((a, b) => a.dist - b.dist)[0];
+
+    const escapeDoorKeys = [this.navTarget?.firstDoor, this.activeDoorKey].filter(
+      (key): key is string => Boolean(key),
+    );
+    const gadoraBlocksEscapeRoute = Boolean(
+      wram.countdownActive &&
+        gadoraTarget &&
+        gadoraTarget.dist < 180 &&
+        escapeDoorKeys.includes(gadoraTarget.doorKey),
+    );
 
     // Detecta objetos interativos (terminais, computadores, painéis de energia, estações de save)
     this.detectInteractiveObjects(wram);
@@ -6033,6 +6082,13 @@ export class LocalVisionAgent {
     }))
     .filter((e) => {
       if (e.hp <= 0) return false;
+      if (
+        wram.countdownActive &&
+        gadoraTarget?.slot === e.slot &&
+        !gadoraBlocksEscapeRoute
+      ) {
+        return false;
+      }
       // Ignorado pela própria experiência (prop que não caiu / cenário que não reage): não
       // volta a ser alvo no próximo tick, senão a decisão "sair sem atirar" é desfeita ali.
       if (this.enemyTracks.get(e.slot)?.ignoredAsStatic) return false;
@@ -6066,6 +6122,16 @@ export class LocalVisionAgent {
     })
     .sort((a, b) => a.dist - b.dist)[0];
 
+    if (
+      gadoraTarget &&
+      !coreXTarget &&
+      !saxPursuer &&
+      !metroidLarva &&
+      (!wram.countdownActive || gadoraBlocksEscapeRoute)
+    ) {
+      nearbyEnemy = { ...gadoraTarget };
+    }
+
     // ─── alvo travado + parasita X (objetivo 2 do pedido) ────────────────────────────────
     // Dois erros que o playtest mostrou: (1) o alvo era re-escolhido a cada tick por distância,
     // então dois inimigos no mesmo canto viravam tiro em nada; (2) não existia o conceito de
@@ -6073,9 +6139,19 @@ export class LocalVisionAgent {
     // nele joga fora. `PreyChaser` resolve os dois: lock-on por `slot` com prazo, prioridade
     // absoluta ao X solto (andar, nunca atirar) e varredura do ponto do abate enquanto houver
     // vida/munição a recuperar.
+    const gadoraCombatAllowed = Boolean(
+      gadoraTarget && (!wram.countdownActive || gadoraBlocksEscapeRoute),
+    );
+    const preyCandidates = gadoraCombatAllowed && gadoraTarget
+      ? activeEnemies.filter(
+          (e) =>
+            e.slot === gadoraTarget.slot ||
+            (e.xRadius <= 10 && e.yRadius <= 10),
+        )
+      : activeEnemies;
     const preyIntent = this.guardian.prey.decide(
       this.stepIndex,
-      activeEnemies.map((e) => ({
+      preyCandidates.map((e) => ({
         slot: e.slot,
         x: e.x,
         y: e.y,
@@ -6092,7 +6168,12 @@ export class LocalVisionAgent {
       })),
       { x: wram.samusX, y: wram.samusY },
       {
-        wantFight: !this.escortActive && !metroidLarva && !saxPursuer && !bossEngaged,
+        wantFight:
+          !this.escortActive &&
+          !metroidLarva &&
+          !saxPursuer &&
+          !bossEngaged &&
+          (!gadoraTarget || gadoraCombatAllowed),
         needHeal: wram.maxHealth > 0 && wram.health < wram.maxHealth * 0.98,
         // "preciso de munição" = está BAIXA, não "não está no talo". Caçar X com 40/40 mísseis
         // é gastar a sala em nada; o ganho real aparece quando o estoque ameaça acabar.
@@ -6227,7 +6308,8 @@ export class LocalVisionAgent {
             (wram.itemsMask & 0x0021) === 0 &&
             (wram.countdownActive || saxPursuer !== null) &&
             this.bigMetroidHealedTick < 0,
-          roomHasPendingBusiness: Boolean(activeItem) || bossEngaged || Boolean(coreXTarget),
+          roomHasPendingBusiness:
+            Boolean(activeItem) || bossEngaged || Boolean(coreXTarget) || Boolean(gadoraTarget),
           ticksSinceProgress: this.stepIndex - this.lastNavProgressTick,
           roomWidthPx: wram.roomWidthPx,
         });
@@ -6474,6 +6556,12 @@ export class LocalVisionAgent {
         saxPursuer.saxKind === 'SAX_MONSTER' || saxDisabledByMetroid || this.isReadyToFightSAX(wram);
       resolvedMode = mustFight ? 'COMBAT' : 'EVADE_SAX';
     } else if (coreXTarget) {
+      resolvedMode = 'COMBAT';
+    } else if (
+      gadoraTarget &&
+      gadoraTarget.dist < 300 &&
+      (!isEscapeCountdown || gadoraBlocksEscapeRoute)
+    ) {
       resolvedMode = 'COMBAT';
     } else if (secretPathPending) {
       // Caminho secreto via X-Ray: testa bloco falso antes de prosseguir
@@ -7469,12 +7557,13 @@ export class LocalVisionAgent {
 
     if (coreXStage) {
       const hasMissiles = wram.missiles > 0 || wram.supers > 0;
+      const eyeOpen = isCoreXEyeOpen(coreXStage, codexMayFire);
       const moveKey: AIKey = target.dist < 54 ? (faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT') : faceDir;
       const keys: AIKey[] = [moveKey];
       if (target.y < wram.samusY - 18) keys.push('UP');
 
       // Core-X é entidade especial: sempre usa míssil quando disponível
-      const shouldFireMissile = this.shouldUseMissile(
+      const shouldFireMissile = eyeOpen && this.shouldUseMissile(
         wram,
         target,
         false,
@@ -7485,10 +7574,10 @@ export class LocalVisionAgent {
       if (shouldFireMissile && wram.selectedHudItem === 0) {
         keys.push(selectKey);
         this.registerMissileUse();
-      } else if (shouldFireMissile && this.nextShoot(codexMayFire)) {
+      } else if (shouldFireMissile && this.nextShoot(true)) {
         keys.push(shootKey);
         this.registerMissileUse();
-      } else if (this.nextShoot(codexMayFire)) {
+      } else if (eyeOpen && this.nextShoot(true)) {
         keys.push(shootKey);
       }
       if (this.nextJump(target.y < wram.samusY - 24 || target.dist < 48, 3)) {
@@ -7496,10 +7585,12 @@ export class LocalVisionAgent {
       }
       const stageDesc =
         coreXStage === 'VERMELHO'
-          ? 'Fase Vermelha (crítico) — finalizando com mísseis!'
+          ? eyeOpen
+            ? 'Olho aberto (vermelho) — disparando míssil!'
+            : 'Fase vermelha detectada, aguardando confirmação visual do olho aberto.'
           : coreXStage === 'AMARELO'
-            ? 'Fase Amarelada — continuando ataques com mísseis'
-            : 'Fase Normal — abrindo casca do Core-X com mísseis';
+            ? 'Olho fechado (fase amarela) — aguardando abrir.'
+            : 'Olho fechado (fase normal) — aguardando abrir.';
       return this.makeMetroidAction(
         'COMBAT',
         keys,

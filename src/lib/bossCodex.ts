@@ -1,3 +1,6 @@
+import type { CoreXStage } from '../types/emulator';
+import { GADORA_EYE_OPEN_GOLD_MIN } from './gadoraVision';
+
 /**
  * # Codex de Chefes (BossCodex)
  *
@@ -87,7 +90,7 @@ export type BossAim = 'NEUTRAL' | 'UP' | 'DIAGONAL_UP' | 'DOWN' | 'TOWARD_TARGET
 export type BossWindow =
   | { kind: 'ALWAYS'; label: string }
   | { kind: 'COLOR_RISE'; channel: SpriteChannel; minDelta: number; label: string }
-  | { kind: 'COLOR_ABOVE'; channel: SpriteChannel; min: number; label: string }
+  | { kind: 'COLOR_ABOVE'; channel: SpriteChannel; min: number; label: string; requirePixels?: boolean }
   | { kind: 'COLOR_FALL'; channel: SpriteChannel; minDelta: number; label: string }
   | { kind: 'HITBOX_GROW'; axis: 'x' | 'y'; minPx: number; label: string }
   | { kind: 'HP_FALLING'; label: string }
@@ -164,6 +167,10 @@ export interface BossPhasePlan {
   window?: BossWindow;
   /** Ticks sem confirmar a janela após os quais atira mesmo assim. */
   blindFireAfterTicks?: number;
+  /** Desliga o disparo às cegas: esta fase só pode atirar com sinal visual confirmado. */
+  allowBlindFire?: boolean;
+  /** Ticks para manter a janela aberta após o sensor visual fechar (padrão: 4). */
+  windowGraceTicks?: number;
   movement?: BossMovement;
   aim?: BossAim;
   keepDistancePx?: [number, number];
@@ -887,6 +894,40 @@ export const BOSS_STRATEGIES: BossStrategy[] = [
     ],
   },
   {
+    id: 'gadora',
+    name: 'Gadora',
+    encounter: 'X-Fusion · olho guardião de porta',
+    source: 'classificador visual do olho + posição junto à porta',
+    signature: {
+      entity: ['GADORA'],
+      minSpanX: 24,
+      minSpanY: 24,
+      mobility: 'STATIONARY',
+    },
+    phases: [
+      {
+        id: 'open-eye',
+        label: 'Olho aberto · míssil',
+        weakPoint: 'CENTRAL_EYE',
+        ammo: ['MISSILE', 'CHARGE_BEAM'],
+        window: {
+          kind: 'COLOR_ABOVE',
+          channel: 'gold',
+          min: GADORA_EYE_OPEN_GOLD_MIN,
+          requirePixels: true,
+          label: 'olho amarelo aberto',
+        },
+        allowBlindFire: false,
+        windowGraceTicks: 0,
+        movement: 'HOP_DODGE',
+        aim: 'TOWARD_TARGET',
+        keepDistancePx: [44, 120],
+        tempoMs: 120,
+        note: 'Esperar a abertura amarela do olho e disparar míssil somente com confirmação visual; fechado ou sem pixels válidos, esquivar e aguardar.',
+      },
+    ],
+  },
+  {
     id: 'core-x',
     name: 'Core-X',
     encounter: 'X-Fusion · núcleo de poder',
@@ -916,23 +957,23 @@ export const BOSS_STRATEGIES: BossStrategy[] = [
       },
       {
         id: 'crack-shell',
-        label: 'Abrir a casca com mísseis',
+        label: 'Olho aberto · míssil no Core-X',
         weakPoint: 'EXPOSED_CORE',
         ammo: ['MISSILE', 'SUPER_MISSILE', 'CHARGE_BEAM'],
         window: {
-          kind: 'ANY',
-          label: 'casca cedendo',
-          sensors: [
-            { kind: 'HP_FALLING', label: 'dano entrando' },
-            { kind: 'COLOR_RISE', channel: 'red', minDelta: 0.06, label: 'ficou vermelho (crítico)' },
-          ],
+          kind: 'COLOR_ABOVE',
+          channel: 'red',
+          min: 0.11,
+          requirePixels: true,
+          label: 'olho aberto (vermelho)',
         },
-        blindFireAfterTicks: 12,
+        allowBlindFire: false,
+        windowGraceTicks: 0,
         movement: 'KEEP_MID_RANGE',
         aim: 'TOWARD_TARGET',
         keepDistancePx: [40, 150],
         tempoMs: 120,
-        note: 'Mísseis na carapaça até ela ceder; nas fases amarela e vermelha o dano entra melhor, então manter o ritmo sem se expor.',
+        note: 'Aguardar a confirmação visual do olho vermelho aberto antes de disparar míssil; nas fases prata e amarela, manter distância e não atirar.',
       },
     ],
   },
@@ -1258,6 +1299,10 @@ export interface WindowVerdict {
   label: string;
 }
 
+export function isCoreXEyeOpen(stage: CoreXStage | null, visualWindowOpen: boolean): boolean {
+  return stage === 'VERMELHO' && visualWindowOpen;
+}
+
 export function evaluateWindow(
   window: BossWindow | undefined,
   obs: BossObservation,
@@ -1283,7 +1328,12 @@ export function evaluateWindow(
       return { open: delta >= window.minDelta, label: `${window.label} · Δ${delta.toFixed(3)}` };
     }
     case 'COLOR_ABOVE': {
-      if (!obs.colors) return { open: true, label: `${window.label} · sem pixels, assumindo aberta` };
+      if (!obs.colors) {
+        return {
+          open: window.requirePixels !== true,
+          label: `${window.label} · sem pixels${window.requirePixels ? ', janela fechada' : ', assumindo aberta'}`,
+        };
+      }
       const level = obs.colors[window.channel] ?? 0;
       return {
         open: level >= window.min,
@@ -1557,6 +1607,7 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   // Se ~30 s do plano do guia não tiraram 1 ponto de HP, abandona o plano e passa a caçar
   // a munição que fere — mais vale um genérico eficaz que um especialista errado.
   if (
+    strategy.id !== 'gadora' &&
     strategy.id !== GENERIC_BOSS_STRATEGY_ID &&
     memory.ticksInFight > MISFIRE_TICKS &&
     memory.totalDamageDealt === 0 &&
@@ -1618,12 +1669,16 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   } else {
     memory.ticksSinceWindowOpen += 1;
   }
-  const stickyOpen = !rawWin.open && memory.windowOpenTicks > 0 && memory.ticksSinceWindowOpen <= 4;
+  const windowGraceTicks = Math.max(0, phase.windowGraceTicks ?? 4);
+  const stickyOpen =
+    !rawWin.open &&
+    memory.windowOpenTicks > 0 &&
+    memory.ticksSinceWindowOpen <= windowGraceTicks;
   const win: WindowVerdict = stickyOpen
     ? { open: true, label: `${rawWin.label} · janela ainda quente` }
     : rawWin;
   const blindLimit = phase.blindFireAfterTicks ?? 18;
-  const blindExpired = memory.ticksInPhase >= blindLimit;
+  const blindExpired = phase.allowBlindFire !== false && memory.ticksInPhase >= blindLimit;
   const canFireOnWindow = win.open || blindExpired;
 
   // Janela fechada + fase com lista de preparação → roda a ação de preparação.

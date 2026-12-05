@@ -10,6 +10,7 @@
 import {
   BOSS_STRATEGIES,
   createFightMemory,
+  isCoreXEyeOpen,
   matchBossStrategy,
   planBossFight,
   type BossAmmo,
@@ -18,6 +19,7 @@ import {
   type BossPlanResult,
   type LoadoutView,
 } from '../src/lib/bossCodex';
+import { classifyGadoraEye, findDoorMountedGadora } from '../src/lib/gadoraVision';
 
 let passed = 0;
 const failures: string[] = [];
@@ -144,10 +146,10 @@ console.log('\n\x1b[1m1. Integridade dos dados\x1b[0m');
       ),
     ),
   );
-  check('16 entradas catalogadas', BOSS_STRATEGIES.length >= 16, `${BOSS_STRATEGIES.length}`);
+  check('17 entradas catalogadas', BOSS_STRATEGIES.length >= 17, `${BOSS_STRATEGIES.length}`);
   for (const id of [
     'ridley-ceres', 'torizo', 'spore-spawn', 'kraid', 'crocomire', 'phantoon', 'botwoon',
-    'draygon', 'golden-torizo', 'ridley-norfour', 'mother-brain', 'sax-humanoid', 'core-x',
+    'draygon', 'golden-torizo', 'ridley-norfour', 'mother-brain', 'sax-humanoid', 'gadora', 'core-x',
     'metroid', 'generic-boss',
   ]) {
     check(`codex contém '${id}'`, ids.includes(id));
@@ -178,6 +180,10 @@ console.log('\n\x1b[1m2. Reconhecimento por assinatura\x1b[0m');
   const blob = matchBossStrategy(obs({ hp: 600, spanX: 9, spanY: 9, movedPx: 3, colors: null, entity: 'NONE' }));
   check('Blob desconhecido cai no fallback genérico', blob.strategy.id === 'generic-boss',
     blob.strategy.id);
+  const gadora = matchBossStrategy(
+    obs({ hp: 180, spanX: 30, spanY: 32, movedPx: 0, colors: null, entity: 'GADORA' }),
+  );
+  check('Gadora reconhecido pela entidade montada na porta', gadora.strategy.id === 'gadora', gadora.strategy.id);
 
   // P0.1: silhueta de Mother Brain no lugar errado (arena do Draygon) não pode vencer.
   const mbWrongArea = matchBossStrategy(
@@ -396,6 +402,86 @@ console.log('\n\x1b[1m5. Verificação empírica (rotação por dano real)\x1b[0
 
 console.log('\n\x1b[1m6. Faseamento por HP e eventos\x1b[0m');
 {
+  const door = {
+    key: 'RIGHT@15:7',
+    side: 'RIGHT' as const,
+    bx: 15,
+    by: 7,
+    x: 248,
+    y: 120,
+    blockedByWall: true,
+    hasCapPlm: false,
+    capCount: 0,
+  };
+  check(
+    'Gadora: reconhece inimigo grande junto à porta',
+    findDoorMountedGadora({ x: 220, y: 120, xRadius: 18, yRadius: 20 }, [door]) === door,
+  );
+  check(
+    'Gadora: não confunde inimigo pequeno com olho da porta',
+    findDoorMountedGadora({ x: 220, y: 120, xRadius: 8, yRadius: 8 }, [door]) === null,
+  );
+  check(
+    'Gadora: olho amarelo aberto, fechado e sem imagem são estados distintos',
+    classifyGadoraEye(0.09) === 'OPEN' &&
+      classifyGadoraEye(0.02) === 'CLOSED' &&
+      classifyGadoraEye(null) === 'UNKNOWN',
+  );
+  const gadoraClosed = run(
+    obs({ hp: 180, spanX: 30, spanY: 32, movedPx: 0, entity: 'GADORA', colors: colors({ gold: 0.02 }) }),
+    FULL_LOADOUT,
+    28,
+    'gadora',
+  );
+  check('Gadora fechado: não dispara após esperar', !gadoraClosed.directive.mayFire);
+  check(
+    'Gadora sem captura visual: não presume que o olho abriu',
+    !run(
+      obs({ hp: 180, spanX: 30, spanY: 32, movedPx: 0, entity: 'GADORA', colors: null }),
+      FULL_LOADOUT,
+      28,
+      'gadora',
+    ).directive.mayFire,
+  );
+  const gadoraOpen = planBossFight({
+    observation: obs({
+      hp: 180,
+      spanX: 30,
+      spanY: 32,
+      movedPx: 0,
+      entity: 'GADORA',
+      colors: colors({ gold: 0.09 }),
+    }),
+    roomId: 0x42,
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'gadora',
+    memory: null,
+    targetX: 248,
+    targetY: 120,
+    samusX: 180,
+    samusY: 120,
+  });
+  check('Gadora aberto: pode disparar com olho dourado confirmado', gadoraOpen.directive.mayFire);
+  const gadoraClosedAgain = planBossFight({
+    observation: obs({
+      hp: 180,
+      spanX: 30,
+      spanY: 32,
+      movedPx: 0,
+      entity: 'GADORA',
+      colors: colors({ gold: 0.02 }),
+    }),
+    roomId: 0x42,
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'gadora',
+    memory: gadoraOpen.memory,
+    targetX: 248,
+    targetY: 120,
+    samusX: 180,
+    samusY: 120,
+  });
+  check('Gadora fechou: interrompe os tiros no próprio tick', !gadoraClosedAgain.directive.mayFire);
+
   const mbEarly = run(obs({ hp: 800, spanX: 24, spanY: 24, movedPx: 0, colors: colors({ red: 0.1 }) }), FULL_LOADOUT, 3, 'mother-brain');
   check('Mother Brain: começa no tanque de vidro', mbEarly.directive.phaseId === 'glass-tank', mbEarly.directive.phaseId);
   check('Mother Brain: míssil é a arma da fase 1', mbEarly.directive.ammo === 'MISSILE', mbEarly.directive.ammo);
@@ -488,8 +574,12 @@ console.log('\n\x1b[1m6. Faseamento por HP e eventos\x1b[0m');
   check('Core-X exposto: persegue o núcleo', coreCollect.directive.phaseId === 'collect', coreCollect.directive.phaseId);
   check('Core-X exposto: movimento CHASE', coreCollect.directive.movement === 'CHASE', coreCollect.directive.movement);
   check('Core-X exposto: sinaliza coleta', coreCollect.directive.collectWhenExposed === true);
-  const coreFight = run(obs({ hp: 200, spanX: 12, spanY: 12, movedPx: 20, coreExposed: false, entity: 'CORE_X_SILVER', colors: colors({ silverCyan: 0.15, gold: 0.05 }) }), FULL_LOADOUT, 3, 'core-x');
-  check('Core-X fechado: abre com míssil', coreFight.directive.phaseId === 'crack-shell' && coreFight.directive.ammo === 'MISSILE', `${coreFight.directive.phaseId}/${coreFight.directive.ammo}`);
+  const coreClosed = run(obs({ hp: 200, spanX: 12, spanY: 12, movedPx: 20, coreExposed: false, entity: 'CORE_X_SILVER', colors: colors({ silverCyan: 0.15, gold: 0.05 }) }), FULL_LOADOUT, 25, 'core-x');
+  check('Core-X fechado: não dispara nem após esperar', coreClosed.directive.mayFire === false, `${coreClosed.directive.phaseId}/${coreClosed.directive.windowLabel}`);
+  check('Core-X fechado: não presume janela sem pixels', !run(obs({ hp: 200, spanX: 12, spanY: 12, movedPx: 20, entity: 'CORE_X_SILVER', colors: null }), FULL_LOADOUT, 25, 'core-x').directive.windowOpen);
+  const coreOpen = run(obs({ hp: 200, spanX: 12, spanY: 12, movedPx: 20, coreExposed: false, entity: 'CORE_X_RED', colors: colors({ silverCyan: 0.08, red: 0.12 }) }), FULL_LOADOUT, 3, 'core-x');
+  check('Core-X aberto: confirma janela visual e pode disparar', coreOpen.directive.windowOpen && coreOpen.directive.mayFire, `${coreOpen.directive.windowLabel}/${coreOpen.directive.mayFire}`);
+  check('Core-X: só identifica o olho aberto na fase vermelha', isCoreXEyeOpen('VERMELHO', true) && !isCoreXEyeOpen('AMARELO', true) && !isCoreXEyeOpen('VERMELHO', false));
 
   // Metroid Grande: evento de dreno, nunca atira.
   const bigM = run(obs({ hp: 300, spanX: 30, spanY: 30, movedPx: 0, entity: 'BIG_METROID', colors: colors({ neonGreen: 0.3, red: 0.1 }) }), FULL_LOADOUT, 8, 'big-metroid');
