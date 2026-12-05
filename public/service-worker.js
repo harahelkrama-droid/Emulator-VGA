@@ -88,8 +88,7 @@ self.addEventListener('fetch', (event) => {
       url.pathname.startsWith('/@react-refresh') ||
       url.pathname.startsWith('/@fs/') ||
       url.pathname.startsWith('/src/') ||
-      url.pathname.startsWith('/node_modules/') ||
-      url.pathname.startsWith('/assets/aistudio/'))
+      url.pathname.startsWith('/node_modules/'))
   ) {
     return;
   }
