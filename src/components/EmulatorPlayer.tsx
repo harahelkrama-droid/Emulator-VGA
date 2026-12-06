@@ -7,6 +7,7 @@ import {
   restartEmulatorGame,
   setEmulatorFastForward,
   setHeldGameInputs,
+  type BootErrorKind,
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
 import { makeSaveGameKey } from '../lib/saveDb';
@@ -76,7 +77,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
   const snesRomHeaderRef = useRef<Uint8Array | null>(null);
   const [ready, setReady] = useState(false);
-  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootError, setBootError] = useState<{ message: string; kind: BootErrorKind } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
@@ -330,10 +331,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           setBootError(null);
           setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)');
         },
-        onError: (message) => {
+        onError: (message, kind) => {
           if (disposed) return;
           setReady(false);
-          setBootError(message);
+          setBootError({ message, kind: kind ?? 'unknown' });
           setFootMessage(message);
           onNotify(message);
         },
@@ -447,7 +448,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
           </button>
-          {bootError && !ready && (
+          {bootError && !ready && bootError.kind !== 'webgl' && (
             <button
               type="button"
               onClick={retryBoot}
@@ -513,6 +514,28 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       </div>
 
       {showTouchPad && !aiActive && !isFullscreen && <TouchControls />}
+
+      {bootError?.kind === 'webgl' && !ready && (
+        <div className="border-t border-red-900/40 bg-[#2a1418] px-4 py-3 text-xs text-red-100 sm:px-5">
+          <p className="font-semibold text-red-200">Como ativar o WebGL neste navegador</p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-red-100/90">
+            <li>
+              Chrome / Edge no PC: Configurações → Sistema → ligue <strong>“Usar aceleração de hardware”</strong> e
+              reinicie o navegador.
+            </li>
+            <li>Celular/tablet: atualize o Chrome ou Edge; WebViews antigas sem GPU não rodam o núcleo.</li>
+            <li>Modo de economia de energia, VPN embutida ou GPU desativada também bloqueiam o WebGL.</li>
+          </ul>
+          <a
+            href="https://get.webgl.org/"
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-300/40 bg-red-950/40 px-3 font-semibold text-red-100 hover:bg-red-900/40"
+          >
+            Testar suporte a WebGL (get.webgl.org)
+          </a>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span className={bootError && !ready ? 'font-semibold text-red-300' : ''}>{footMessage}</span>
