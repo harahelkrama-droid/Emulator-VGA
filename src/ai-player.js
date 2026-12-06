@@ -263,24 +263,16 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (menuScreen === 1 && wram.roomId === 0) {
     if (menuFlow.stage === 'await-game-transition') {
       menuFlow.awaitTransitionTicks += 1;
-      // Seleção de arquivo que reaparece depois de Fácil: ou é o carregamento normal (e o
-      // fast-forward encurta), ou a confirmação não pegou (e depois do teto retomamos o START
-      // do arquivo 1 em vez de ficar ~2 min parado no cursor).
-      if (menuFlow.awaitTransitionTicks >= AWAIT_TRANSITION_MAX_TICKS && wram.menuCursor === 0) {
-        menuFlow.stage = 'choose-start';
-        return {
-          keys: ['START'],
-          fastForward: true,
-          action: 'Transição sem entrada no jogo; confirmando a seleção de arquivo para retomar a partida',
-        };
-      }
+      // Seleção de arquivo durante a transição pós-Fácil: NÃO confirmar outro arquivo — isso
+      // reinicia a partida nova e apaga o conjunto de opções Especial já ativado (o portão do
+      // playtest exige 8/8). A tela avança sozinha; aqui só aceleramos com fast-forward.
       return {
         keys: [],
         fastForward: true,
-        action: 'Menu · seleção de arquivo durante a transição; acelerando e aguardando roomId',
+        action: 'Menu · seleção de arquivo na transição; acelerando e aguardando roomId sem reiniciar',
       };
     }
-    if (!['choose-save', 'choose-language'].includes(menuFlow.stage)) {
+    if (!['choose-save', 'choose-language', 'await-game-transition'].includes(menuFlow.stage)) {
       menuFlow.stage = 'choose-language';
       menuFlow.specialVisited.clear();
       menuFlow.specialStartPending = false;
@@ -390,18 +382,19 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   }
   if (menuFlow.stage === 'await-game-transition') {
     menuFlow.awaitTransitionTicks += 1;
-    // Menu principal que reapareceu depois do teto: retoma em Iniciar (cursor 0) em vez de
-    // esperar a transição para sempre. Demais telas: só acelera a abertura com fast-forward.
+    // Menu principal que reapareceu depois do teto: um START em Iniciar (cursor 0) destrava a
+    // abertura sem trocar de etapa — mantemos `await-game-transition` para não apagar as
+    // opções Especial já conferidas nem cair no fluxo de novo arquivo. Demais telas: só
+    // acelera a abertura com fast-forward.
     if (
       menuFlow.awaitTransitionTicks >= AWAIT_TRANSITION_MAX_TICKS &&
       menuScreen === MENU_SCREEN_OPTIONS &&
       wram.menuCursor === MAIN_MENU_START_CURSOR
     ) {
-      menuFlow.stage = 'choose-start';
       return {
         keys: ['START'],
         fastForward: true,
-        action: 'Transição demorou sem roomId; retomando Iniciar pelo menu principal',
+        action: 'Transição demorou sem roomId; retomando Iniciar pelo menu principal (etapa mantida)',
       };
     }
     return {
