@@ -276,15 +276,22 @@ export function shouldLockDoorAfterStall(
 
 /** Keep the escape ladder from reversing a door crossing while Samus is already at its threshold. */
 export function shouldDeferEscapeForDoorAttempt(
-  targetDoor: Pick<DoorInfo, 'side' | 'x' | 'y'> | null,
+  targetDoor: (Pick<DoorInfo, 'side' | 'x' | 'y'> & { blockedByWall?: boolean }) | null,
   samusX: number,
   samusY: number,
   thresholdPx = 56,
   verticalTolerancePx = 20,
+  stallTicks = 0,
 ): boolean {
+  if (!targetDoor) return false;
+  // Falha 2 do playtest: uma porta JÁ ABERTA não tem "tentativa" que justifique resetar a
+  // escada — ficar presa na soleira livre é exatamente o caso em que a escada precisa agir
+  // (salto no degrau, inversão, varredura). A deferência só vale para porta FECHADA e enquanto
+  // o stall ainda é jovem; preso há 36+ ticks, a escada volta a subir.
+  if (targetDoor.blockedByWall === false) return false;
+  if (stallTicks >= 36) return false;
   return Boolean(
-    targetDoor &&
-      (targetDoor.side === 'LEFT' || targetDoor.side === 'RIGHT') &&
+    (targetDoor.side === 'LEFT' || targetDoor.side === 'RIGHT') &&
       Math.abs(targetDoor.y - samusY) <= verticalTolerancePx &&
       Math.hypot(targetDoor.x - samusX, targetDoor.y - samusY) <= thresholdPx,
   );
@@ -490,8 +497,12 @@ export class LocalVisionAgent {
   private lastEscapeRoomId = -1;
   /** ticks em que ela segurou posição com a fuga cumprida (painel + métricas do playtest) */
   private escapeHoldTicks = 0;
+  /** ticks consecutivos sem contador: só depois de 6 derrubamos o estado da fuga (piscada de $7E:0943) */
+  private escapeQuietTicks = 0;
   private roomChain: number[] = [];
   private bounceTally = new Map<string, { n: number; tick: number }>();
+  /** Falha 2: porta aberta cuja travessia estourou o orçamento — penalidade TEMPORÁRIA (não `locked`) */
+  private doorCrossingPenalty = new Map<string, number>();
   /** aresta proibida como destino de alvo: `${from}->${to}` → até quando */
   private bounceBan = new Map<string, number>();
 
@@ -891,6 +902,7 @@ export class LocalVisionAgent {
     this.entryDoorKey = null;
     this.pendingEntryDoorKey = null;
     this.activeDoorKey = null;
+    this.escapeQuietTicks = 0;
     this.morphDoorKey = null;
     this.morphDoorTapStage = 'IDLE';
     this.roomTicks = 0;
@@ -917,6 +929,7 @@ export class LocalVisionAgent {
     this.itemChaseTicks = 0;
     this.unbreakableGates.clear();
     this.dangerCells.clear();
+    this.doorCrossingPenalty.clear();
     this.resetUSearch();
     this.visualUSearch = {
       active: false,
@@ -1412,6 +1425,7 @@ export class LocalVisionAgent {
       this.recentBlockedSpots = [];
       this.unbreakableGates.clear();
       this.dangerCells.clear();
+      this.doorCrossingPenalty.clear();
       this.omegaIntroSeenTicks = 0;
       this.omegaVanishedDuringTimer = false;
       this.bigMetroidDrainSeen = false;
@@ -1434,6 +1448,7 @@ export class LocalVisionAgent {
       this.recentBlockedSpots = [];
       this.unbreakableGates.clear();
       this.dangerCells.clear();
+      this.doorCrossingPenalty.clear();
     }
     return { unlockedLabel: unlocked, energyOrStateReset };
   }
@@ -1987,10 +2002,17 @@ export class LocalVisionAgent {
   }
 
   /** Única ponte entre o diagnóstico e o controle: aplica no agente o que o ledger decidiu. */
-  private applyCorrection(eff: CorrectionEffect | null | undefined): void {
+  private applyCorrection(eff: CorrectionEffect | null | undefined, wram?: MetroidWramSnapshot): void {
     if (!eff) return;
     if (eff.unbreakable) this.unbreakableGates.add(eff.unbreakable);
-    if (eff.dangerCells) for (const c of eff.dangerCells) this.dangerCells.add(c);
+    if (eff.dangerCells)
+      for (const c of eff.dangerCells) {
+        // Playtest F (lava cercada): penalizar a beirada segura onde "parar" é a jogada certa
+        // empurrou o planejador ao longo do lago. Com lago ativo nesta sala, o guard de beira
+        // é quem manda; correção só marca perigo em sala sem hazard ativo (o caso 35709).
+        if (wram && this.lavaLake !== null && this.lavaLakeRoomId === wram.roomId) continue;
+        this.dangerCells.add(c);
+      }
     if (eff.doorOverride) this.navDoorColors.set(eff.doorOverride.doorKey, eff.doorOverride.color);
     if (typeof eff.vetoRoomOff === 'number') {
       // o veto sai da sala inteira e as testemunhas são zeradas (o detector pode voltar a valer
@@ -2299,6 +2321,17 @@ export class LocalVisionAgent {
         if (!d.blockedByWall) {
           this.doorShotTally.delete(key); // abriu: contagem zera
           this.failedDoorShotKeys.delete(key);
+          // Falha 4 do playtest: o WRAM confirma o vão ABERTO — não existe cor de batente a
+          // conferir no frame (a amostra pega o fundo da sala e acusava BLUE/UNKNOWN contra a
+          // verdade do WRAM, disparando DOOR_COLOR_WRONG falso e encolhendo o raio de amostra
+          // sem erro real). PINK = aberta, verdade de campo direto, sem `classifyDoorColor`.
+          // Reservamos DOOR_COLOR_WRONG para a amostra contradizer um estado FECHADO.
+          if (this.navDoorColors.get(key) !== 'CORRODED') this.navDoorColors.set(key, 'PINK');
+          continue;
+        }
+        if (this.navDoorColors.get(key) === 'PINK') {
+          // a porta voltou ao estado fechado (comporta/recarga): a cor guardada é velha
+          this.navDoorColors.delete(key);
         } else if ((this.doorShotTally.get(key) ?? 0) > 0) {
           // Só vale como falha depois de observar o estado fechado no tick seguinte ao disparo.
           this.failedDoorShotKeys.add(key);
@@ -2449,7 +2482,18 @@ export class LocalVisionAgent {
         );
       }
     }
-    this.applyCorrection(this.selfFix.review(this.stepIndex, true));
+    // Falha 3 do playtest: `progressed = true` hardcoded aprovava correções falsamente — o
+    // ledger marcava POSITION_STALL como HELPED com a Samus parada no mesmo tile há centenas
+    // de ticks. Progresso de verdade é trocar de sala, ou não estar travado e ter avançado
+    // há pouco; só isso pode transformar uma correção em conhecimento.
+    // Falha 3 do playtest: `progressed = true` hardcoded aprovava correções falsamente — o
+    // ledger marcava POSITION_STALL como HELPED com a Samus parada no mesmo tile há centenas
+    // de ticks. Progresso de verdade é trocar de sala, ou não estar travado e ter avançado
+    // há pouco; só isso pode transformar uma correção em conhecimento.
+    const selfFixProgressed =
+      this.roomChangedThisTick ||
+      (!this.navLost?.lost && this.progressStallTicks === 0 && this.stepIndex - this.lastNavProgressTick <= 4);
+    this.applyCorrection(this.selfFix.review(this.stepIndex, selfFixProgressed), wram);
 
     // (i) checklist
     this.navChecklist = buildChecklist(
@@ -2460,11 +2504,20 @@ export class LocalVisionAgent {
     // (j0) a borda de subida do contador replaneja NO MESMO tick. A cadência de 40 ticks é boa
     // para exploração e é inaceitável para fuga: com a área explodindo, 40 ticks são ~5 s de
     // jogo gastos com o alvo velho (que apontava para DENTRO), e foi assim que ela morreu no print.
+    // Falha 1 do playtest: `$7E:0943` pode piscar 1 frame (a ROM sobrescreve o byte) — limpar o
+    // estado de fuga na piscada reinicializava `escapeOriginRoom` no meio da fuga. Só derrubamos
+    // o estado depois de 6 ticks seguidos sem contador.
     if (!wram.countdownActive) {
-      this.escapeReachedHome = false;
-      this.escapeTimerLong = false;
-      this.escapeOriginRoom = -1;
-      this.escapeHoldTicks = 0;
+      this.escapeQuietTicks += 1;
+      if (this.escapeQuietTicks >= 6) {
+        this.escapeReachedHome = false;
+        this.escapeTimerLong = false;
+        this.escapeOriginRoom = -1;
+        this.escapeHoldTicks = 0;
+        this.wasTimedEscape = false;
+      }
+    } else {
+      this.escapeQuietTicks = 0;
     }
     if (wram.countdownActive && !this.wasTimedEscape) {
       this.wasTimedEscape = true;
@@ -2477,7 +2530,7 @@ export class LocalVisionAgent {
       this.activeDoorKey = null;
       this.pendingTargets = [];
       this.jumpHoldRemaining = 0;
-    } else if (!wram.countdownActive) {
+    } else if (!wram.countdownActive && this.escapeQuietTicks >= 6) {
       this.wasTimedEscape = false;
     }
 
@@ -2669,15 +2722,36 @@ export class LocalVisionAgent {
       // do contador nem para o batente de entrada. Em poços unidirecionais, a saída real pode ser
       // outra porta ainda sem destino no grafo.
       const backIntoBlast = !this.escapeTimerLong && t !== null && t.roomId === this.escapeOriginRoom;
-      const pointsBackToEntry = firstDoorKey !== null && firstDoorKey === this.entryDoorKey;
+      // Falha 1 do playtest: a rota BFS de VOLTA à sala segura (`navStartRoomId`) passava pela
+      // porta de entrada e era descartada por `pointsBackToEntry` — com o timer armado, ela caiu
+      // no fallback de fronteira inexplorada e morreu no fundo da sala. Voltar pela porta por
+      // onde entrou É o caminho de fuga quando o destino é a casa segura. O veto continua de pé
+      // quando a rota não progride (`roomId` atual) ou termina na sala que está explodindo.
+      const routeReachesSafeHome = t !== null && t.roomId === this.navStartRoomId && t.roomId !== wram.roomId;
+      const pointsNowhere = t !== null && t.roomId === wram.roomId && t.route.length === 0;
+      const pointsBackToEntry =
+        firstDoorKey !== null &&
+        firstDoorKey === this.entryDoorKey &&
+        !routeReachesSafeHome &&
+        !pointsNowhere;
       const pointsIntoEscapeOrigin = firstDoorRoom === this.escapeOriginRoom;
-      if (
-        t &&
-        !backIntoBlast &&
-        !pointsBackToEntry &&
-        !pointsIntoEscapeOrigin &&
-        (firstDoorKey !== null || t.route.length > 0)
-      ) {
+      // Falha 1 (item 2): uma ligação JÁ CONHECIDA para a sala segura nunca perde para a
+      // fronteira inexplorada EM SALA HORIZONTAL — mas num poço vertical sob alarme (teste do
+      // Omega: saída alta à esquerda) a fronteira ACIMA vale mais do que descer de volta pela
+      // porta de entrada. Regra: a casa vence a fronteira empatada ou mais baixa que ela;
+      // fronteira significativamente mais ALTA vence a casa.
+      const escapeBfsHome =
+        t !== null && routeReachesSafeHome && !backIntoBlast && !pointsIntoEscapeOrigin && !pointsNowhere
+          ? {
+              ...t,
+              label: `fuga do contador · ${t.label}`,
+              reason: this.escapeTimerLong
+                ? 'auto-destruição em andamento · rota BFS de volta à sala de origem'
+                : 'auto-destruição da sala em andamento · rota BFS para fora dela',
+            }
+          : null;
+      const escapeHome = escapeBfsHome ?? this.escapeHomeRouteTarget(wram);
+      if (t && !escapeBfsHome && !backIntoBlast && !pointsBackToEntry && !pointsIntoEscapeOrigin && (firstDoorKey !== null || t.route.length > 0)) {
         this.navTarget = {
           ...t,
           label: `fuga do contador · ${t.label}`,
@@ -2687,9 +2761,19 @@ export class LocalVisionAgent {
         };
         return;
       }
+      const unexploredExit = this.escapeUnexploredDoorTarget(wram);
+      let homeBeatsFrontier = true;
+      if (escapeHome && unexploredExit) {
+        const homeDoor = wram.doors.find((d) => d.key === escapeHome.firstDoor);
+        const frontierDoor = wram.doors.find((d) => d.key === unexploredExit.firstDoor);
+        homeBeatsFrontier = !(homeDoor && frontierDoor && homeDoor.y - frontierDoor.y > 24);
+      }
+      if (escapeHome && homeBeatsFrontier) {
+        this.navTarget = escapeHome;
+        return;
+      }
       // Sem caminho BFS (ou quando ele só volta pela entrada), experimente primeiro uma porta
       // realmente inexplorada da sala. Só depois use o retorno geométrico como último recurso.
-      const unexploredExit = this.escapeUnexploredDoorTarget(wram);
       if (unexploredExit) {
         this.navTarget = unexploredExit;
         return;
@@ -2726,10 +2810,39 @@ export class LocalVisionAgent {
     this.navBacklog = [...fresh, ...keep].slice(0, 12);
   }
 
+  /** Falha 1: rota direta conhecida de volta à sala segura do início da sessão, se houver. */
+  private escapeHomeRouteTarget(wram: MetroidWramSnapshot): NavTarget | null {
+    if (this.navStartRoomId < 0 || this.navStartRoomId === wram.roomId) return null;
+    // a "casa" É a sala que está explodindo (timer curto): voltar para dentro é morte
+    if (!this.escapeTimerLong && this.navStartRoomId === this.escapeOriginRoom) return null;
+    const here = this.roomGraph.get(wram.roomId);
+    if (!here) return null;
+    for (const [key, linked] of here.doorLinks) {
+      if (linked !== this.navStartRoomId) continue;
+      return {
+        kind: 'SHIP',
+        roomId: this.navStartRoomId,
+        route: [key],
+        firstDoor: key,
+        label: 'fuga do contador · volta direta à sala segura',
+        reason: 'ligação conhecida para a sala de origem da sessão · a fronteira inexplorada não compete',
+        score: 1000,
+      };
+    }
+    return null;
+  }
+
   /** Porta sem destino conhecido: primeiro fallback quando o BFS só conhece a entrada. */
   private escapeUnexploredDoorTarget(wram: MetroidWramSnapshot): NavTarget | null {
+    const doorLinks = this.roomGraph.get(wram.roomId)?.doorLinks;
     const candidates = wram.doors
-      .filter((door) => door.key !== this.entryDoorKey && this.isUnvisitedDoor(wram.roomId, door.key))
+      .filter((door) => {
+        if (door.key === this.entryDoorKey) return false;
+        // Falha 1 (item 2): a ligação de volta à casa segura nunca é "fronteira" — quem aponta
+        // para `navStartRoomId` já foi coberto por `escapeHomeRouteTarget`.
+        if (doorLinks?.get(door.key) === this.navStartRoomId) return false;
+        return this.isUnvisitedDoor(wram.roomId, door.key);
+      })
       .sort((a, b) => {
         const closedFirst = Number(a.blockedByWall) - Number(b.blockedByWall);
         if (closedFirst !== 0) return closedFirst;
@@ -3165,6 +3278,29 @@ export class LocalVisionAgent {
       if (target && target.roomId === wram.roomId && target.route.length === 0) {
         t.priority = Math.max(t.priority, 4); // já estamos no alvo: não sair correndo
       }
+      // Falha 2: porta aberta cuja travessia acabou de estourar o orçamento sai do caminho por
+      // um tempo — TEMPORÁRIO (não `locked`), ela volta a ser atravessável após o desvio.
+      const penKey = `${wram.roomId}:${t.key}`;
+      const penUntil = this.doorCrossingPenalty.get(penKey);
+      if (penUntil !== undefined) {
+        if (this.stepIndex > penUntil) {
+          this.doorCrossingPenalty.delete(penKey);
+        } else {
+          t.priority = Math.max(t.priority, 5);
+        }
+      }
+      // Falha 3 (item 3): preso há 48+ ticks, a porta do plano (`firstDoor` não trancada) não
+      // pode ser ultrapassada por uma porta localmente mais perto — o custo local venceu a rota
+      // e mantinha Samus empurrando a porta errada.
+      if (
+        target?.firstDoor &&
+        target.firstDoor !== t.key &&
+        this.progressStallTicks >= 48 &&
+        this.doorCrossingPenalty.get(penKey) === undefined
+      ) {
+        const firstDoorRec = this.roomGraph.get(wram.roomId)?.doors.get(target.firstDoor);
+        if (!firstDoorRec?.locked) t.priority = Math.max(t.priority, 1);
+      }
     }
   }
   // Analisa o loadout completo e define direção preferida de exploração
@@ -3321,7 +3457,16 @@ export class LocalVisionAgent {
     const activeDoor = this.activeDoorKey
       ? wram.doors.find((door) => door.key === this.activeDoorKey) ?? null
       : null;
-    if (shouldDeferEscapeForDoorAttempt(activeDoor, wram.samusX, wram.samusY)) {
+    if (
+      shouldDeferEscapeForDoorAttempt(
+        activeDoor,
+        wram.samusX,
+        wram.samusY,
+        56,
+        20,
+        this.guardian.sentinel.current.stallTicks,
+      )
+    ) {
       // O degrau forçado roda antes de executeExploreState e podia inverter o movimento no mesmo
       // tick em que o planejador chegou à soleira (trace real: LEFT@0:3-3 no tick 812, RIGHT no
       // tick 813). A tentativa de porta tem seu próprio orçamento, menor que o limite R2, para
@@ -4651,9 +4796,14 @@ export class LocalVisionAgent {
       });
     }
 
+    // Playtest F (lava cercada): com lago ativo nesta sala, células de perigo de CORREÇÃO
+    // (stall na beirada segura) não podem desviar a rota — foi assim que ela foi empurrada ao
+    // longo do lago até cair. As células do próprio lago já são intransponíveis no Dijkstra
+    // (`isCellAir` nega lava), então ignorar o conjunto aqui não reabre caminho por lava.
+    const lavaLakeHere = this.lavaLake !== null && this.lavaLakeRoomId === wram.roomId;
     const isNearEnemy = (bx: number, by: number): boolean => {
       const dangerKey = `${wram.roomId}:${bx},${by}`;
-      if (this.dangerCells.has(dangerKey)) return true;
+      if (this.dangerCells.has(dangerKey) && !lavaLakeHere) return true;
       for (const ec of enemyCells) {
         const dx = Math.abs(bx - ec.bx);
         const dy = Math.abs(by - ec.by);
@@ -8436,9 +8586,16 @@ export class LocalVisionAgent {
 
     // A soleira tem um orçamento próprio: o sentinela pode acumular stall enquanto ela sobe,
     // alinha ou atira, mas não pode inverter a direção antes de a tentativa de porta expirar.
-    // Falha 2 do playtest: porta JÁ ABERTA (!blockedByWall) não é alvo de tentativa — a saída
-    // é só atravessar o batente; alimentar o orçamento com ela marcava "trancada" em 116 ticks.
-    const budgetDoorKey = nearDoor && targetDoor && targetDoor.blockedByWall ? targetDoor.key : null;
+    // Falha 2 do playtest: porta JÁ ABERTA (!blockedByWall) não é alvo de tentativa de TIRO,
+    // mas a travessia precisa de relógio próprio — sem ele, o sentinela acumulou 675 ticks
+    // empurrando RIGHT contra o batente livre sem nada reagir. A porta aberta entra no
+    // orçamento depois de 6 ticks sem progresso; ao estourar, NÃO vira "trancada": vira
+    // penalidade temporária + replanejamento (a porta segue atravessável depois do desvio).
+    const openDoorCrossingStalled = Boolean(
+      nearDoor && targetDoor && !targetDoor.blockedByWall && this.progressStallTicks >= 6,
+    );
+    const budgetDoorKey =
+      nearDoor && targetDoor && (targetDoor.blockedByWall || openDoorCrossingStalled) ? targetDoor.key : null;
     const giveUpAtDoor = this.guardian.doorBudget.feed(this.stepIndex, wram.roomId, budgetDoorKey);
     if (giveUpAtDoor && targetDoor && targetDoor.blockedByWall) {
       if (isTimedEscape && !this.hasFailedDoorShot(wram, targetDoor.key)) {
@@ -8467,6 +8624,31 @@ export class LocalVisionAgent {
           wram,
         );
       }
+    }
+    if (giveUpAtDoor && targetDoor && !targetDoor.blockedByWall) {
+      // Porta aberta que não virou sala em ~116 ticks: não é trancada. Penalidade temporária
+      // (90 ticks), replanejamento e um pulo para vencer o degrau/batente — travessia segue
+      // possível quando o plano voltar para ela.
+      this.guardian.doorBudget.reset();
+      this.doorCrossingPenalty.set(`${wram.roomId}:${targetDoor.key}`, this.stepIndex + 90);
+      this.activeDoorKey = null;
+      this.morphDoorKey = null;
+      this.morphDoorTapStage = 'IDLE';
+      this.forgiveStall();
+      this.replan(wram);
+      const awayDir: 'LEFT' | 'RIGHT' = this.moveDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
+      this.moveDir = awayDir;
+      const keys: AIKey[] = [awayDir, jumpKey ?? 'NONE'];
+      return this.makeMetroidAction(
+        'EXPLORE',
+        keys.filter((k) => k !== 'NONE'),
+        150,
+        'run',
+        motionPct,
+        isTimedEscape ? 'Fuga · Soleira livre travou' : 'Exploração · Soleira livre travou',
+        `Batente aberto sem mudar de sala há ${this.guardian.doorBudget.state.budget} ticks · pulo no degrau e rota refeita`,
+        wram,
+      );
     }
 
     const hasSpaceJump = (wram.itemsMask & 0x0200) !== 0;
@@ -8681,10 +8863,15 @@ export class LocalVisionAgent {
       // StallSentinel conta posição, não intenção: escalada/alinhamento na soleira não autorizam
       // uma inversão cega nem uma busca em U. Uma saída lateral ainda acima mantém a tentativa
       // de subida aberta mesmo longe da soleira; o limite de 24 ticks só vale depois de ganhar altura.
-      if (this.progressStallTicks >= 24 && !doorApproachZone && !sideDoorApproach && !stillNeedsDoorHeight) {
+      // Falha 2 do playtest: parada há 48+ ticks em frente a uma porta JÁ ABERTA, a zona da
+      // soleira não pode mais vetar a busca em U nem o desvio — era o que a deixava 675 ticks
+      // empurrando o mesmo tile. Com degrau/soleira (porta fechada, subida em curso) o veto
+      // continua de pé.
+      const stalledAtOpenDoor = Boolean(targetDoor && !targetDoor.blockedByWall && this.progressStallTicks >= 48);
+      if (this.progressStallTicks >= 24 && ((!doorApproachZone && !sideDoorApproach && !stillNeedsDoorHeight) || stalledAtOpenDoor)) {
         if (!isTimedEscape && this.activeDoorKey) {
           const activeDoor = wram.doors.find((d) => d.key === this.activeDoorKey);
-          if (activeDoor && Math.hypot(activeDoor.x - wram.samusX, activeDoor.y - wram.samusY) <= 112) {
+          if (activeDoor && activeDoor.blockedByWall && Math.hypot(activeDoor.x - wram.samusX, activeDoor.y - wram.samusY) <= 112) {
             const rd = currNode.doors.get(this.activeDoorKey);
             if (rd) rd.locked = true;
           }
@@ -8706,7 +8893,25 @@ export class LocalVisionAgent {
       const stallMoveKey: AIKey = pathStepMoveKey;
       if (stallMoveKey === 'LEFT' || stallMoveKey === 'RIGHT') this.moveDir = stallMoveKey;
       const keys: AIKey[] = [stallMoveKey, dashKey];
-      if ((!doorApproachZone || stillNeedsDoorHeight) && !ceilingLow) {
+      // Falha 2: na soleira de porta ABERTA com stall, um degrau/batente de ~16–32 px exige o
+      // pulo curto — `doorHeightTolerance = 36` escondia o desalinhamento e o `doorApproachZone`
+      // vetava o A, deixando ela empurrando RIGHT no chão para sempre. Na soleira já alinhada
+      // (mesma altura, mesmo x) o pulo NÃO entra: ali o plano é segurar a direção e atirar.
+      // Na soleira JÁ alinhada (mesma altura, mesmo x) o pulo NÃO entra: ali o plano é
+      // segurar a direção e atirar/atravessar — pulsar A na soleira reabria o pingue-pongue.
+      const doorAtThreshold =
+        targetDoor &&
+        Math.abs(targetDoor.y - wram.samusY) <= 12 &&
+        Math.abs(targetDoor.x - wram.samusX) <= 12;
+      const doorLedgeJump = Boolean(
+        nearDoor &&
+          targetDoor &&
+          !targetDoor.blockedByWall &&
+          !doorAtThreshold &&
+          this.progressStallTicks >= 6 &&
+          (Math.abs(wram.samusX - targetDoor.x) > 12 || targetDoor.y <= wram.samusY - 8),
+      );
+      if ((!doorApproachZone || stillNeedsDoorHeight || doorLedgeJump) && !ceilingLow) {
         if (hasSpaceJump) {
           const wantsJump = precisionSpaceJump
             ? this.nextSpaceJumpPulse(isGrounded, 3)
@@ -8714,7 +8919,7 @@ export class LocalVisionAgent {
               ? this.nextJump(true, 3)
               : this.stepIndex % 2 === 0 || this.samusVy >= 0;
           if (wantsJump) keys.push(jumpKey);
-        } else if (!doorApproachZone && this.nextJump(true, 3)) {
+        } else if ((!doorApproachZone || doorLedgeJump) && this.nextJump(true, 3)) {
           keys.push(jumpKey);
         }
       } else if (
@@ -8737,6 +8942,7 @@ export class LocalVisionAgent {
       const shootAlignedDoor = Boolean(
         alignedSideDoor && targetDoor?.blockedByWall && targetDoorDistance <= 56,
       );
+      const shootingDoor = canShootHere || shootAlignedDoor;
       if (shootAlignedDoor || (canShootHere && this.nextShoot(true))) {
         keys.push(shootKey);
         if (targetDoor?.blockedByWall && targetDoorDistance <= 80) this.noteDoorShot(wram, targetDoor);
@@ -8747,8 +8953,10 @@ export class LocalVisionAgent {
         morphDoorRoll ? 17 : 125,
         'run',
         motionPct,
-        nearDoor ? 'Exploração · Abrindo porta' : isTimedEscape ? 'Fuga · Contornando teto' : 'Exploração · Testando passagem',
-        nearDoor ? 'Disparando na porta para avançar de sala' : 'Contornando obstáculo com segurança',
+        shootingDoor ? 'Exploração · Abrindo porta' : isTimedEscape ? 'Fuga · Contornando teto' : 'Exploração · Testando passagem',
+        // Falha 2 (item 4): texto de tiro sem tiro era ruído de auditoria — porta aberta não
+        // recebe feixe, e o log precisa dizer o que ela está fazendo de fato.
+        shootingDoor ? 'Disparando na porta para avançar de sala' : 'Contornando obstáculo com segurança',
         wram,
       );
     }

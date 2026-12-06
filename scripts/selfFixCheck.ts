@@ -232,6 +232,14 @@ section('C. Correções de porta e munição');
   const L3 = new SelfCorrectionLedger();
   for (let r = 0; r < 12; r++) L3.observe({ kind: 'OSCILLATION', tick: r, roomId: 100 + r });
   check('teto de correções ativas (6): o resto cai no recuo', L3.records.filter((x) => x.status === 'ACTIVE').length === CORRECTION_MAX_ACTIVE, `${L3.records.length} registros`);
+
+  // Falha 3 do playtest (5 min): POSITION_STALL nascia sem efeito e o mesmo tile era empurrado
+  // por 675 ticks. A célula travada tem que virar perigo + pedir releitura.
+  const L4 = new SelfCorrectionLedger();
+  const stalled = L4.observe({ kind: 'POSITION_STALL', tick: 500, roomId: 35709, bx: 11, by: 42 });
+  check('POSITION_STALL marca a célula travada como perigosa', stalled.dangerCells?.includes('35709:11,42') === true, JSON.stringify(stalled.dangerCells ?? null));
+  check('sem rescan de lava (resetar o lago cegou o guard da beirada no teste F)', stalled.rescanNow !== true);
+  check('o registro guarda a célula para auditoria', L4.records.some((r) => r.stalledCell === '35709:11,42'));
 }
 
 section('D. Persistência (aprender uma vez e não esquecer)');

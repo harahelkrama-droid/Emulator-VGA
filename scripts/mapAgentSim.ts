@@ -1254,6 +1254,35 @@ section('R. Porta ativa na soleira: deixar o passo de navegação concluir a tra
     'porta vertical não bloqueia a escada de escape lateral',
     !shouldDeferEscapeForDoorAttempt({ side: 'UP', x: 128, y: 24 }, 128, 24),
   );
+  // Falha 2 do playtest (5 min): 675 ticks parada em frente a uma porta JÁ ABERTA porque a
+  // deferência resetava a escada todo tick. Porta aberta e stall longo não deferem mais.
+  const openDoor = { side: 'RIGHT' as const, x: 192, y: 672, blockedByWall: false };
+  check(
+    'porta aberta na soleira não segura a escada, mesmo com stall baixo',
+    !shouldDeferEscapeForDoorAttempt(openDoor, 182, 672, 56, 20, 6),
+  );
+  check(
+    'porta fechada na soleira para de deferir depois de 36 ticks de stall',
+    !shouldDeferEscapeForDoorAttempt(
+      { side: 'RIGHT' as const, x: 192, y: 672, blockedByWall: true },
+      182,
+      672,
+      56,
+      20,
+      40,
+    ),
+  );
+  check(
+    'porta fechada com stall jovem mantém a travessia protegida da escada',
+    shouldDeferEscapeForDoorAttempt(
+      { side: 'RIGHT' as const, x: 192, y: 672, blockedByWall: true },
+      182,
+      672,
+      56,
+      20,
+      10,
+    ),
+  );
 }
 
 /* ===== S. Porta lateral de uma célula: usar Morph Ball, não empurrar Samus ereta ===== */

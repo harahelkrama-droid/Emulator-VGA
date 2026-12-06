@@ -89,6 +89,8 @@ export interface CorrectionRecord {
   doorOverride?: { doorKey: string; color: DoorColor };
   doorSampleRadius?: number;
   unbreakable?: string;
+  /** célula `${roomId}:${bx},${by}` travada demais (POSITION_STALL) */
+  stalledCell?: string;
   escalated?: boolean;
 }
 
@@ -351,6 +353,19 @@ export class SelfCorrectionLedger {
         if (e.bx !== undefined && e.by !== undefined) {
           rec.unbreakable = `${e.roomId}:${e.bx},${e.by}`;
           eff.unbreakable = rec.unbreakable;
+        }
+        break;
+      }
+      case 'POSITION_STALL': {
+        // Falha 3 do playtest: a correção nascia ACTIVE mas não aplicava efeito nenhum —
+        // `planPathInRoom` continuava escolhendo o mesmo ponto (11,42) por 675 ticks. Agora a
+        // célula travada entra em `dangerCells` (+40 de custo) e o Dijkstra desvia dela.
+        // SEM `rescanNow` de propósito: aqui não há calibração nova de lava — o flag reseta a
+        // detecção do lago (`lavaLakeRoomId = -1`) e cegou o guard de beira no meio da sala
+        // cercada; foi assim que a Samus acabou andando para dentro da lava no teste F.
+        if (e.bx !== undefined && e.by !== undefined) {
+          rec.stalledCell = `${e.roomId}:${e.bx},${e.by}`;
+          eff.dangerCells = [rec.stalledCell];
         }
         break;
       }
