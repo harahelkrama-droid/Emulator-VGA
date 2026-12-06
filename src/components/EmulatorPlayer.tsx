@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Cpu, Gamepad2, Maximize2, Power, Save, Trash2, X } from 'lucide-react';
+import { Copy, Cpu, Gamepad2, Maximize2, Power, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import { AutonomousGamePlayer } from '../ai-player.js';
 import {
   mountEmulator,
@@ -76,6 +76,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
   const snesRomHeaderRef = useRef<Uint8Array | null>(null);
   const [ready, setReady] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
@@ -271,8 +273,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     };
   }, [game.file, game.isLocalBlob, isGba]);
 
+  const retryBoot = () => {
+    stopAI();
+    setBootError(null);
+    setFootMessage('Inicializando núcleo do emulador…');
+    setRetryKey((k) => k + 1);
+  };
+
   useEffect(() => {
     setReady(false);
+    setBootError(null);
     setFootMessage('Inicializando núcleo do emulador…');
     void refreshSlots();
     if (!mountRef.current) return;
@@ -317,11 +327,13 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         onReady: () => {
           if (disposed) return;
           setReady(true);
+          setBootError(null);
           setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)');
         },
         onError: (message) => {
           if (disposed) return;
           setReady(false);
+          setBootError(message);
           setFootMessage(message);
           onNotify(message);
         },
@@ -336,7 +348,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       cleanupEmulator?.();
       revokeOnExit();
     };
-  }, [game.file]);
+  }, [game.file, retryKey]);
 
   const enterFullscreen = async () => {
     const element = screenWrapRef.current;
@@ -418,7 +430,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
           <p className="text-xs text-[#94a3bf]">
-            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} · {ready ? 'Núcleo ativo' : 'Carregando núcleo'}
+            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
+            {ready ? 'Núcleo ativo' : bootError ? 'Falha ao iniciar o núcleo' : 'Carregando núcleo'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -434,6 +447,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
           </button>
+          {bootError && !ready && (
+            <button
+              type="button"
+              onClick={retryBoot}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/60 bg-[#6ee7b7]/15 px-3 text-xs font-semibold text-[#6ee7b7] hover:bg-[#6ee7b7]/25"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Tentar novamente
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -492,7 +515,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       {showTouchPad && !aiActive && !isFullscreen && <TouchControls />}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
-        <span>{footMessage}</span>
+        <span className={bootError && !ready ? 'font-semibold text-red-300' : ''}>{footMessage}</span>
         <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
       </div>
 

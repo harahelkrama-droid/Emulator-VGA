@@ -1,5 +1,7 @@
-// v7: descarta o shell anterior e valida o HTML com a rede em cada navegação.
-const CACHE_NAME = 'retroplay-offline-v7';
+// v8: navegações e HTML sempre validados na rede antes do cache. No Pages os bundles
+// têm hash no nome; uma navegação servida do cache antigo apontaria para JS/CSS que o
+// deploy novo já removeu, causando tela branca. O cache antigo só vira fallback offline.
+const CACHE_NAME = 'retroplay-offline-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -97,12 +99,16 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(req);
-      // NAVEGAÇÃO É CACHE-FIRST. Antes era `network-first` para `req.mode === 'navigate'`, o que
-      // derrubava a página no servidor a cada clique no menu/botão voltar: sem rede (ou com o
-      // dev server lento), o `fetch` estourava e o `respondWith` devolvia `Response.error()` —
-      // tela em branco em vez do app que já estava no cache.
+      // NAVEGAÇÃO E HTML SÃO NETWORK-FIRST: depois de um deploy o HTML novo pode referenciar
+      // bundles com hash que não existem mais no cache; entregar o HTML antigo resulta em
+      // tela branca. Sem rede, o fallback abaixo devolve o shell em cache.
+      const looksLikeHtml =
+        req.mode === 'navigate' ||
+        url.pathname.endsWith('/index.html') ||
+        url.pathname === '/' ||
+        url.pathname.endsWith('/');
       const networkFirst =
-        isSameOrigin && (url.pathname.endsWith('/games.json') || url.pathname.endsWith('/index.html'));
+        isSameOrigin && (looksLikeHtml || url.pathname.endsWith('/games.json'));
 
       if (cached && !networkFirst) return cached;
 

@@ -84,6 +84,22 @@ function ensureOffscreenCanvas(): { canvas: HTMLCanvasElement; ctx: CanvasRender
   return { canvas: offscreenCanvas, ctx: offscreenCtx };
 }
 
+/**
+ * Os núcleos do EmulatorJS rodam em WebGL. Quando o contexto não existe (navegador
+ * headless, aceleração de hardware desligada, WebView antigo), o wasm aborta com
+ * "RuntimeError: Aborted" e a tela fica presa em "Carregando núcleo". Detectamos antes
+ * de baixar o core e damos uma mensagem clara em vez de um erro opaco.
+ */
+export function webglSupported(): boolean {
+  if (typeof document === 'undefined') return false;
+  const canvas = document.createElement('canvas');
+  return Boolean(
+    canvas.getContext('webgl2') ||
+      canvas.getContext('webgl') ||
+      canvas.getContext('experimental-webgl'),
+  );
+}
+
 export function ensureWebGLPreserveBuffer(): void {
   if (typeof window === 'undefined' || window.__retroplayGlPatched) return;
   window.__retroplayGlPatched = true;
@@ -287,6 +303,13 @@ export function mountEmulator(options: {
     return () => {};
   }
 
+  if (!webglSupported()) {
+    options.onError(
+      'Este navegador não suporta WebGL, exigido pelo núcleo do emulador. Ative a aceleração de hardware ou tente outro navegador (Chrome/Edge no celular ou no PC).',
+    );
+    return () => {};
+  }
+
   let cancelled = false;
   ensureWebGLPreserveBuffer();
   installWakeLockGuard();
@@ -333,8 +356,18 @@ export function mountEmulator(options: {
   // `onReady` pode chegar por dois caminhos (evento do EmulatorJS e o polling do núcleo).
   // O flag garante um aviso só — antes o player recebia o mesmo "pronto" duas vezes.
   let settled = false;
+  let failed = false;
+  let bootWatchdog = 0;
+  const failBoot = (message: string) => {
+    if (cancelled || failed || settled) return;
+    failed = true;
+    window.clearInterval(pollIdRef.current);
+    window.clearTimeout(bootWatchdog);
+    options.onError(message);
+  };
   const markReady = () => {
     if (cancelled || settled) return;
+    window.clearTimeout(bootWatchdog);
     settled = true;
     options.onReady();
   };
@@ -384,8 +417,7 @@ export function mountEmulator(options: {
         tryLoadMirror();
         return;
       }
-      window.clearInterval(pollIdRef.current);
-      options.onError('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão.');
+      failBoot('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão e tente novamente.');
     };
     document.body.appendChild(script);
     startPolling();
@@ -393,9 +425,17 @@ export function mountEmulator(options: {
 
   tryLoadMirror();
 
+  // Se o núcleo abortar (WebGL indisponível, core corrompido, rede lenta demais), a tela
+  // ficava presa no "Carregando núcleo" sem aviso. O watchdog converte a falha em mensagem
+  // acionável; o polling do `onGameStart`/`isEmulatorReady` o cancela assim que o jogo liga.
+  bootWatchdog = window.setTimeout(() => {
+    failBoot('O núcleo do emulador não respondeu em 45 segundos. Verifique a conexão e use "Tentar novamente".');
+  }, 45_000);
+
   return () => {
     cancelled = true;
     window.clearInterval(pollIdRef.current);
+    window.clearTimeout(bootWatchdog);
     destroyEmulator();
   };
 }
