@@ -1,7 +1,8 @@
-// v8: navegações e HTML sempre validados na rede antes do cache. No Pages os bundles
-// têm hash no nome; uma navegação servida do cache antigo apontaria para JS/CSS que o
-// deploy novo já removeu, causando tela branca. O cache antigo só vira fallback offline.
-const CACHE_NAME = 'retroplay-offline-v8';
+// v9: além de navegação/HTML network-first, o próprio service-worker.js nunca entra no
+// Cache Storage. Se o script do SW fosse cacheado pela nossa própria fetch handler, o
+// update do navegador servia a versão velha para sempre e nenhum deploy novo chegava ao
+// aparelho (tela preta depois que os bundles com hash antigos saem do Pages).
+const CACHE_NAME = 'retroplay-offline-v9';
 const APP_SHELL = [
   './',
   './index.html',
@@ -94,6 +95,9 @@ self.addEventListener('fetch', (event) => {
   ) {
     return;
   }
+
+  // O script do SW sempre vem da rede; nunca pode haver uma cópia em Cache Storage.
+  if (isSameOrigin && url.pathname.endsWith('/service-worker.js')) return;
 
   event.respondWith(
     (async () => {

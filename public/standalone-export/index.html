@@ -97,5 +97,45 @@ Error generating stack: `+e.message+`
         setTimeout(check, 120);
       })();
     </script>
+    <script>
+      // Recuperação de tela preta após deploy: um service worker antigo pode entregar este
+      // HTML cujo bundle com hash já saiu do Pages. Se em 4 s o React não montou, apaga todos
+      // os SW/caches da origem e recarrega da rede uma vez (o sinal no sessionStorage impede
+      // loop). O carregamento fresco instala então o service worker atualizado.
+      (function () {
+        var FLAG = 'rp-fresh-recovery-v1';
+        setTimeout(function () {
+          if (window.__RETROPLAY_VITE_MOUNTED) return;
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) return;
+          if (sessionStorage.getItem(FLAG)) return;
+          sessionStorage.setItem(FLAG, '1');
+          var done = function () {
+            var sep = location.pathname.indexOf('?') >= 0 ? '&' : '?';
+            location.replace(location.pathname + sep + 'fresh=' + Date.now());
+          };
+          var jobs = [];
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (list) {
+                return Promise.all(
+                  list.map(function (registration) {
+                    return registration.unregister();
+                  }),
+                );
+              }),
+            );
+          }
+          if (window.caches && caches.keys) {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (key) { return caches.delete(key); }));
+              }),
+            );
+          }
+          Promise.all(jobs).then(done, done);
+        }, 4000);
+      })();
+    </script>
   </body>
 </html>
