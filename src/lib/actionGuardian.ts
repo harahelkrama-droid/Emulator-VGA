@@ -547,6 +547,14 @@ export class EscapeLadder {
   private until = 0;
   private step = 0;
   private lastStallSeen = 0;
+  /**
+   * Direção travada no instante em que REVERSE_PUSH / SWEEP começam. A direção oposta ao
+   * empurrão é medida em `v.pushDir`, que no tick seguinte reflete o próprio empurrão que
+   * acabamos de aplicar; recalcular `opposite` a cada tick invertia a direção tick sim/tick
+   * não (LEFT 159 → RIGHT 160 → LEFT 161) e a Samus vibrava no mesmo lugar (Falha 4 do
+   * playtest). Uma vez escolhida, a direção vale até o degrau vencer.
+   */
+  private committedDir: Dir | null = null;
 
   constructor(private readonly budgetTicks: number[] = [14, 20, 26, 10, 16]) {}
 
@@ -555,6 +563,7 @@ export class EscapeLadder {
     this.until = 0;
     this.step = 0;
     this.lastStallSeen = 0;
+    this.committedDir = null;
   }
 
   get active(): boolean {
@@ -574,7 +583,7 @@ export class EscapeLadder {
     tick: number,
     v: SentinelVerdict,
     roomChanged: boolean,
-    opts: { inCombat: boolean; canReadMap: boolean; capStep?: number },
+    opts: { inCombat: boolean; canReadMap: boolean; capStep?: number; preferredDir?: Dir },
   ): EscapePlan {
     // teto de degrau: durante a FUGA COM CONTADOR os dois degraus de cima (MAP_READ, BLOCK_ROOM)
     // são ativamente errados — abrir o menu queima segundos do timer e bloquear a sala no grafo
@@ -630,19 +639,27 @@ export class EscapeLadder {
     if (rung === 'MAP_READ' && !opts.canReadMap && this.step < cap) this.step = Math.min(cap, this.step + 1);
     const chosen: EscapeRung = rungs[this.step];
 
+    // O empurrão medido muda no mesmo tick em que a tecla nova entra; calcular `opposite`
+    // dentro do degrau em vez de no início fazia a direção inverter a cada tick. A primeira
+    // medida é travada em `committedDir` e segurada até o degrau vencer. Sem empurrão medido,
+    // o fallback é o lado contrário da preferência de rota atual (não um RIGHT cego, que em
+    // sala de lava leva a Samus direto para o lago).
+    const opposite = v.pushDir === 'LEFT' ? 'RIGHT' : v.pushDir === 'RIGHT' ? 'LEFT' : null;
+    const fallback: Dir = opts.preferredDir === 'LEFT' ? 'RIGHT' : opts.preferredDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
     if (this.rung === 'NONE') {
       this.rung = chosen;
       this.until = tick + this.budgetTicks[this.step];
+      this.committedDir =
+        chosen === 'REVERSE_PUSH' || chosen === 'SWEEP' ? (opposite ?? fallback) : null;
     }
 
     this.lastStallSeen = v.stallTicks;
 
-    const opposite = v.pushDir === 'LEFT' ? 'RIGHT' : v.pushDir === 'RIGHT' ? 'LEFT' : null;
     let dir: Dir | null = null;
     // BLOCK_ROOM é um handoff para o navegador: empurrar na direção oposta ao último impulso
     // não escolhe uma saída e pode ser exatamente outra tentativa contra a mesma parede.
     // A sala já foi selada pelo chamador, então ele deve seguir o alvo/porta do grafo.
-    if (this.rung === 'REVERSE_PUSH' || this.rung === 'SWEEP') dir = opposite ?? 'RIGHT';
+    if (this.rung === 'REVERSE_PUSH' || this.rung === 'SWEEP') dir = this.committedDir;
 
     if (opts.inCombat) {
       // a briga manda: medimos, não interrompemos (empurrão/inversão no meio de um Core-X é

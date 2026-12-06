@@ -21,6 +21,10 @@ const MAIN_MENU_START_CURSOR = 0;
 const MAIN_MENU_SPECIAL_CURSOR = 2;
 const EASY_DIFFICULTY_CURSOR = 1;
 const SPECIAL_VISUAL_WAIT_TICKS = 5;
+// Transição pós-Fácil: se o jogo nunca saiu do menu (roomId 0) depois de tantas amostras, a
+// sequência inicial travou no menu; em vez de ficar ociosos ~2 min (Falha 1 do playtest),
+// aceleramos com fast-forward e retomamos a confirmação pelo menu principal / arquivo.
+const AWAIT_TRANSITION_MAX_TICKS = 28;
 
 function getSampleSize() {
   if (typeof window !== 'undefined' && window.EJS_core === 'gba') return SAMPLE_GBA;
@@ -60,6 +64,8 @@ function createMetroidMenuFlow() {
     controlsExitPending: false,
     controlsExitSent: false,
     controlsReturnStage: null,
+    /** amostras (ticks) esperando roomId > 0 desde a confirmação de Fácil */
+    awaitTransitionTicks: 0,
   };
 }
 
@@ -205,9 +211,11 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     menuFlow.controlsReturnStage = null;
     if (returnStage === 'await-game-transition') {
       menuFlow.stage = 'await-game-transition';
+      menuFlow.awaitTransitionTicks = 0;
       return {
         keys: [],
-        action: 'Controles fechados após Fácil; aguardando o jogo sem reiniciar o menu',
+        fastForward: true,
+        action: 'Controles fechados após Fácil; acelerando a entrada do jogo sem reiniciar o menu',
       };
     }
     menuFlow.stage = returnStage ?? 'choose-special';
@@ -254,7 +262,23 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   }
   if (menuScreen === 1 && wram.roomId === 0) {
     if (menuFlow.stage === 'await-game-transition') {
-      return { keys: [], action: 'Menu · seleção de arquivo inesperada após iniciar; aguardando sem reiniciar a partida' };
+      menuFlow.awaitTransitionTicks += 1;
+      // Seleção de arquivo que reaparece depois de Fácil: ou é o carregamento normal (e o
+      // fast-forward encurta), ou a confirmação não pegou (e depois do teto retomamos o START
+      // do arquivo 1 em vez de ficar ~2 min parado no cursor).
+      if (menuFlow.awaitTransitionTicks >= AWAIT_TRANSITION_MAX_TICKS && wram.menuCursor === 0) {
+        menuFlow.stage = 'choose-start';
+        return {
+          keys: ['START'],
+          fastForward: true,
+          action: 'Transição sem entrada no jogo; confirmando a seleção de arquivo para retomar a partida',
+        };
+      }
+      return {
+        keys: [],
+        fastForward: true,
+        action: 'Menu · seleção de arquivo durante a transição; acelerando e aguardando roomId',
+      };
     }
     if (!['choose-save', 'choose-language'].includes(menuFlow.stage)) {
       menuFlow.stage = 'choose-language';
@@ -365,7 +389,26 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
     return { keys: ['A'], action: `Especial · ativando opção ${wram.menuCursor + 1} e verificando ON` };
   }
   if (menuFlow.stage === 'await-game-transition') {
-    return { keys: [], action: 'Fácil confirmado; aguardando o jogo iniciar sem repetir comandos de menu' };
+    menuFlow.awaitTransitionTicks += 1;
+    // Menu principal que reapareceu depois do teto: retoma em Iniciar (cursor 0) em vez de
+    // esperar a transição para sempre. Demais telas: só acelera a abertura com fast-forward.
+    if (
+      menuFlow.awaitTransitionTicks >= AWAIT_TRANSITION_MAX_TICKS &&
+      menuScreen === MENU_SCREEN_OPTIONS &&
+      wram.menuCursor === MAIN_MENU_START_CURSOR
+    ) {
+      menuFlow.stage = 'choose-start';
+      return {
+        keys: ['START'],
+        fastForward: true,
+        action: 'Transição demorou sem roomId; retomando Iniciar pelo menu principal',
+      };
+    }
+    return {
+      keys: [],
+      fastForward: true,
+      action: 'Fácil confirmado; acelerando a abertura do jogo e aguardando roomId',
+    };
   }
   if (menuScreen === MENU_SCREEN_OPTIONS) {
     if (menuFlow.stage === 'language-confirmed') menuFlow.stage = 'choose-special';
@@ -424,6 +467,7 @@ export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
       return { keys: ['UP'], action: `Selecionando dificuldade Fácil (${wram.menuCursor}/1)` };
     }
     menuFlow.stage = 'await-game-transition';
+    menuFlow.awaitTransitionTicks = 0;
     return { keys: ['A'], action: 'Menu · Fácil selecionado; confirmando e aguardando o jogo' };
   }
   if (wram.gameState <= 4 && wram.roomId === 0) {

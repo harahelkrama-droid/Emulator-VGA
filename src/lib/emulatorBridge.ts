@@ -103,6 +103,35 @@ export function ensureWebGLPreserveBuffer(): void {
   } as typeof HTMLCanvasElement.prototype.getContext;
 }
 
+let wakeLockGuardInstalled = false;
+
+/**
+ * Falha 5 do playtest headless: o núcleo do EmulatorJS chama `navigator.wakeLock.request('screen')`
+ * e, onde a permissão é negada (sem gestor de usuário, navegador headless, iframe sem
+ * permissão), a Promise rejeita sem `catch` e vira um `pageerror` "Wake Lock permission
+ * request denied". Este guarda instala uma vez e consome apenas essas rejeições/erros de
+ * Wake Lock; qualquer outra exceção continua propagando normal.
+ */
+export function installWakeLockGuard(): void {
+  if (typeof window === 'undefined' || wakeLockGuardInstalled) return;
+  wakeLockGuardInstalled = true;
+  const matchesWakeLock = (value: unknown): boolean => {
+    if (value instanceof Error) return /wake.?lock/i.test(value.message);
+    if (typeof value === 'string') return /wake.?lock/i.test(value);
+    return false;
+  };
+  window.addEventListener('unhandledrejection', (event) => {
+    if (matchesWakeLock(event.reason)) event.preventDefault();
+  });
+  window.addEventListener(
+    'error',
+    (event) => {
+      if (matchesWakeLock(event.message)) event.preventDefault();
+    },
+    true,
+  );
+}
+
 /**
  * O `<canvas>` do jogo dentro do nosso palco. O EmulatorJS cria mais de um (barra de menu, preview
  * de slot), então o critério é a maior área visível — é o mesmo canvas de onde a IA lê o quadro.
@@ -260,6 +289,7 @@ export function mountEmulator(options: {
 
   let cancelled = false;
   ensureWebGLPreserveBuffer();
+  installWakeLockGuard();
   destroyEmulator();
 
   options.mountElement.innerHTML = '<div id="emulator"></div>';
