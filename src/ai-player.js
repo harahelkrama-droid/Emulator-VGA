@@ -196,6 +196,19 @@ export function decideAutonomousInput(state, tick, direction, stalledTicks) {
   return { keys: [], action: 'Aguardando uma tela legível' };
 }
 
+/**
+ * Turbo (3×) só existe para cenas não interativas: diálogos, cutscenes e esperas
+ * de transição sem tecla. Toda seleção de menu (UP/DOWN/START/A em uma tela de
+ * menu) roda em velocidade normal (1×): com turbo a IA atropela o cursor e
+ * confirma a opção errada antes de ler a tela.
+ */
+export function menuSelectionBlocksFastForward(menuActive, observation, decision) {
+  const keys = Array.isArray(decision?.keys) ? decision.keys : [];
+  if (keys.length === 0) return false;
+  if (menuActive) return true;
+  return typeof observation?.state === 'string' && observation.state.startsWith('Menu');
+}
+
 export function decideMetroidMenuInput(wram, menuFlow, visual = {}) {
   if (!wram?.valid) return null;
   const menuScreen = getMetroidMenuScreen(wram);
@@ -716,7 +729,12 @@ export class AutonomousGamePlayer {
       }
 
       if (decision.direction) this.direction = decision.direction;
-      this.setDialogFastForward(dialogActive || decision.fastForward === true);
+      // Seleções de menu (cursor/confirmação) ficam em 1×; o turbo só sobe quando
+      // não há tecla de navegação sendo enviada.
+      const turboWanted = dialogActive || decision.fastForward === true;
+      const turboAllowed =
+        turboWanted && !menuSelectionBlocksFastForward(menuActive, observation, decision);
+      this.setDialogFastForward(turboAllowed);
       this.setInputs(decision.keys);
       window.clearTimeout(this.releaseTimer);
       if (decision.pulse) {

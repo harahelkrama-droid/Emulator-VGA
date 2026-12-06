@@ -5,6 +5,7 @@ import {
   decideAutonomousInput,
   decideMetroidMenuInput,
   describeMetroidMenuObservation,
+  menuSelectionBlocksFastForward,
   readSpecialToggleEnabled,
   shouldSendMetroidMenuInput,
 } from '../src/ai-player.js';
@@ -78,6 +79,47 @@ assert.equal(classifyAutonomousFrame(dialog2, WIDTH, HEIGHT, dialog1, 0).state, 
 const dialogDecision = decideAutonomousInput('Diálogo / caixa detectada', 5, 'RIGHT', 0);
 assert.deepEqual(dialogDecision.keys, []);
 assert.equal(dialogDecision.fastForward, true);
+
+// Regra de velocidade: toda seleção de menu (tecla de cursor/confirmação) roda em 1×;
+// o turbo (3×) fica reservado às cenas sem tecla (diálogo, cutscene, espera de transição).
+assert.equal(
+  menuSelectionBlocksFastForward(true, { state: 'Menu / tela estática' }, { keys: ['DOWN'] }),
+  true,
+);
+assert.equal(
+  menuSelectionBlocksFastForward(true, { state: 'Menu / tela estática' }, { keys: ['START'] }),
+  true,
+);
+assert.equal(
+  menuSelectionBlocksFastForward(true, { state: 'Menu / tela estática' }, { keys: [] }),
+  false,
+);
+assert.equal(
+  menuSelectionBlocksFastForward(false, { state: 'Menu / tela estática' }, { keys: ['A'] }),
+  true,
+);
+assert.equal(
+  menuSelectionBlocksFastForward(
+    false,
+    { state: 'Diálogo / caixa detectada' },
+    { keys: [], fastForward: true },
+  ),
+  false,
+);
+assert.equal(
+  menuSelectionBlocksFastForward(
+    false,
+    { state: 'Gameplay / em movimento' },
+    { keys: ['RIGHT'] },
+  ),
+  false,
+);
+const menuConfirmDecision = decideMetroidMenuInput(metroidMenu(5, 6), menuFlow());
+assert.ok(menuConfirmDecision && menuConfirmDecision.keys.length > 0);
+assert.equal(
+  menuSelectionBlocksFastForward(true, { state: 'Menu / tela estática' }, menuConfirmDecision),
+  true,
+);
 
 const gameplay1 = frame((x, y) => ((x + y) % 2 ? [210, 210, 210] : [25, 25, 25]));
 const gameplay2 = frame((x, y) => ((x + y + 1) % 2 ? [210, 210, 210] : [25, 25, 25]));

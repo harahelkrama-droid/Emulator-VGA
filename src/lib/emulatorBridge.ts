@@ -171,9 +171,10 @@ export function isEmulatorReady(): boolean {
 }
 
 /**
- * Turbo do núcleo (RetroArch/EmulatorJS). Usado só durante cutscene/briefing para o jogo
- * passar em 2,5x até o menu; fora da cutscene volta a 1x, senão a IA atropela as opções do
- * menu de idioma/dificuldade. `null` ou <=1 desliga.
+ * Turbo do núcleo (RetroArch/EmulatorJS). Usado só em cenas não interativas:
+ * diálogos/briefings e esperas de transição sem tecla. Fora disso volta a 1x —
+ * inclusive durante qualquer seleção de menu, senão a IA atropela o cursor e
+ * confirma a opção errada. `null` ou <=1 desliga.
  */
 export function setEmulatorFastForward(multiplier: number | null): void {
   const gm = getEmulatorGameManager();
