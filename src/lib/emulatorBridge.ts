@@ -37,6 +37,8 @@ declare global {
   }
 }
 
+export type BootErrorKind = 'webgl' | 'cdn' | 'timeout' | 'format' | 'unknown';
+
 export const KEYBOARD_MAP: Record<Exclude<AIKey, 'NONE'>, { key: string; code: string; keyCode: number; ejsIndex: number }> = {
   B: { key: 'x', code: 'KeyX', keyCode: 88, ejsIndex: 0 },
   Y: { key: 's', code: 'KeyS', keyCode: 83, ejsIndex: 1 },
@@ -295,17 +297,18 @@ export function mountEmulator(options: {
   gameUrl: string;
   fileName: string;
   onReady: () => void;
-  onError: (message: string) => void;
+  onError: (message: string, kind?: BootErrorKind) => void;
 }): () => void {
   const ext = options.fileName.split('.').pop()?.toLowerCase() ?? '';
   if (!['gba', 'sfc', 'smc', 'fig'].includes(ext)) {
-    options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc ou .fig.');
+    options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc ou .fig.', 'format');
     return () => {};
   }
 
   if (!webglSupported()) {
     options.onError(
       'Este navegador não suporta WebGL, exigido pelo núcleo do emulador. Ative a aceleração de hardware ou tente outro navegador (Chrome/Edge no celular ou no PC).',
+      'webgl',
     );
     return () => {};
   }
@@ -358,12 +361,12 @@ export function mountEmulator(options: {
   let settled = false;
   let failed = false;
   let bootWatchdog = 0;
-  const failBoot = (message: string) => {
+  const failBoot = (message: string, kind: BootErrorKind = 'unknown') => {
     if (cancelled || failed || settled) return;
     failed = true;
     window.clearInterval(pollIdRef.current);
     window.clearTimeout(bootWatchdog);
-    options.onError(message);
+    options.onError(message, kind);
   };
   const markReady = () => {
     if (cancelled || settled) return;
@@ -376,12 +379,13 @@ export function mountEmulator(options: {
     markReady();
   };
 
+  // Espelhos vivos: o primário serve o core; o segundo espelha o loader pelo GitHub
+  // via jsDelivr. Os antigos cdnjs (emulatorjs/3.1.0) e jsDelivr npm
+  // (emulatorjs@4.2.3/data/loader.js) respondiam 404 e foram removidos — falhar por
+  // espelho morto atrasava o boot sem oferecer fallback real.
   const EJS_MIRRORS = [
     'https://cdn.emulatorjs.org/stable/data/loader.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/emulatorjs/3.1.0/loader.js',
-    // O pacote npm `emulatorjs` foi despublicado e o layout real é `data/loader.js`, não
-    // `dist/loader.js` — a URL antiga devolvia 404 e o terceiro espelho nunca servia de nada.
-    'https://cdn.jsdelivr.net/npm/emulatorjs@4.2.3/data/loader.js',
+    'https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@main/data/loader.js',
   ];
 
   let mirrorIndex = 0;
@@ -417,7 +421,10 @@ export function mountEmulator(options: {
         tryLoadMirror();
         return;
       }
-      failBoot('Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão e tente novamente.');
+      failBoot(
+        'Falha ao carregar o runtime do EmulatorJS em todos os espelhos. Verifique sua conexão e tente novamente.',
+        'cdn',
+      );
     };
     document.body.appendChild(script);
     startPolling();
@@ -429,7 +436,10 @@ export function mountEmulator(options: {
   // ficava presa no "Carregando núcleo" sem aviso. O watchdog converte a falha em mensagem
   // acionável; o polling do `onGameStart`/`isEmulatorReady` o cancela assim que o jogo liga.
   bootWatchdog = window.setTimeout(() => {
-    failBoot('O núcleo do emulador não respondeu em 45 segundos. Verifique a conexão e use "Tentar novamente".');
+    failBoot(
+      'O núcleo do emulador não respondeu em 45 segundos. Verifique a conexão e use "Tentar novamente".',
+      'timeout',
+    );
   }, 45_000);
 
   return () => {

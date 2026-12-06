@@ -3,6 +3,7 @@ import { Download, FileArchive, FolderOpen, Gamepad2 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
 import { loadStandaloneHtml } from './lib/githubExport';
+import { buildExportCatalog } from './lib/exportCatalog';
 import { buildZipArchive, type ZipFileEntry } from './lib/zipBuilder';
 import type { GameItem } from './types/emulator';
 import { toAssetUrl } from './lib/urls';
@@ -127,25 +128,10 @@ export default function App() {
         throw new Error('games.json contém entradas inválidas; corrija o catálogo antes de exportar.');
       }
 
-      const romChecks = await Promise.all(
-        catalogGames.map(async (game) => {
-          let response = await fetch(toAssetUrl(game.file), { method: 'HEAD', cache: 'no-store' });
-          if (!response.ok) {
-            response = await fetch(toAssetUrl(game.file), {
-              headers: { Range: 'bytes=0-0' },
-              cache: 'no-store',
-            });
-            await response.body?.cancel();
-          }
-          const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-          return { game, romExists: response.ok && !contentType.includes('text/html') };
-        }),
-      );
-      const availableGames = romChecks.filter(({ romExists }) => romExists).map(({ game }) => game);
-      const missingGames = romChecks.filter(({ romExists }) => !romExists).map(({ game }) => game);
-      const noRomWarning =
-        'Nenhuma ROM foi encontrada em games/. O ZIP terá games.json vazio; inclua ROMs autorizadas em public/games/ antes de publicar.';
-      if (availableGames.length === 0 && !window.confirm(`${noRomWarning}\n\nContinuar mesmo assim?`)) return;
+      // O ZIP nunca embala ROM: a decisão do catálogo vem da embalagem, não do HEAD/GET do
+      // host atual. ROM que responde 200 no site de origem não vira entrada do ZIP (senão o
+      // pacote publicado num repositório novo quebra em 404 ao clicar no cartão).
+      const { bundled, external } = buildExportCatalog(catalogGames, { romBundled: false });
 
       const fetchZipFile = async (name: string): Promise<ZipFileEntry | null> => {
         const response = await fetch(toAssetUrl(name), { cache: 'no-store' });
@@ -158,7 +144,7 @@ export default function App() {
       }
 
       const coverPaths = Array.from(
-        new Set(availableGames.flatMap((game) => (game.cover ? [game.cover] : []))),
+        new Set(bundled.flatMap((game) => (game.cover ? [game.cover] : []))),
       );
       const fetchedCovers = await Promise.all(
         coverPaths.map(async (name) => ({ name, entry: await fetchZipFile(name) })),
@@ -170,7 +156,7 @@ export default function App() {
         entries.push(entry);
       }
 
-      const gamesForZip = availableGames.map((game) => {
+      const gamesForZip = bundled.map((game) => {
         if (!game.cover || coverEntries.has(game.cover)) return game;
         const gameWithoutCover = { ...game };
         delete gameWithoutCover.cover;
@@ -190,16 +176,15 @@ export default function App() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      const romNotice =
-        availableGames.length === 0
-          ? `${noRomWarning} `
-          : missingGames.length > 0
-            ? `${missingGames.length} jogo(s) sem ROM foram omitidos do games.json. `
-            : '';
+
+      const externalNotice =
+        external.length > 0
+          ? ` ${external.length} jogo(s) ficaram de fora: o ZIP não embala ROM — publique os arquivos de games/ em separado ou use "Abrir ROM" no navegador.`
+          : '';
       notify(
         light
-          ? `${romNotice}Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
-          : `${romNotice}Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}).`,
+          ? `${externalNotice}Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
+          : `${externalNotice}Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}); games.json com ${gamesForZip.length} jogo(s).`,
       );
     } catch (error) {
       notify((error as Error).message || 'Não foi possível gerar o pacote .zip.');
