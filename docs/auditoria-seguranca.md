@@ -189,19 +189,27 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 | `.github/workflows/checks.yml` | `permissions: contents: read` |
 | `.github/workflows/pages.yml` | nota sobre limitação de headers do Pages |
 | `README.md` | seção "Segurança e reputação do domínio" |
+| `public/games.json` | descrição do jogo identifica o conteúdo como ROM hack de fãs (transparência de categorização) |
 | `public/standalone-export/index.html` | regenerado pelo build (convenção do repo) |
 
 ---
 
 ## 6. Riscos residuais (recomendações)
 
-1. **Distribuição de ROM comercial (`public/games/Super Metroid.sfc`)** — este é o
-   maior risco REAL de categorização/bloqueio (não é falso positivo: filtros e
-   auditores classificam sites que distribuem ROMs comerciais como pirataria). O
-   `.gitignore` já ignora `*.sfc` com o aviso "não publique jogos sem autorização
-   expressa", mas este arquivo está forçado no índice. **Só mantenha se houver
-   autorização de redistribuição documentada**; caso contrário, remova-o e use o
-   fluxo "Abrir ROM" local.
+1. **ROM incluída (`public/games/Super Metroid.sfc`) — ROM hack de fãs** — o
+   mantenedor registrou que se trata de um *ROM hack* criado por fãs, **não** da ROM
+   comercial original. Isso reduz o risco de categorização como pirataria, mas dois
+   pontos permanecem: (a) filtros automatizados (FortiGuard, Umbrella, AV) não
+   diferenciam um hack de uma ROM comercial — o artefato é uma imagem `.sfc` completa
+   de SNES; (b) ROM hacks são obras derivadas do jogo base — o padrão mais
+   conservador da comunidade de ROM hacking é distribuir apenas o *patch*
+   (`.bps`/`.ips`) e gerar a ROM no cliente. Ações recomendadas:
+   - manter a identificação "ROM hack de fãs — não é a ROM comercial original"
+     visível no catálogo (`games.json`) — **já aplicado** nesta auditoria;
+   - documentar no repositório a autorização do autor do hack para redistribuição e
+     creditá-lo na descrição do jogo;
+   - no cenário mais restritivo (proxy que bloqueie qualquer `.sfc`), remover o
+     binário do índice e usar o fluxo "Abrir ROM" local.
 2. **GitHub Pages sem headers HTTP** — HSTS e `frame-ancestors` não são aplicados no
    deploy atual (limitação da plataforma). Migração para Cloudflare Pages/Netlify ou
    domínio próprio com proxy resolve com os arquivos já criados.
