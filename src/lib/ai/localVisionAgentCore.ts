@@ -92,6 +92,7 @@ import {
   type LoadoutView,
 } from '../bossCodex';
 import { detectDangerColor } from '../visionDanger';
+import { planBossDodge, isAirborneThreat } from './combatTactics';
 import { getMissionSystem, type SectorId, type MissionSystem } from '../missionSystem';
 
 function getMetroidMenuScreen(wram: MetroidWramSnapshot): number {
@@ -6323,6 +6324,13 @@ export class LocalVisionAgent {
       // atirava para a parede). Eles entrem como alvo próximo, sem pular o gate de rota.
       const countdownAir =
         wram.countdownActive && e.aiHandler !== 0 && e.dist < 170 && e.y < wram.samusY - 10;
+      // Ameaça aérea comum (drone/voador animado acima da Samus): não pode ser
+      // descartada só por estar acima e além de 136 px; entra como alvo e a mira
+      // sobe por UP no combate genérico.
+      if (isAirborneThreat(e, wram.samusY, e.dist)) {
+        e.extendedByStall = true;
+        return true;
+      }
       if (e.dist >= 136) {
         if (!stalledWithHostiles && !countdownAir) return false;
         if (!countdownAir && (e.aiHandler === 0 || e.dist >= 260)) return false;
@@ -7585,6 +7593,36 @@ export class LocalVisionAgent {
       step = awayFrom;
       wantDash = true;
     }
+
+    // Esquiva sob dano: em chefe não-fatal (Ridley do prólogo) a prioridade é
+    // sobreviver e caminhar até a porta aberta; em chefe fatal é um hop curto.
+    const dodge = planBossDodge({
+      doNotKill: d.doNotKill,
+      role: d.role,
+      movement: d.movement,
+      rangeState: d.rangeState,
+      hpPct: d.hpPct,
+      samusHpPct: wram.maxHealth > 0 ? wram.health / wram.maxHealth : 0,
+      damagedThisTick: this.samusDamagedThisTick,
+      stepIndex: this.stepIndex,
+      targetX: target.x,
+      targetY: target.y,
+      samusX: wram.samusX,
+      samusY: wram.samusY,
+      roomWidthPx: wram.roomWidthPx,
+      doors: wram.doors,
+    });
+    let dodgeReason = '';
+    if (dodge.active) {
+      dodgeReason = dodge.reason;
+      if (dodge.step) step = dodge.step;
+      if (dodge.dash) wantDash = true;
+      if (dodge.jump) {
+        wantJump = true;
+        jumpHold = 2;
+      }
+    }
+
     if (step) keys.push(step);
     if (wantDash && d.movement !== 'AIRBORNE') keys.push(dashKey);
 
@@ -7612,7 +7650,12 @@ export class LocalVisionAgent {
     }
 
     // 5) Fogo com cadência própria do plano (carregar o tiro leva ~3 ticks).
-    let wantShoot = d.mayFire && !d.doNotKill;
+    // Em chefe não-fatal (Ridley do prólogo) mísseis continuam proibidos, mas o
+    // feixe leve/carregado pode acertar o ponto fraco: é o dano que encurta a
+    // fase até a retirada scripted do chefe.
+    const lightBeam =
+      d.ammo === 'CHARGE_BEAM' || d.ammo === 'BASIC_BEAM' || d.ammo === 'SPAZER_BEAM';
+    let wantShoot = d.mayFire && (!d.doNotKill || lightBeam);
     if (d.ammo === 'CHARGE_BEAM' && wantShoot) {
       if (this.bossChargeHold < 3) {
         this.bossChargeHold += 1; // segurando o gatilho para carregar
@@ -7635,9 +7678,10 @@ export class LocalVisionAgent {
             ? 'golpe final'
             : 'atacando';
     const sceneLabel = `Combate · ${d.label} · ${roleTag}`;
-    const reason = d.rotationNote
+    const combatReason = d.rotationNote
       ? `${d.rotationNote} · ${d.windowLabel}`
       : `${d.ammoLabel} no ${d.weakPoint === 'ANY' ? 'alvo' : d.weakPoint.toLowerCase()} · ${d.windowLabel} · ${d.distance}px (dano ${d.damageDealt})`;
+    const reason = dodgeReason ? `${dodgeReason} · ${combatReason}` : combatReason;
 
     return { keys, tempo: d.tempoMs, sceneLabel, reason };
   }
@@ -7996,9 +8040,13 @@ export class LocalVisionAgent {
       keys.push(shootKey);
     }
 
-    // Pulo: chefe próximo ou inimigo muito perto -> salta para não ficar no alcance de contato
+    // Pulo: chefe próximo, inimigo muito perto, ou alvo aéreo acima na mesma
+    // faixa horizontal (drone/voador): sobe junto em vez de atirar no chão.
+    const airborneNear =
+      target.y < wram.samusY - 24 && Math.abs(target.x - wram.samusX) < 96;
     const wantsJump =
       target.dist < 52 ||
+      airborneNear ||
       (isBossEnemy && (target.y < wram.samusY - 24 || this.stepIndex % 7 === 0)) ||
       (target.dist < 36 && this.stepIndex % 5 === 0);
     if (this.nextJump(wantsJump, isBossEnemy ? 3 : 2)) {
