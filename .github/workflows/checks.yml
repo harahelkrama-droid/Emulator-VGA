@@ -8,6 +8,10 @@ on:
   push:
     branches: [main]
 
+# Princípio do menor privilégio para o token do workflow: só leitura do código.
+permissions:
+  contents: read
+
 jobs:
   suites:
     runs-on: ubuntu-latest

@@ -110,6 +110,13 @@ export default function App() {
     try {
       const staticFiles = [
         'atualizacoes.html',
+        // Páginas institucionais e arquivos de transparência: o pacote exportado para o
+        // GitHub Pages precisa chegar completo (filtros web verificam estes documentos).
+        'privacidade.html',
+        'termos.html',
+        'contato.html',
+        'robots.txt',
+        'sitemap.xml',
         'manifest.webmanifest',
         'service-worker.js',
         'app-icon.svg',
@@ -386,6 +393,37 @@ export default function App() {
             </button>
           </div>
         </section>
+
+        {/* Rodapé institucional: links visíveis para as páginas de transparência
+            (Política de Privacidade, Termos, Contato) — sinais de legitimidade para
+            usuários e para robôs de categorização de filtros web. */}
+        <footer className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[#24314a] pt-6 text-xs text-[#94a3bf]">
+          <p>
+            © {new Date().getFullYear()} RetroPlay — Emulador com IA local. Projeto de código aberto.
+          </p>
+          <nav className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <a href="./privacidade.html" className="transition-colors hover:text-[#6ee7b7]">
+              Política de Privacidade
+            </a>
+            <a href="./termos.html" className="transition-colors hover:text-[#6ee7b7]">
+              Termos de Uso
+            </a>
+            <a href="./contato.html" className="transition-colors hover:text-[#6ee7b7]">
+              Contato
+            </a>
+            <a href="./atualizacoes.html" className="transition-colors hover:text-[#6ee7b7]">
+              Atualizações
+            </a>
+            <a
+              href="https://github.com/harahelkrama-droid/Emulator-VGA"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="transition-colors hover:text-[#6ee7b7]"
+            >
+              Código-fonte
+            </a>
+          </nav>
+        </footer>
       </div>
 
       <GameDetailModal

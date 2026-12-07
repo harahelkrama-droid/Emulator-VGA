@@ -36,6 +36,12 @@ jobs:
         run: npm run build
       - name: Add .nojekyll
         run: touch dist/.nojekyll
+      # NOTA DE SEGURANÇA/REPUTAÇÃO: o GitHub Pages NÃO permite cabeçalhos HTTP
+      # customizados (HSTS, CSP, X-Frame-Options etc.). Por isso o projeto mantém:
+      #   1) CSP via <meta http-equiv> no index.html (válido no Pages);
+      #   2) public/_headers + vercel.json + netlify.toml para provedores com headers;
+      #   3) robots.txt, sitemap.xml e páginas institucionais em public/.
+      # Detalhes em docs/auditoria-seguranca.md.
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
