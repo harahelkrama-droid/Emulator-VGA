@@ -1,0 +1,19 @@
+# Dependabot: mantém as dependências e as actions atualizadas com PRs revisáveis.
+# Projeto client-side sem servidor — atualizações graduais evitam tanto CVEs
+# pendentes quanto a "morte por abandono" que faz auditores desconfiarem do site.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies

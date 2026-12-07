@@ -10,6 +10,19 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      // Endurece a CSP no BUILD (não no dev): o app publicado não tem nenhum
+      // <script> inline (eles foram para public/boot-guard.js), então o
+      // 'unsafe-inline' do script-src pode sair da <meta> de CSP. O dev server
+      // mantém a meta original porque o Vite injeta scripts inline (React
+      // Refresh) que precisam dele. Os exports standalone removem a meta
+      // inteira (vite.config.standalone.ts) — eles são 100% inline por design.
+      {
+        name: 'security-meta-csp-tighten',
+        apply: 'build',
+        transformIndexHtml(html: string) {
+          return html.replace(/(content="[^"]*?script-src 'self') 'unsafe-inline'/, '$1');
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

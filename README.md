@@ -34,7 +34,7 @@ O repositório mantém cabeçalhos de segurança HTTP (`Strict-Transport-Securit
 Pages (que não suporta headers customizados). Há também `robots.txt`, `sitemap.xml`
 e páginas institucionais visíveis — Política de Privacidade, Termos de Uso e
 Contato — além de `SECURITY.md` para divulgação responsável de vulnerabilidades.
-A auditoria completa está em [`docs/auditoria-seguranca.md`](docs/auditoria-seguranca.md).
+A auditoria completa está em [`docs/auditoria-seguranca.md`](docs/auditoria-seguranca.md). A CSP do app é endurecida (`script-src` sem `'unsafe-inline'` — os scripts de bootstrap estão em `public/boot-guard.js`), e o comando `npm run check:security` valida no build todos esses sinais (headers, CSP, robots/sitemap e páginas institucionais).
 
 ## Cuidado importante ao publicar no GitHub Pages
 

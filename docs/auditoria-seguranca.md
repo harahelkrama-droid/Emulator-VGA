@@ -35,11 +35,18 @@ reais remanescentes.
 - **`.github/workflows/checks.yml`** (editado) — `permissions: contents: read` (menor privilégio).
 - **`.github/workflows/pages.yml`** (editado) — comentário documentando a limitação do Pages.
 
-### Política CSP (a mesma em todos os pontos)
+### Política CSP (duas variantes, após o endurecimento)
+
+**Principal — app (`index.html`) e páginas estáticas/institucionais**, com
+`script-src` **SEM** `'unsafe-inline'`: os scripts inline de bootstrap/recovery
+foram extraídos para `public/boot-guard.js`, e o plugin
+`security-meta-csp-tighten` (vite.config.ts) remove o `'unsafe-inline'` da meta
+no build. As páginas sem nenhum script (privacidade, termos, contato,
+atualizações) fecham ainda mais: `script-src 'none'`.
 
 ```
 default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self';
-script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:
+script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:
   https://cdn.emulatorjs.org https://cdn.jsdelivr.net;
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
 font-src 'self' data: https://fonts.gstatic.com;
@@ -49,16 +56,23 @@ connect-src 'self' data: blob: https://cdn.emulatorjs.org https://cdn.jsdelivr.n
 worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; manifest-src 'self'
 ```
 
-Justificativa das aberturas (todas necessárias ao funcionamento):
+**Rotas standalone** (`/standalone.html`, `/standalone-export/*`) — recebem uma
+CSP própria (header dedicado em cada provedor + meta no `standalone.html`) que
+mantém `'unsafe-inline'` no `script-src`: essas rotas são 100% JS inline por
+design (cópia leve e export single-file). O export `standalone-export/index.html`
+não carrega meta de CSP nenhuma (o `vite.config.standalone.ts` a remove).
 
-- `cdn.emulatorjs.org` / `cdn.jsdelivr.net` — núcleo do emulador (WASM) carregado em runtime;
+Justificativa das aberturas remanescentes (todas necessárias ao funcionamento):
+
+- `cdn.emulatorjs.org` / `cdn.jsdelivr.net` — núcleo do emulador (WASM) carregado
+  em runtime (o espelho jsDelivr está com o commit **fixado em SHA** — cadeia de
+  suprimentos determinística);
 - `fonts.googleapis.com` / `fonts.gstatic.com` — fontes do site;
 - `blob:`/`data:` — ROMs locais via `URL.createObjectURL`, capas e worklets do emulador;
 - `generativelanguage.googleapis.com` — IA externa opcional (chave do usuário);
 - `http://127.0.0.1:11434` — Ollama local opcional (loopback, nunca sai do aparelho);
-- `wasm-unsafe-eval` — instanciação WebAssembly dos núcleos; `unsafe-inline`/`unsafe-eval` —
-  scripts inline de bootstrap/recovery do `index.html` e glue dos núcleos Emscripten
-  (ver §2 para a recomendação de evolução).
+- `wasm-unsafe-eval` — instanciação WebAssembly dos núcleos; `unsafe-eval` —
+  glue dos núcleos Emscripten (única abertura de script que permanece no app).
 
 > **Limite do GitHub Pages:** sem headers HTTP não há HSTS nem `frame-ancestors` no
 > deploy atual. Se a reputação do domínio for crítica, considere apontar o deploy
@@ -75,7 +89,9 @@ Justificativa das aberturas (todas necessárias ao funcionamento):
   `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `@tailwindcss/vite`,
   `tailwindcss`, `lucide-react`, `typescript`, `tsx`, `@types/*`, `vite-plugin-singlefile`.
 - Nenhum pacote abandonado/suspeito, nenhum `postinstall` de terceiros, nenhuma
-  dependência de git/URL. CI usa `npm ci` (lockfile obrigatório).
+  dependência de git/URL. CI usa `npm ci` (lockfile obrigatório). **`npm audit`:
+  0 vulnerabilidades** (produção e dev, em 07/12/2026). Dependabot configurado
+  (`.github/dependabot.yml`) para manter npm e actions atualizados.
 - **Nenhuma chave de API, token ou segredo no código** (varredura por `api_key`,
   `AIza`, `Bearer`, `sk-` etc. — nenhum achado; a chave do Gemini é informada
   pelo usuário em runtime).
@@ -175,17 +191,25 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 | `public/contato.html` | Contato e divulgação responsável |
 | `SECURITY.md` | política de segurança do repositório |
 | `docs/auditoria-seguranca.md` | este relatório |
+| `public/boot-guard.js` | scripts inline do `index.html` extraídos (fallback + recovery) — permite CSP sem `'unsafe-inline'` |
+| `scripts/checkSecurityPosture.mjs` | guard de regressão: valida no build/CI todos os sinais desta auditoria (22 asserções) |
+| `.github/dependabot.yml` | atualização automática de dependências npm e GitHub Actions |
 
 ### Modificados
 
 | Arquivo | Mudança |
 |---|---|
-| `index.html` | CSP via meta, referrer, robots, canonical, og:url/site_name/locale |
+| `index.html` | CSP via meta endurecida no build (sem `'unsafe-inline'` no script-src), referrer, robots, canonical, og:url/site_name/locale; scripts inline → `boot-guard.js` |
 | `src/App.tsx` | rodapé com links institucionais; páginas novas no ZIP de exportação |
-| `public/service-worker.js` | cache v10 com as páginas institucionais |
-| `public/atualizacoes.html` | meta description/referrer/robots + links no rodapé |
-| `public/standalone.html` | meta description/referrer/robots |
-| `vite.config.standalone.ts` | strip do `<link rel="canonical">` no bundle standalone |
+| `src/lib/emulatorBridge.ts` | espelho jsDelivr do loader com commit fixado em SHA |
+| `scripts/checkMirrors.mjs` | espelho jsDelivr espelhado com o mesmo SHA fixado |
+| `public/service-worker.js` | cache v11 com as páginas institucionais e o `boot-guard.js` |
+| `public/atualizacoes.html` | meta description/referrer/robots + CSP `script-src 'none'` + links no rodapé |
+| `public/standalone.html` | meta description/referrer/robots + CSP completa (rota inline) |
+| `public/privacidade.html`, `termos.html`, `contato.html` | CSP `script-src 'none'` (páginas sem script) |
+| `vite.config.ts` | plugin `security-meta-csp-tighten` (remove `'unsafe-inline'` da meta no build) |
+| `vite.config.standalone.ts` | strip do `<link rel="canonical">` e da meta de CSP no export; embute o `boot-guard.js` |
+| `package.json` | `check:security` + guard de postura no fim da cadeia de build |
 | `.github/workflows/checks.yml` | `permissions: contents: read` |
 | `.github/workflows/pages.yml` | nota sobre limitação de headers do Pages |
 | `README.md` | seção "Segurança e reputação do domínio" |
@@ -213,13 +237,18 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 2. **GitHub Pages sem headers HTTP** — HSTS e `frame-ancestors` não são aplicados no
    deploy atual (limitação da plataforma). Migração para Cloudflare Pages/Netlify ou
    domínio próprio com proxy resolve com os arquivos já criados.
-3. **CDN do EmulatorJS em runtime** — self-host futuro do `loader.js` e dos núcleos.
+3. **CDN do EmulatorJS em runtime** — self-host futuro do `loader.js` e dos
+   núcleos. Parcialmente mitigado: o espelho de fallback do jsDelivr está com o
+   commit fixado em SHA (sem `@main` mutável).
 4. **Bundle standalone minificado** — fora do robots.txt; mover para fora de `public/`
    se um filtro inspecionar e bloquear essa rota.
-5. **CSP com `unsafe-inline`/`unsafe-eval`** — necessário hoje pelos scripts inline e
-   pelos núcleos; evolução: extrair os inline scripts para arquivos externos e usar
-   hashes/nãoces no CSP.
-6. **`@main` mutável no espelho jsDelivr** — fixar SHA/tag quando houver release.
+5. **`unsafe-eval` na CSP** — permanece por causa do glue Emscripten dos núcleos;
+   o `'unsafe-inline'` do `script-src` já foi **eliminado** do app e das páginas
+   estáticas (scripts externos em `boot-guard.js`; rotas standalone com política
+   dedicada). Evolução futura: CSP com hashes/não-ces e self-host dos núcleos.
+6. ~~**`@main` mutável no espelho jsDelivr**~~ — **resolvido**: SHA
+   `2f5a156222ea6d2bbd4b49f4305ee8396a28d65e` fixado em `emulatorBridge.ts` e
+   `checkMirrors.mjs`.
 
 Com as correções desta auditoria, o site apresenta o perfil esperado de um projeto
 legítimo: headers de segurança (onde o provedor permite), CSP, robots/sitemap,

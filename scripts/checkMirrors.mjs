@@ -5,7 +5,9 @@
  */
 const MIRRORS = [
   'https://cdn.emulatorjs.org/stable/data/loader.js',
-  'https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@main/data/loader.js',
+  // SHA fixado (cadeia de suprimentos determinística); atualize junto com
+  // src/lib/emulatorBridge.ts quando houver nova versão validada do loader.
+  'https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@2f5a156222ea6d2bbd4b49f4305ee8396a28d65e/data/loader.js',
 ];
 
 let failed = 0;

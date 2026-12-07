@@ -381,12 +381,14 @@ export function mountEmulator(options: {
   };
 
   // Espelhos vivos: o primário serve o core; o segundo espelha o loader pelo GitHub
-  // via jsDelivr. Os antigos cdnjs (emulatorjs/3.1.0) e jsDelivr npm
+  // via jsDelivr, com o commit FIXADO (cadeia de suprimentos determinística — nada de
+  // `@main` mutável; atualize o SHA junto com o cache do service worker).
+  // Os antigos cdnjs (emulatorjs/3.1.0) e jsDelivr npm
   // (emulatorjs@4.2.3/data/loader.js) respondiam 404 e foram removidos — falhar por
   // espelho morto atrasava o boot sem oferecer fallback real.
   const EJS_MIRRORS = [
     'https://cdn.emulatorjs.org/stable/data/loader.js',
-    'https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@main/data/loader.js',
+    'https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@2f5a156222ea6d2bbd4b49f4305ee8396a28d65e/data/loader.js',
   ];
 
   let mirrorIndex = 0;
