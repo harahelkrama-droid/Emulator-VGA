@@ -11,7 +11,9 @@ export default async (env: ConfigEnv) => {
       {
         name: 'standalone-drop-external-shell-links',
         transformIndexHtml(html: string) {
-          return html.replace(/<link\b(?=[^>]*(?:fonts\.googleapis|fonts\.gstatic|app-icon\.svg|rel=["']manifest["']))[^>]*>/gi, '');
+          // rel="canonical" também sai: o checkStandaloneBundle exige que o arquivo
+          // exportado não tenha NENHUM <link href> sobrando (dependência externa/local).
+          return html.replace(/<link\b(?=[^>]*(?:fonts\.googleapis|fonts\.gstatic|app-icon\.svg|rel=["']manifest["']|rel=["']canonical["']))[^>]*>/gi, '');
         },
       },
       viteSingleFile(),

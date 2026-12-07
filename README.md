@@ -25,6 +25,17 @@ Node **22** (ou ≥ 20.19): o Vite 8 e o `@vitejs/plugin-react` 6 exigem `^20.19
 O CI (`.github/workflows/checks.yml`) roda `tsc`, `check:all`, `build` e `check:standalone`; o
 `pages.yml` publica a pasta `dist/` com `npm ci`.
 
+## Segurança e reputação do domínio
+
+O repositório mantém cabeçalhos de segurança HTTP (`Strict-Transport-Security`,
+`X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`,
+`Referrer-Policy`, `Permissions-Policy`) em `vercel.json`, `netlify.toml` e
+`public/_headers`, com CSP via `<meta>` no `index.html` como cobertura no GitHub
+Pages (que não suporta headers customizados). Há também `robots.txt`, `sitemap.xml`
+e páginas institucionais visíveis — Política de Privacidade, Termos de Uso e
+Contato — além de `SECURITY.md` para divulgação responsável de vulnerabilidades.
+A auditoria completa está em [`docs/auditoria-seguranca.md`](docs/auditoria-seguranca.md).
+
 ## Cuidado importante ao publicar no GitHub Pages
 
 1. O `.gitignore` ignora arquivos `*.gba`, `*.sfc` e `*.smc` por padrão para evitar envio acidental de ROMs sem autorização.
