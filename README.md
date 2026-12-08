@@ -1,14 +1,14 @@
 # RetroPlay (`harahelkrama-droid/Emulator-VGA`)
 
-## Saves na nuvem por conta
+## Saves locais no navegador
 
-Save states podem ser sincronizados entre dispositivos usando contas protegidas por email e senha. Configure Firebase Authentication e Cloud Storage seguindo [o guia de saves na nuvem](docs/cloud-saves.md). Sem a configuração do serviço, os saves online ficam desativados.
+Os save states ficam armazenados localmente no IndexedDB do navegador, sem conta Firebase, cobrança ou sincronização automática. Eles ficam disponíveis no mesmo perfil e endereço do site; limpar os dados do navegador ou trocar de dispositivo pode removê-los.
 
 Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo** com **IA local integrada sem necessidade de API**, leitura de memória WRAM em tempo real, filtragem de objetos estáticos do cenário, análise de peças de armadura/habilidades e controle de reset de energia.
 
 ## Estrutura do projeto
 
-- `index.html` / `src/` — aplicação React + Vite completa (biblioteca, player EmulatorJS, saves privados na nuvem, IA local e exportador de `index.html` único para GitHub Pages).
+- `index.html` / `src/` — aplicação React + Vite completa (biblioteca, player EmulatorJS, save states locais no IndexedDB, IA local e exportador de `index.html` único para GitHub Pages).
 - `public/atualizacoes.html` — notas de versão e roadmap.
 - `public/games.json` — catálogo lido pela biblioteca.
 - `public/games/` — ROMs autorizadas incluídas no repositório, quando permitido.

@@ -8,12 +8,11 @@ import {
   FolderOpen,
   Gamepad2,
   Keyboard,
+  Save,
   Sparkles,
 } from 'lucide-react';
 import { EmulatorPlayer } from './components/EmulatorPlayer';
 import { GameDetailModal } from './components/GameDetailModal';
-import { SaveAccountPanel } from './components/SaveAccountPanel';
-import { useSaveAccount } from './hooks/useSaveAccount';
 import { loadStandaloneHtml } from './lib/githubExport';
 import { buildExportCatalog } from './lib/exportCatalog';
 import { buildZipArchive, type ZipFileEntry } from './lib/zipBuilder';
@@ -51,7 +50,6 @@ export default function App() {
   const [activeGame, setActiveGame] = useState<GameItem | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<'library' | 'player' | 'export'>('library');
-  const saveAccount = useSaveAccount();
 
   const notify = (msg: string) => {
     setToastMsg(msg);
@@ -296,14 +294,13 @@ export default function App() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
-            <SaveAccountPanel
-              account={saveAccount.account}
-              status={saveAccount.status}
-              accountError={saveAccount.error}
-              onSignIn={saveAccount.signIn}
-              onSignUp={saveAccount.signUp}
-              onSignOut={saveAccount.signOut}
-            />
+            <div
+              title="Os save states ficam armazenados neste navegador e não são sincronizados com outros dispositivos."
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.035] px-3 text-xs font-semibold text-[#d3dbe6]"
+            >
+              <Save className="h-4 w-4 text-[#9af2d7]" />
+              <span className="hidden sm:inline">Saves locais</span>
+            </div>
             <label className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-full border border-[#8df3d0]/25 bg-[#8df3d0]/10 px-4 py-2 text-xs font-bold text-[#a6f4dc] whitespace-nowrap transition-colors hover:border-[#8df3d0]/50 hover:bg-[#8df3d0]/15">
               <FolderOpen className="h-4 w-4" />
               Abrir ROM
@@ -531,7 +528,6 @@ export default function App() {
         {activeGame && (
           <EmulatorPlayer
             game={activeGame}
-            account={saveAccount.account}
             onClose={() => {
               releaseLocalRom(activeGame);
               setActiveGame(null);
