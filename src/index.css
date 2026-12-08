@@ -60,6 +60,17 @@
   aspect-ratio: 4 / 3;
 }
 
+.fs-pseudo-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 50 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+}
+
 @media (min-width: 640px) {
   .emulator-screen {
     width: min(100%, 93.333dvh);

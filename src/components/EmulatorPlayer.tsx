@@ -80,6 +80,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [bootError, setBootError] = useState<{ message: string; kind: BootErrorKind } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
@@ -101,6 +102,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   }, []);
   const {
     slots,
+    slotsStatus,
     pendingOverwriteSlot,
     setPendingOverwriteSlot,
     refreshSlots,
@@ -237,9 +239,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
   useEffect(() => {
     const syncLayout = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsFullscreen(Boolean(document.fullscreenElement) || isPseudoFullscreen);
       setIsPortraitViewport(window.innerHeight > window.innerWidth);
     };
+    syncLayout();
     document.addEventListener('fullscreenchange', syncLayout);
     window.addEventListener('resize', syncLayout);
     window.addEventListener('orientationchange', syncLayout);
@@ -248,7 +251,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       window.removeEventListener('resize', syncLayout);
       window.removeEventListener('orientationchange', syncLayout);
     };
-  }, []);
+  }, [isPseudoFullscreen]);
+
+  useEffect(() => {
+    if (!isPseudoFullscreen) return;
+    const exitOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsPseudoFullscreen(false);
+    };
+    window.addEventListener('keydown', exitOnEscape);
+    return () => window.removeEventListener('keydown', exitOnEscape);
+  }, [isPseudoFullscreen]);
 
   useEffect(() => {
     resetSnesRomHeader();
@@ -355,17 +367,29 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     const element = screenWrapRef.current;
     if (!element || document.fullscreenElement) return;
     try {
-      await element.requestFullscreen?.();
+      if (typeof element.requestFullscreen !== 'function') {
+        setIsPseudoFullscreen(true);
+        onNotify('Tela cheia nativa indisponível; usando modo tela cheia compatível.');
+        return;
+      }
+      await element.requestFullscreen();
       const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> } | undefined;
-      await orientation?.lock?.('landscape');
+      try {
+        await orientation?.lock?.('landscape');
+      } catch {
+        // A trava de orientação não é necessária para entrar em tela cheia.
+      }
     } catch {
-      // Fullscreen e orientação são opcionais em navegadores que não os suportam.
+      setIsPseudoFullscreen(true);
+      onNotify('Não foi possível abrir a tela cheia nativa; usando modo tela cheia compatível.');
     }
   };
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
+    } else if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
     } else {
       void enterFullscreen();
     }
@@ -481,6 +505,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div
           ref={screenWrapRef}
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
+            isPseudoFullscreen ? 'fs-pseudo-fullscreen' : ''
+          } ${
             isFullscreen || aiActive ? 'fs-clean-controls' : ''
           } ${
             isFullscreen
@@ -499,6 +525,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }
           />
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="absolute left-2 top-2 z-30 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/25 bg-black/75 px-3 text-xs font-bold text-white shadow-lg"
+            >
+              <X className="h-4 w-4" />
+              Sair da tela cheia
+            </button>
+          )}
           {showTouchPad && !aiActive && isFullscreen && <TouchControls overlay />}
           {aiActive && (
             <button
@@ -549,7 +585,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             Save States locais
           </div>
           <p className="mt-0.5 text-xs text-[#94a3bf]">
-            Slot 1 {slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 {slots[1].savedAt ? 'salvo' : 'vazio'} · neste navegador
+            {slotsStatus === 'checking'
+              ? 'Verificando saves neste navegador…'
+              : slotsStatus === 'error'
+                ? 'Não foi possível verificar os saves neste navegador.'
+                : `Slot 1 ${slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 ${slots[1].savedAt ? 'salvo' : 'vazio'} · neste navegador`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -568,7 +608,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`load-${slot}`}
               type="button"
-              disabled={!ready || !slots[slot - 1].savedAt}
+              disabled={!ready || (slotsStatus === 'ready' && !slots[slot - 1].savedAt) || slotsStatus === 'checking'}
               onClick={() => {
                 void loadSlot(slot);
               }}
