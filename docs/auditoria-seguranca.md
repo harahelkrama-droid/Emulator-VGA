@@ -45,6 +45,8 @@ style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
 font-src 'self' data: https://fonts.gstatic.com;
 img-src 'self' data: blob:; media-src 'self' data: blob:;
 connect-src 'self' data: blob: https://cdn.emulatorjs.org https://cdn.jsdelivr.net
+  https://identitytoolkit.googleapis.com https://securetoken.googleapis.com
+  https://firebasestorage.googleapis.com https://*.firebasestorage.app
   https://generativelanguage.googleapis.com http://127.0.0.1:11434;
 worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; manifest-src 'self'
 ```
@@ -52,6 +54,7 @@ worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; manifes
 Justificativa das aberturas (todas necessárias ao funcionamento):
 
 - `cdn.emulatorjs.org` / `cdn.jsdelivr.net` — núcleo do emulador (WASM) carregado em runtime;
+- endpoints Identity Toolkit, Secure Token e Firebase Storage — login e sincronização de saves;
 - `fonts.googleapis.com` / `fonts.gstatic.com` — fontes do site;
 - `blob:`/`data:` — ROMs locais via `URL.createObjectURL`, capas e worklets do emulador;
 - `generativelanguage.googleapis.com` — IA externa opcional (chave do usuário);
