@@ -22,6 +22,12 @@ function isGameItem(value: unknown): value is GameItem {
   );
 }
 
+function releaseLocalRom(game: GameItem | null) {
+  if (game?.isLocalBlob && game.file.startsWith('blob:')) {
+    URL.revokeObjectURL(game.file);
+  }
+}
+
 export default function App() {
   const [games, setGames] = useState<GameItem[]>([]);
   const [loadingGames, setLoadingGames] = useState(true);
@@ -58,6 +64,7 @@ export default function App() {
       notify('Formato inválido. Selecione um arquivo .gba, .sfc, .smc ou .fig.');
       return;
     }
+    releaseLocalRom(activeGame);
     const blobUrl = URL.createObjectURL(file);
     const localItem: GameItem = {
       title: file.name.replace(/\.[^.]+$/, ''),
@@ -76,6 +83,7 @@ export default function App() {
   };
 
   const handleStartGame = (game: GameItem) => {
+    releaseLocalRom(activeGame);
     setModalGame(null);
     setActiveGame(game);
     setActiveSection('player');
@@ -356,6 +364,7 @@ export default function App() {
           <EmulatorPlayer
             game={activeGame}
             onClose={() => {
+              releaseLocalRom(activeGame);
               setActiveGame(null);
               setActiveSection('library');
             }}

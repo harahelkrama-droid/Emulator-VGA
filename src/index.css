@@ -55,8 +55,8 @@
 }
 
 .emulator-screen {
-  width: min(100%, 77.333dvh);
-  max-height: 58dvh;
+  width: min(100%, 104dvh);
+  max-height: 78dvh;
   aspect-ratio: 4 / 3;
 }
 
@@ -73,8 +73,8 @@
 
 @media (min-width: 640px) {
   .emulator-screen {
-    width: min(100%, 93.333dvh);
-    max-height: 70dvh;
+    width: min(100%, 104dvh);
+    max-height: 80dvh;
   }
 }
 

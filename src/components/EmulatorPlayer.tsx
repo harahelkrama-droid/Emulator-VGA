@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Cpu, Gamepad2, Maximize2, Power, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Copy,
+  Cpu,
+  Gamepad2,
+  LoaderCircle,
+  Maximize2,
+  Power,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AutonomousGamePlayer } from '../ai-player.js';
 import {
   mountEmulator,
@@ -296,19 +308,9 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   useEffect(() => {
     setReady(false);
     setBootError(null);
-    setFootMessage('Inicializando núcleo do emulador…');
+    setFootMessage('Preparando o carregamento do jogo…');
     void refreshSlots();
     if (!mountRef.current) return;
-    // Cada ROM local vira um blob de 4 MB que ficava vivo para sempre (a URL nunca era revogada).
-    const revokeOnExit = () => {
-      if (game.isLocalBlob && game.file.startsWith('blob:')) {
-        try {
-          URL.revokeObjectURL(game.file);
-        } catch {
-          // ignorado: a URL pode já ter sido revogada
-        }
-      }
-    };
 
     let disposed = false;
     let cleanupEmulator: (() => void) | null = null;
@@ -316,23 +318,35 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
     const boot = async () => {
       if (!game.isLocalBlob) {
+        setFootMessage('Verificando o arquivo do jogo…');
         try {
           const response = await fetch(targetUrl, { method: 'HEAD', cache: 'no-store' });
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (response.status === 404 || contentType.includes('text/html')) {
+          const headUnsupported = response.status === 405 || response.status === 501;
+          if (
+            response.status === 404 ||
+            (!response.ok && !headUnsupported) ||
+            contentType.includes('text/html') ||
+            response.headers.get('content-length') === '0'
+          ) {
             if (!disposed) {
-              const message = `ROM não encontrada (${game.file}). Envie o arquivo para public/games/ ou clique em "Abrir ROM".`;
+              const message =
+                response.status === 404 || contentType.includes('text/html')
+                  ? `O arquivo do jogo não foi encontrado (${game.file}). Verifique o catálogo ou selecione a ROM no aparelho.`
+                  : `Não foi possível acessar a ROM (${game.file}, HTTP ${response.status}).`;
               setFootMessage(message);
+              setBootError({ message, kind: 'format' });
               onNotify(message);
             }
             return;
           }
         } catch {
-          // Continua o boot quando o servidor ou o navegador não aceita HEAD.
+          if (!disposed) setFootMessage('Não foi possível verificar a ROM; tentando iniciar o núcleo…');
         }
       }
 
       if (disposed || !mountRef.current) return;
+      setFootMessage('Carregando o núcleo e iniciando o jogo…');
       cleanupEmulator = mountEmulator({
         mountElement: mountRef.current,
         gameUrl: targetUrl,
@@ -341,7 +355,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           if (disposed) return;
           setReady(true);
           setBootError(null);
-          setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)');
+          setFootMessage('Jogo pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)');
         },
         onError: (message, kind) => {
           if (disposed) return;
@@ -359,7 +373,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       disposed = true;
       stopAI();
       cleanupEmulator?.();
-      revokeOnExit();
     };
   }, [game.file, retryKey]);
 
@@ -451,12 +464,15 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       id="active-player"
       className="mt-8 overflow-hidden rounded-2xl border border-[#24314a] bg-[#111827] shadow-xl"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#24314a] px-4 py-3 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#24314a] bg-[#111827] px-4 py-3.5 sm:px-5">
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
-          <p className="text-xs text-[#94a3bf]">
-            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
-            {ready ? 'Núcleo ativo' : bootError ? 'Falha ao iniciar o núcleo' : 'Carregando núcleo'}
+          <p className="mt-0.5 flex items-center gap-2 text-xs text-[#94a3bf]">
+            {isGba ? 'Game Boy Advance' : 'Super Nintendo'}
+            <span aria-hidden="true">·</span>
+            <span className={ready ? 'text-[#6ee7b7]' : bootError ? 'text-red-300' : 'text-amber-300'}>
+              {ready ? 'Pronto para jogar' : bootError ? 'Falha ao carregar' : 'Iniciando jogo…'}
+            </span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -472,16 +488,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
           </button>
-          {bootError && !ready && bootError.kind !== 'webgl' && (
-            <button
-              type="button"
-              onClick={retryBoot}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/60 bg-[#6ee7b7]/15 px-3 text-xs font-semibold text-[#6ee7b7] hover:bg-[#6ee7b7]/25"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Tentar novamente
-            </button>
-          )}
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -501,7 +507,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
       </div>
 
-      <div className="flex justify-center bg-[#050811] p-2 sm:p-4">
+      <div className="flex justify-center bg-[#070b14] p-2 sm:p-5">
         <div
           ref={screenWrapRef}
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
@@ -525,6 +531,47 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }
           />
+          {!ready && (
+            <div
+              role={bootError ? 'alert' : 'status'}
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#050811]/95 px-6 py-8 text-center"
+            >
+              {bootError ? (
+                <>
+                  <AlertCircle className="h-10 w-10 text-red-300" />
+                  <h3 className="mt-4 text-lg font-bold text-[#eef3fb]">Não foi possível iniciar o jogo</h3>
+                  <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#b8c5dc]">{bootError.message}</p>
+                  <button
+                    type="button"
+                    onClick={retryBoot}
+                    className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#6ee7b7] px-4 text-sm font-bold text-[#07151a] hover:brightness-105"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Tentar novamente
+                  </button>
+                  {bootError.kind === 'webgl' && (
+                    <a
+                      href="https://get.webgl.org/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 text-xs font-semibold text-[#6ee7b7] underline underline-offset-4"
+                    >
+                      Testar suporte a WebGL
+                    </a>
+                  )}
+                </>
+              ) : (
+                <>
+                  <LoaderCircle className="h-10 w-10 animate-spin text-[#6ee7b7]" />
+                  <h3 className="mt-4 text-lg font-bold text-[#eef3fb]">Preparando {game.title}</h3>
+                  <p className="mt-2 max-w-lg text-sm text-[#b8c5dc]">{footMessage}</p>
+                  <p className="mt-1 text-xs text-[#71819d]">
+                    O primeiro carregamento pode levar alguns segundos.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
           {isFullscreen && (
             <button
               type="button"
