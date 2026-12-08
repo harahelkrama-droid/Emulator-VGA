@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090e1a">
+  <meta name="description" content="Política de Privacidade do RetroPlay: saiba exatamente quais dados são processados no seu navegador, o que nunca é coletado e como funciona a IA local sem API.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="robots" content="index, follow">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./app-icon.svg">
+  <title>Política de Privacidade — RetroPlay</title>
+  <style>
+    :root{--bg:#090e1a;--panel:#111827;--line:#24314a;--text:#eef3fb;--muted:#94a3bf;--mint:#6ee7b7;--violet:#9c8cff}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -25%,#1b2944 0,transparent 58%),var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+    .wrap{max-width:900px;margin:auto;padding:24px 18px 56px}
+    .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:36px}
+    .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);font-weight:800;font-size:19px}
+    .logo{width:36px;height:36px;border-radius:10px;background:var(--mint);display:grid;place-items:center;color:#07151a;font-size:17px;font-weight:900}
+    .nav-btn{border:1px solid var(--line);border-radius:10px;padding:8px 13px;color:var(--muted);font-size:12px;font-weight:600;text-decoration:none}
+    .nav-btn:hover{color:var(--text);border-color:#3c5078}
+    .hero{margin-bottom:24px}
+    .eyebrow{color:var(--mint);font-size:12px;font-weight:800;letter-spacing:.1em;text-transform:uppercase}
+    .hero h1{font-size:clamp(30px,5.5vw,44px);line-height:1.06;letter-spacing:-0.03em;margin:10px 0}
+    .hero p{color:var(--muted);max-width:680px;margin:0}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 22px;margin:14px 0}
+    .card h2{font-size:17px;margin:0 0 8px}
+    .card p,.card li{color:var(--muted);font-size:13.5px;margin:6px 0}
+    .card ul{padding-left:20px;margin:8px 0}
+    .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--mint);margin-bottom:6px}
+    .fine{font-size:12px;color:#7785a0;margin-top:24px}
+    .footer{border-top:1px solid var(--line);padding-top:18px;margin-top:28px;color:#74819b;font-size:12px;display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap}
+    .footer a{color:#94a3bf;text-decoration:none}
+    .footer a:hover{color:var(--mint)}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><span class="logo">▶</span>RetroPlay</a>
+    <a class="nav-btn" href="./">← Voltar à biblioteca</a>
+  </header>
+
+  <section class="hero">
+    <div class="eyebrow">Transparência · Emulator-VGA</div>
+    <h1>Política de Privacidade</h1>
+    <p>Resumo honesto e direto: o RetroPlay é uma aplicação 100% client-side. Não operamos servidor próprio, não vendemos dados e não usamos analytics. Esta página foi atualizada em 07/12/2026.</p>
+  </section>
+
+  <article class="card">
+    <span class="tag">Resumo</span>
+    <h2>O que acontece com os seus dados</h2>
+    <ul>
+      <li><strong>Nada sai do seu aparelho por padrão.</strong> A IA que joga sozinha roda inteiramente no navegador (visão de tela + leitura de memória do jogo), sem chave de API e sem envio de imagens para servidores.</li>
+      <li><strong>Saves e save states ficam no IndexedDB do seu navegador</strong> (banco local “RetroPlaySaves”). Eles não são transmitidos a terceiros.</li>
+      <li><strong>Não usamos cookies de rastreamento</strong>, pixels, publicidade ou ferramentas de analytics.</li>
+    </ul>
+  </article>
+
+  <article class="card">
+    <span class="tag">IA local</span>
+    <h2>Processamento no navegador</h2>
+    <p>A análise de quadros do jogo, o reconhecimento de chefes e o banco de conhecimento da IA acontecem localmente na sua sessão do navegador. As capturas de tela usadas pela IA são processadas em memória e não são enviadas para a internet.</p>
+  </article>
+
+  <article class="card">
+    <span class="tag">Opcional</span>
+    <h2>IA externa (só se você ativar)</h2>
+    <ul>
+      <li><strong>Ollama local:</strong> se você usar a integração com Ollama, as requisições vão apenas para <code>127.0.0.1:11434</code> (o seu próprio computador). Nada é enviado para a internet.</li>
+      <li><strong>Google Gemini:</strong> se você configurar uma chave de API própria do Gemini, quadros do jogo poderão ser enviados para a API do Google para gerar comandos. Isso só acontece com a sua ação explícita e usa a sua própria cota/chave.</li>
+    </ul>
+  </article>
+
+  <article class="card">
+    <span class="tag">Terceiros</span>
+    <h2>Serviços externos utilizados</h2>
+    <ul>
+      <li><strong>GitHub Pages (github.io):</strong> hospedagem estática do site. O GitHub pode registrar dados técnicos de acesso (IP, user-agent) conforme a política de privacidade do GitHub.</li>
+      <li><strong>Google Fonts:</strong> fontes de texto (JetBrains Mono e Plus Jakarta Sans) carregadas de fonts.googleapis.com / fonts.gstatic.com.</li>
+      <li><strong>cdn.emulatorjs.org e cdn.jsdelivr.net:</strong> download do núcleo do emulador (EmulatorJS). Espelhos públicos; nenhum dado pessoal é enviado por nós a eles além das requisições padrão de arquivos estáticos.</li>
+    </ul>
+  </article>
+
+  <article class="card">
+    <span class="tag">Offline</span>
+    <h2>Service Worker e cache</h2>
+    <p>Após a primeira visita, um service worker guarda cópias dos arquivos do app no seu navegador para funcionar offline. Você pode apagar esses dados a qualquer momento nas configurações do navegador (dados de sites / armazenamento).</p>
+  </article>
+
+  <article class="card">
+    <span class="tag">Seus direitos</span>
+    <h2>LGPD e contato</h2>
+    <p>Como não coletamos dados pessoais em servidores nossos, não há base de dados pessoal para consultar, corrigir ou excluir — apagar os dados do site no navegador resolve. Dúvidas ou solicitações podem ser feitas pelos canais da página de <a href="./contato.html" style="color:var(--mint)">Contato</a>.</p>
+  </article>
+
+  <p class="fine">Alterações nesta política serão registradas na página de <a href="./atualizacoes.html" style="color:var(--mint)">Atualizações</a> do projeto.</p>
+  <footer class="footer">
+    <span>RetroPlay · harahelkrama-droid/Emulator-VGA</span>
+    <nav><a href="./privacidade.html">Privacidade</a> · <a href="./termos.html">Termos de Uso</a> · <a href="./contato.html">Contato</a> · <a href="./atualizacoes.html">Atualizações</a></nav>
+  </footer>
+</main>
+</body>
+</html>
