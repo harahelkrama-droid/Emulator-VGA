@@ -1,0 +1,59 @@
+name: Deploy RetroPlay to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          # Vite 8 e @vitejs/plugin-react 6 exigem ^20.19.0 || >=22.12.0.
+          # Com "20" puro o runner pegava 20.19.0 ou menos e o build falhava.
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        # `npm ci` respeita o package-lock (o `npm install` do Pages re-resolvia versões e
+        # podia trazer Vite fora da faixa testada). Se o lock estiver dessincronizado, o job
+        # falha alto em vez de publicar um build diferente do que passou no CI.
+        run: npm ci
+      - name: Build static site
+        run: npm run build
+      - name: Add .nojekyll
+        run: touch dist/.nojekyll
+      # NOTA DE SEGURANÇA/REPUTAÇÃO: o GitHub Pages NÃO permite cabeçalhos HTTP
+      # customizados (HSTS, CSP, X-Frame-Options etc.). Por isso o projeto mantém:
+      #   1) CSP via <meta http-equiv> no index.html (válido no Pages);
+      #   2) public/_headers + vercel.json + netlify.toml para provedores com headers;
+      #   3) robots.txt, sitemap.xml e páginas institucionais em public/.
+      # Detalhes em docs/auditoria-seguranca.md.
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
