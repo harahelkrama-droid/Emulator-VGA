@@ -507,7 +507,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
             isPseudoFullscreen ? 'fs-pseudo-fullscreen' : ''
           } ${
-            isFullscreen || aiActive ? 'fs-clean-controls' : ''
+            aiActive ? 'fs-clean-controls' : ''
           } ${
             isFullscreen
               ? 'h-screen w-screen'
