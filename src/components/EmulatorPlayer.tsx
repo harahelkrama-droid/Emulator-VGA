@@ -315,6 +315,29 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
   }, [isPseudoFullscreen]);
 
   useEffect(() => {
+    let firstFrame = 0;
+    let secondFrame = 0;
+    const refreshEmulatorLayout = () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+      firstFrame = window.requestAnimationFrame(() => {
+        secondFrame = window.requestAnimationFrame(() => {
+          window.dispatchEvent(new Event('resize'));
+        });
+      });
+    };
+
+    document.addEventListener('fullscreenchange', refreshEmulatorLayout);
+    window.addEventListener('orientationchange', refreshEmulatorLayout);
+    return () => {
+      document.removeEventListener('fullscreenchange', refreshEmulatorLayout);
+      window.removeEventListener('orientationchange', refreshEmulatorLayout);
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isPseudoFullscreen) return;
     const exitOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setIsPseudoFullscreen(false);

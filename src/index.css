@@ -93,12 +93,116 @@
   }
 }
 
-/* Tela cheia em modo paisagem limpo: oculta controles flutuantes/virtuais sobre o jogo */
-.fs-clean-controls .ejs_menu_bar,
-.fs-clean-controls .ejs_menu_button,
+/* Mantém apenas o painel compacto do emulador, ancorado na borda inferior da tela do jogo. */
+#emulator-mount .ejs_menu_bar {
+  position: absolute !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: 8px !important;
+  width: max-content !important;
+  max-width: calc(100% - 16px) !important;
+  height: 42px !important;
+  max-height: 42px !important;
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 2px !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  padding: 3px 6px !important;
+  transform: translateX(-50%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 999px !important;
+  background: rgba(3, 8, 16, 0.82) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35) !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  scrollbar-width: none;
+}
+
+#emulator-mount .ejs_menu_bar::-webkit-scrollbar {
+  display: none;
+}
+
+#emulator-mount .ejs_menu_bar_hidden {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  transform: translateX(-50%) !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_menu_button,
+#emulator-mount .ejs_menu_bar .ejs_volume_parent button {
+  display: inline-flex !important;
+  flex: 0 0 34px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  margin: 0 !important;
+  padding: 7px !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_menu_button svg {
+  float: none !important;
+  width: 18px !important;
+  height: 18px !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_menu_text {
+  display: block !important;
+  position: absolute !important;
+  bottom: calc(100% + 5px) !important;
+  left: 50% !important;
+  width: max-content !important;
+  max-width: 180px !important;
+  padding: 3px 6px !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  border-radius: 6px !important;
+  background: rgba(3, 8, 16, 0.94) !important;
+  color: #fff !important;
+  font-size: 10px !important;
+  line-height: 1.2 !important;
+  opacity: 0 !important;
+  transform: translate(-50%, 3px) !important;
+  transition: opacity 0.15s ease, transform 0.15s ease !important;
+  visibility: hidden !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_menu_button:hover .ejs_menu_text,
+#emulator-mount .ejs_menu_bar .ejs_menu_button:focus-visible .ejs_menu_text {
+  opacity: 1 !important;
+  transform: translate(-50%, 0) !important;
+  visibility: visible !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_menu_bar_spacer {
+  display: none !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_volume_parent {
+  display: flex !important;
+  flex: 0 0 auto !important;
+  align-items: center !important;
+  gap: 2px !important;
+}
+
+#emulator-mount .ejs_menu_bar .ejs_volume_parent input[data-range='volume'] {
+  width: 56px !important;
+  margin-left: 2px !important;
+}
+
+.fs-clean-controls #emulator-mount.fs-landscape-rotated .ejs_menu_bar {
+  top: 50% !important;
+  right: 29px !important;
+  bottom: auto !important;
+  left: auto !important;
+  transform: translate(50%, -50%) rotate(-90deg) !important;
+}
+
 .fs-clean-controls .ejs_virtualGamepad_parent,
 .fs-clean-controls .ejs_context_menu,
-.fs-clean-controls [class*="ejs_menu"],
 .fs-clean-controls [class*="ejs_virtualGamepad"] {
   display: none !important;
   opacity: 0 !important;
