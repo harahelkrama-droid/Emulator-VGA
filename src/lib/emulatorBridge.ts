@@ -301,8 +301,8 @@ export function mountEmulator(options: {
   onError: (message: string, kind?: BootErrorKind) => void;
 }): () => void {
   const ext = options.fileName.split('.').pop()?.toLowerCase() ?? '';
-  if (!['gba', 'sfc', 'smc', 'fig'].includes(ext)) {
-    options.onError('Formato não suportado. Use arquivos .gba, .sfc, .smc ou .fig.', 'format');
+  if (!['gba', 'sfc'].includes(ext)) {
+    options.onError('Formato não suportado. Use arquivos .gba ou .sfc.', 'format');
     return () => {};
   }
 

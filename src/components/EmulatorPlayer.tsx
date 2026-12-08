@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, Cpu, Gamepad2, Maximize2, Power, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Copy,
+  Cpu,
+  Gamepad2,
+  Keyboard,
+  LoaderCircle,
+  Maximize2,
+  Power,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AutonomousGamePlayer } from '../ai-player.js';
 import {
   mountEmulator,
@@ -63,6 +76,39 @@ interface AIActivityEntry {
 
 const MAX_AI_ACTIVITY_ENTRIES = 5000;
 const VISIBLE_AI_ACTIVITY_ENTRIES = 80;
+type PlayerInputMode = 'keyboard' | 'gamepad';
+
+function readGamepadInputs(gamepad: Gamepad): AIKey[] {
+  if (gamepad.mapping !== 'standard') return [];
+
+  const keys = new Set<AIKey>();
+  const buttonMap: Array<[number, AIKey]> = [
+    [0, 'B'],
+    [1, 'A'],
+    [2, 'Y'],
+    [3, 'X'],
+    [4, 'L'],
+    [5, 'R'],
+    [8, 'SELECT'],
+    [9, 'START'],
+    [12, 'UP'],
+    [13, 'DOWN'],
+    [14, 'LEFT'],
+    [15, 'RIGHT'],
+  ];
+
+  for (const [index, key] of buttonMap) {
+    if (gamepad.buttons[index]?.pressed) keys.add(key);
+  }
+
+  const [horizontal = 0, vertical = 0] = gamepad.axes;
+  if (vertical < -0.5) keys.add('UP');
+  if (vertical > 0.5) keys.add('DOWN');
+  if (horizontal < -0.5) keys.add('LEFT');
+  if (horizontal > 0.5) keys.add('RIGHT');
+
+  return [...keys];
+}
 
 const INITIAL_STATUS: AutonomousStatus = {
   state: 'Aguardando início',
@@ -77,6 +123,8 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
   const snesRomHeaderRef = useRef<Uint8Array | null>(null);
   const [ready, setReady] = useState(false);
+  const [inputMode, setInputMode] = useState<PlayerInputMode | null>(null);
+  const [gamepadStatus, setGamepadStatus] = useState('Conecte um controle Bluetooth e pressione qualquer botão.');
   const [bootError, setBootError] = useState<{ message: string; kind: BootErrorKind } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -84,7 +132,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const [isPortraitViewport, setIsPortraitViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false,
   );
-  const [footMessage, setFootMessage] = useState('Inicializando núcleo do emulador…');
+  const [footMessage, setFootMessage] = useState('Aguardando escolha do controle…');
   const [showTouchPad, setShowTouchPad] = useState(false);
   const [aiActive, setAiActive] = useState(false);
   const [aiStatus, setAiStatus] = useState<AutonomousStatus>(INITIAL_STATUS);
@@ -97,6 +145,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const rawExt = (game.fileExt || game.file.split('.').pop() || '').toLowerCase();
   const isGba = rawExt === 'gba';
   const fileName = `${game.title}.${isGba ? 'gba' : rawExt === 'smc' || rawExt === 'fig' ? 'smc' : 'sfc'}`;
+  const supportsGamepad = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
   const noteSaveLoaded = useCallback(() => {
     aiPlayerRef.current?.reset();
   }, []);
@@ -296,19 +345,10 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   useEffect(() => {
     setReady(false);
     setBootError(null);
-    setFootMessage('Inicializando núcleo do emulador…');
+    if (!inputMode) return;
+    setFootMessage('Preparando o carregamento do jogo…');
     void refreshSlots();
     if (!mountRef.current) return;
-    // Cada ROM local vira um blob de 4 MB que ficava vivo para sempre (a URL nunca era revogada).
-    const revokeOnExit = () => {
-      if (game.isLocalBlob && game.file.startsWith('blob:')) {
-        try {
-          URL.revokeObjectURL(game.file);
-        } catch {
-          // ignorado: a URL pode já ter sido revogada
-        }
-      }
-    };
 
     let disposed = false;
     let cleanupEmulator: (() => void) | null = null;
@@ -316,23 +356,35 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
     const boot = async () => {
       if (!game.isLocalBlob) {
+        setFootMessage('Verificando o arquivo do jogo…');
         try {
           const response = await fetch(targetUrl, { method: 'HEAD', cache: 'no-store' });
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (response.status === 404 || contentType.includes('text/html')) {
+          const headUnsupported = response.status === 405 || response.status === 501;
+          if (
+            response.status === 404 ||
+            (!response.ok && !headUnsupported) ||
+            contentType.includes('text/html') ||
+            response.headers.get('content-length') === '0'
+          ) {
             if (!disposed) {
-              const message = `ROM não encontrada (${game.file}). Envie o arquivo para public/games/ ou clique em "Abrir ROM".`;
+              const message =
+                response.status === 404 || contentType.includes('text/html')
+                  ? `O arquivo do jogo não foi encontrado (${game.file}). Verifique o catálogo ou selecione a ROM no aparelho.`
+                  : `Não foi possível acessar a ROM (${game.file}, HTTP ${response.status}).`;
               setFootMessage(message);
+              setBootError({ message, kind: 'format' });
               onNotify(message);
             }
             return;
           }
         } catch {
-          // Continua o boot quando o servidor ou o navegador não aceita HEAD.
+          if (!disposed) setFootMessage('Não foi possível verificar a ROM; tentando iniciar o núcleo…');
         }
       }
 
       if (disposed || !mountRef.current) return;
+      setFootMessage('Carregando o núcleo e iniciando o jogo…');
       cleanupEmulator = mountEmulator({
         mountElement: mountRef.current,
         gameUrl: targetUrl,
@@ -341,7 +393,11 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           if (disposed) return;
           setReady(true);
           setBootError(null);
-          setFootMessage('Pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)');
+          setFootMessage(
+            inputMode === 'keyboard'
+              ? 'Jogo pronto · Setas, Z(A), X(B), A(X), S(Y), Q(L), E(R), Enter(Start), V(Select)'
+              : 'Jogo pronto · Controle Bluetooth selecionado',
+          );
         },
         onError: (message, kind) => {
           if (disposed) return;
@@ -359,9 +415,34 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       disposed = true;
       stopAI();
       cleanupEmulator?.();
-      revokeOnExit();
     };
-  }, [game.file, retryKey]);
+  }, [game.file, inputMode, retryKey]);
+
+  useEffect(() => {
+    if (inputMode !== 'gamepad' || !ready || aiActive) return;
+
+    let frameId = 0;
+    const pollGamepad = () => {
+      const connected = Array.from(navigator.getGamepads()).find((gamepad) => gamepad?.connected);
+      if (!connected) {
+        setHeldGameInputs([]);
+        setGamepadStatus('Nenhum controle detectado. Conecte-o e pressione qualquer botão.');
+      } else if (connected.mapping !== 'standard') {
+        setHeldGameInputs([]);
+        setGamepadStatus('Este controle não oferece mapeamento padrão compatível.');
+      } else {
+        setHeldGameInputs(readGamepadInputs(connected));
+        setGamepadStatus(`Controle conectado: ${connected.id}`);
+      }
+      frameId = window.requestAnimationFrame(pollGamepad);
+    };
+
+    frameId = window.requestAnimationFrame(pollGamepad);
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      setHeldGameInputs([]);
+    };
+  }, [aiActive, inputMode, ready]);
 
   const enterFullscreen = async () => {
     const element = screenWrapRef.current;
@@ -449,43 +530,50 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   return (
     <section
       id="active-player"
-      className="mt-8 overflow-hidden rounded-2xl border border-[#24314a] bg-[#111827] shadow-xl"
+      className="mt-10 overflow-hidden rounded-[1.75rem] border border-white/[0.09] bg-[#0e1624]/95 shadow-2xl shadow-black/30"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#24314a] px-4 py-3 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-gradient-to-r from-[#121d2d] to-[#0e1624] px-4 py-4 sm:px-6">
         <div className="min-w-0">
-          <h2 className="truncate text-base font-bold text-[#eef3fb]">{game.title}</h2>
-          <p className="text-xs text-[#94a3bf]">
-            {isGba ? 'Game Boy Advance' : 'Super Nintendo'} ·{' '}
-            {ready ? 'Núcleo ativo' : bootError ? 'Falha ao iniciar o núcleo' : 'Carregando núcleo'}
+          <h2 className="truncate text-lg font-extrabold tracking-tight text-white">{game.title}</h2>
+          <p className="mt-1 flex items-center gap-2 text-[11px] font-medium text-[#91a0b6]">
+            {isGba ? 'Game Boy Advance' : 'Super Nintendo'}
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                ready
+                  ? 'text-[#8df3d0]'
+                  : bootError
+                    ? 'text-red-300'
+                    : 'text-amber-200'
+              }
+            >
+              {!inputMode
+                ? 'Escolha como jogar'
+                : ready
+                  ? 'Pronto para jogar'
+                  : bootError
+                    ? 'Falha ao carregar'
+                    : 'Iniciando jogo…'}
+            </span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowTouchPad((visible) => !visible)}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
               showTouchPad
-                ? 'border-[#6ee7b7]/60 bg-[#6ee7b7]/15 text-[#6ee7b7]'
-                : 'border-[#24314a] bg-[#172033] text-[#eef3fb] hover:border-[#3c5078]'
+                ? 'border-[#8df3d0]/35 bg-[#8df3d0]/10 text-[#9af2d7]'
+                : 'border-white/10 bg-white/[0.035] text-[#c5cfdd] hover:border-white/20 hover:bg-white/[0.07]'
             }`}
           >
             <Gamepad2 className="h-4 w-4" />
             Controle Touch
           </button>
-          {bootError && !ready && bootError.kind !== 'webgl' && (
-            <button
-              type="button"
-              onClick={retryBoot}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#6ee7b7]/60 bg-[#6ee7b7]/15 px-3 text-xs font-semibold text-[#6ee7b7] hover:bg-[#6ee7b7]/25"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Tentar novamente
-            </button>
-          )}
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078]"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.035] px-3.5 text-xs font-semibold text-[#c5cfdd] transition-colors hover:border-white/20 hover:bg-white/[0.07]"
           >
             <Maximize2 className="h-4 w-4" />
             Tela cheia
@@ -493,7 +581,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078]"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.035] px-3.5 text-xs font-semibold text-[#c5cfdd] transition-colors hover:border-white/20 hover:bg-white/[0.07]"
           >
             <X className="h-4 w-4" />
             Fechar
@@ -501,7 +589,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         </div>
       </div>
 
-      <div className="flex justify-center bg-[#050811] p-2 sm:p-4">
+      <div className="flex justify-center bg-[radial-gradient(ellipse_at_50%_0%,rgba(49,90,103,.14),transparent_58%),#070b14] p-2 sm:p-6">
         <div
           ref={screenWrapRef}
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
@@ -511,7 +599,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           } ${
             isFullscreen
               ? 'h-screen w-screen'
-              : 'emulator-screen max-w-[880px] rounded-lg'
+              : 'emulator-screen max-w-[880px] rounded-xl border border-white/[0.07] shadow-[0_24px_70px_rgba(0,0,0,.45)]'
           }`}
         >
           <div
@@ -525,6 +613,89 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
                 : ''
             }
           />
+          {!inputMode && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_50%_35%,rgba(36,74,78,.32),transparent_56%),rgba(5,8,17,.97)] px-5 py-8 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#8df3d0]/20 bg-[#8df3d0]/[0.07] text-[#9af2d7] shadow-lg shadow-[#55d4b0]/[0.08]">
+                <Gamepad2 className="h-7 w-7" />
+              </span>
+              <h3 className="mt-4 text-xl font-extrabold tracking-tight text-white">Escolha como deseja jogar</h3>
+              <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#a2b0c3]">
+                Selecione o controle antes de iniciar {game.title}.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setInputMode('keyboard')}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-gradient-to-r from-[#9af2d7] to-[#69d7bd] px-5 text-sm font-bold text-[#071915] shadow-lg shadow-[#55d4b0]/15 transition-transform hover:-translate-y-0.5"
+                >
+                  <Keyboard className="h-4 w-4" />
+                  Teclado
+                </button>
+                <button
+                  type="button"
+                  disabled={!supportsGamepad}
+                  onClick={() => {
+                    setGamepadStatus('Conecte um controle Bluetooth e pressione qualquer botão.');
+                    setInputMode('gamepad');
+                  }}
+                  className="inline-flex min-h-[46px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-5 text-sm font-bold text-[#e2e8f0] transition-colors hover:border-[#8df3d0]/30 hover:bg-white/[0.07] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Gamepad2 className="h-4 w-4" />
+                  Controle Bluetooth
+                </button>
+              </div>
+              <p className="mt-4 max-w-lg text-xs leading-relaxed text-[#7f8ea4]">
+                Emparelhe o controle nas configurações do dispositivo antes de selecioná-lo. O navegador o detecta
+                como um gamepad compatível.
+              </p>
+              {!supportsGamepad && (
+                <p className="mt-2 text-xs text-amber-300">
+                  Este navegador não oferece suporte a controles externos.
+                </p>
+              )}
+            </div>
+          )}
+          {inputMode && !ready && (
+            <div
+              role={bootError ? 'alert' : 'status'}
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#050811]/95 px-6 py-8 text-center"
+            >
+              {bootError ? (
+                <>
+                  <AlertCircle className="h-10 w-10 text-red-300" />
+                  <h3 className="mt-4 text-lg font-bold text-[#eef3fb]">Não foi possível iniciar o jogo</h3>
+                  <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#b8c5dc]">{bootError.message}</p>
+                  <button
+                    type="button"
+                    onClick={retryBoot}
+                    className="mt-5 inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#6ee7b7] px-4 text-sm font-bold text-[#07151a] hover:brightness-105"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    Tentar novamente
+                  </button>
+                  {bootError.kind === 'webgl' && (
+                    <a
+                      href="https://get.webgl.org/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 text-xs font-semibold text-[#6ee7b7] underline underline-offset-4"
+                    >
+                      Testar suporte a WebGL
+                    </a>
+                  )}
+                </>
+              ) : (
+                <>
+                  <LoaderCircle className="h-10 w-10 animate-spin text-[#6ee7b7]" />
+                  <h3 className="mt-4 text-lg font-bold text-[#eef3fb]">Preparando {game.title}</h3>
+                  <p className="mt-2 max-w-lg text-sm text-[#b8c5dc]">{footMessage}</p>
+                  <p className="mt-1 text-xs text-[#71819d]">
+                    O primeiro carregamento pode levar alguns segundos.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
           {isFullscreen && (
             <button
               type="button"
@@ -575,6 +746,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#24314a] px-4 py-2.5 text-xs text-[#94a3bf] sm:px-5">
         <span className={bootError && !ready ? 'font-semibold text-red-300' : ''}>{footMessage}</span>
+        {inputMode === 'gamepad' && <span>{gamepadStatus}</span>}
         <span className="font-mono-data text-[11px]">{isGba ? 'GBA' : 'SNES'}</span>
       </div>
 

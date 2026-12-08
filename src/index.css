@@ -8,7 +8,7 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    background-color: #090e1a;
+    background-color: #080d18;
     color: #eef3fb;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -20,6 +20,21 @@
   input {
     font-family: inherit;
   }
+}
+
+.retro-page {
+  background:
+    radial-gradient(ellipse at 12% 0%, rgba(52, 126, 117, 0.13), transparent 34rem),
+    radial-gradient(ellipse at 92% 10%, rgba(91, 94, 171, 0.12), transparent 32rem),
+    #080d18;
+}
+
+.retro-grid {
+  background-image:
+    linear-gradient(rgba(207, 231, 244, 0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(207, 231, 244, 0.018) 1px, transparent 1px);
+  background-position: center;
+  background-size: 46px 46px;
 }
 
 .font-mono-data {
@@ -55,8 +70,8 @@
 }
 
 .emulator-screen {
-  width: min(100%, 77.333dvh);
-  max-height: 58dvh;
+  width: min(100%, 104dvh);
+  max-height: 78dvh;
   aspect-ratio: 4 / 3;
 }
 
@@ -73,8 +88,8 @@
 
 @media (min-width: 640px) {
   .emulator-screen {
-    width: min(100%, 93.333dvh);
-    max-height: 70dvh;
+    width: min(100%, 104dvh);
+    max-height: 80dvh;
   }
 }
 
