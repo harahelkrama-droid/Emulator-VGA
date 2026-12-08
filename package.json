@@ -13,8 +13,9 @@
     "check:agent": "tsx scripts/bossAgentSim.ts",
     "check:map": "tsx scripts/mapCheck.ts",
     "check:nav": "tsx scripts/mapAgentSim.ts",
-    "check:all": "tsx scripts/guardianCheck.ts && tsx scripts/bossCodexCheck.ts && tsx scripts/mapCheck.ts && tsx scripts/selfFixCheck.ts && tsx scripts/metroidEscortCheck.ts && tsx scripts/bossAgentSim.ts && tsx scripts/mapAgentSim.ts && tsx scripts/spatialGuardCheck.ts && tsx scripts/spatialSim.ts && tsx scripts/autonomousPlayerCheck.ts && tsx scripts/combatTacticsCheck.ts && tsx scripts/exportCatalogCheck.ts",
+    "check:all": "tsx scripts/guardianCheck.ts && tsx scripts/bossCodexCheck.ts && tsx scripts/mapCheck.ts && tsx scripts/selfFixCheck.ts && tsx scripts/metroidEscortCheck.ts && tsx scripts/bossAgentSim.ts && tsx scripts/mapAgentSim.ts && tsx scripts/spatialGuardCheck.ts && tsx scripts/spatialSim.ts && tsx scripts/autonomousPlayerCheck.ts && tsx scripts/combatTacticsCheck.ts && tsx scripts/exportCatalogCheck.ts && tsx scripts/cloudSavePathCheck.ts",
     "check:export": "tsx scripts/exportCatalogCheck.ts",
+    "check:cloud-saves": "tsx scripts/cloudSavePathCheck.ts",
     "check:mirrors": "node scripts/checkMirrors.mjs",
     "check:selffix": "tsx scripts/selfFixCheck.ts",
     "check:escort": "tsx scripts/metroidEscortCheck.ts",
@@ -29,6 +30,9 @@
     "check:standalone": "node scripts/checkStandaloneBundle.mjs"
   },
   "dependencies": {
+    "@firebase/app": "^0.16.7",
+    "@firebase/auth": "^1.13.11",
+    "@firebase/storage": "^0.14.6",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "lucide-react": "^0.546.0",

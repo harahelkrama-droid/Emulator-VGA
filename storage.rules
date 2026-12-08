@@ -1,0 +1,18 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /users/{userId}/{folderName}/{gameId}/{fileName} {
+      function isOwnSave() {
+        return request.auth != null &&
+          request.auth.uid == userId &&
+          fileName.matches('slot-[12]\\.state');
+      }
+
+      allow read: if isOwnSave();
+      allow write: if isOwnSave() &&
+        request.resource != null &&
+        request.resource.size <= 104857600 &&
+        request.resource.contentType == 'application/octet-stream';
+    }
+  }
+}

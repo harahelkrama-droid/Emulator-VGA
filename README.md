@@ -1,13 +1,17 @@
 # RetroPlay (`harahelkrama-droid/Emulator-VGA`)
 
+## Saves na nuvem por conta
+
+Save states podem ser sincronizados entre dispositivos usando contas protegidas por email e senha. Configure Firebase Authentication e Cloud Storage seguindo [o guia de saves na nuvem](docs/cloud-saves.md). Sem a configuração do serviço, os saves online ficam desativados.
+
 Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo** com **IA local integrada sem necessidade de API**, leitura de memória WRAM em tempo real, filtragem de objetos estáticos do cenário, análise de peças de armadura/habilidades e controle de reset de energia.
 
 ## Estrutura do projeto
 
-- `index.html` / `src/` — aplicação React + Vite completa (biblioteca, player EmulatorJS, saves IndexedDB, IA local e exportador de `index.html` único para GitHub Pages).
+- `index.html` / `src/` — aplicação React + Vite completa (biblioteca, player EmulatorJS, saves privados na nuvem, IA local e exportador de `index.html` único para GitHub Pages).
 - `public/atualizacoes.html` — notas de versão e roadmap.
 - `public/games.json` — catálogo lido pela biblioteca.
-- `public/games/` — ROMs autorizadas localmente (ignoradas no Git por padrão pelo `.gitignore`).
+- `public/games/` — ROMs autorizadas incluídas no repositório, quando permitido.
 - `public/assets/` — capas em PNG/JPG/JPEG/WEBP.
 - `public/manifest.webmanifest`, `public/service-worker.js`, `public/app-icon.svg` — suporte PWA e cache offline resiliente.
 
@@ -38,7 +42,7 @@ A auditoria completa está em [`docs/auditoria-seguranca.md`](docs/auditoria-seg
 
 ## Cuidado importante ao publicar no GitHub Pages
 
-1. O `.gitignore` ignora arquivos `*.gba`, `*.sfc` e `*.smc` por padrão para evitar envio acidental de ROMs sem autorização.
+1. Arquivos `*.gba`, `*.sfc` e `*.smc` não são ignorados pelo `.gitignore`; verifique seus direitos antes de incluí-los no repositório.
 2. **Atenção ao `games.json`**: se o seu repositório no GitHub não incluir os arquivos em `games/`, mantenha `games.json` como `[]` no GitHub Pages (caso contrário, clicar em um cartão gerará erro 404 ao carregar a ROM) e use o botão **Abrir ROM** para jogar arquivos locais, ou envie ROMs autorizadas junto com o `games.json` correspondente.
 3. Para publicar o site estático, use o job `pages.yml` (publica `dist/`) **ou** clique em **Baixar .zip p/ GitHub** dentro do app e envie o conteúdo para a raiz do repositório. O ZIP exportado atualiza `games.json` para listar apenas jogos cuja ROM existe em `games/`; se não encontrar ROMs, pede confirmação e exporta um catálogo vazio. O ZIP não inclui os arquivos de ROM: envie-os separadamente se houver autorização.
 

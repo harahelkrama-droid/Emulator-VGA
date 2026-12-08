@@ -23,6 +23,7 @@ import {
   type BootErrorKind,
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
+import type { SaveAccount } from '../hooks/useSaveAccount';
 import { makeSaveGameKey } from '../lib/saveDb';
 import { resetSnesRomHeader, setSnesRomHeader } from '../lib/snesWram';
 import { toAssetUrl } from '../lib/urls';
@@ -31,6 +32,7 @@ import { TouchControls } from './TouchControls';
 
 interface EmulatorPlayerProps {
   game: GameItem;
+  account: SaveAccount | null;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -117,7 +119,7 @@ const INITIAL_STATUS: AutonomousStatus = {
   keys: [],
 };
 
-export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps) {
+export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPlayerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const screenWrapRef = useRef<HTMLDivElement | null>(null);
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
@@ -162,12 +164,22 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     loadKnowledge,
     addKnowledge,
     clearKnowledge,
-  } = useSaveStates(makeSaveGameKey(game), onNotify, noteSaveLoaded);
+  } = useSaveStates(makeSaveGameKey(game), account, onNotify, noteSaveLoaded);
 
   useEffect(() => {
+    let active = true;
     setKnowledgeLog([]);
-    void loadKnowledge();
+    void loadKnowledge().then((entries) => {
+      if (active) setKnowledgeLog(entries);
+    });
+    return () => {
+      active = false;
+    };
   }, [loadKnowledge, setKnowledgeLog]);
+
+  useEffect(() => {
+    void refreshSlots();
+  }, [refreshSlots]);
 
   const stopAI = () => {
     aiPlayerRef.current?.stop();
@@ -347,7 +359,6 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     setBootError(null);
     if (!inputMode) return;
     setFootMessage('Preparando o carregamento do jogo…');
-    void refreshSlots();
     if (!mountRef.current) return;
 
     let disposed = false;
@@ -595,7 +606,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           className={`relative flex items-center justify-center overflow-hidden bg-black ${
             isPseudoFullscreen ? 'fs-pseudo-fullscreen' : ''
           } ${
-            aiActive ? 'fs-clean-controls' : ''
+            aiActive || isFullscreen ? 'fs-clean-controls' : ''
           } ${
             isFullscreen
               ? 'h-screen w-screen'
@@ -754,14 +765,16 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-[#eef3fb]">
             <Save className="h-4 w-4 text-[#6ee7b7]" />
-            Save States locais
+            Save States na nuvem
           </div>
           <p className="mt-0.5 text-xs text-[#94a3bf]">
             {slotsStatus === 'checking'
-              ? 'Verificando saves neste navegador…'
+              ? 'Verificando seus saves online…'
               : slotsStatus === 'error'
-                ? 'Não foi possível verificar os saves neste navegador.'
-                : `Slot 1 ${slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 ${slots[1].savedAt ? 'salvo' : 'vazio'} · neste navegador`}
+                ? 'Não foi possível verificar os saves na nuvem.'
+                : slotsStatus === 'signed-out'
+                  ? 'Entre na sua conta para salvar e acessar seus jogos em outros dispositivos.'
+                  : `Pasta de ${account?.displayName} · Slot 1 ${slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 ${slots[1].savedAt ? 'salvo' : 'vazio'}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -769,7 +782,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`save-${slot}`}
               type="button"
-              disabled={!ready}
+              disabled={!ready || !account}
               onClick={() => void saveSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -780,7 +793,14 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
             <button
               key={`load-${slot}`}
               type="button"
-              disabled={!ready || (slotsStatus === 'ready' && !slots[slot - 1].savedAt) || slotsStatus === 'checking'}
+              disabled={
+                !ready ||
+                !account ||
+                (slotsStatus === 'ready' && !slots[slot - 1].savedAt) ||
+                slotsStatus === 'checking' ||
+                slotsStatus === 'signed-out' ||
+                slotsStatus === 'error'
+              }
               onClick={() => {
                 void loadSlot(slot);
               }}
