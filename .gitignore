@@ -9,10 +9,6 @@ Thumbs.db
 .env*
 # lockfile oficial é o package-lock.json (npm); bun.lock dessincronizava as versões
 bun.lock
-# ROMs: não publique jogos no GitHub sem autorização expressa
-*.gba
-*.sfc
-*.smc
 
 # lixo de calibração de frames/vídeos — análise local, nunca no índice
 .image-analysis/
