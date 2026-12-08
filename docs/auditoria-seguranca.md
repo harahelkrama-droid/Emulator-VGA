@@ -41,7 +41,7 @@ reais remanescentes.
 default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self';
 script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:
   https://cdn.emulatorjs.org https://cdn.jsdelivr.net;
-style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.emulatorjs.org https://cdn.jsdelivr.net;
 font-src 'self' data: https://fonts.gstatic.com;
 img-src 'self' data: blob:; media-src 'self' data: blob:;
 connect-src 'self' data: blob: https://cdn.emulatorjs.org https://cdn.jsdelivr.net
