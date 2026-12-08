@@ -23,7 +23,6 @@ import {
   type BootErrorKind,
 } from '../lib/emulatorBridge';
 import { useSaveStates } from '../hooks/useSaveStates';
-import type { SaveAccount } from '../hooks/useSaveAccount';
 import { makeSaveGameKey } from '../lib/saveDb';
 import { resetSnesRomHeader, setSnesRomHeader } from '../lib/snesWram';
 import { toAssetUrl } from '../lib/urls';
@@ -32,7 +31,6 @@ import { TouchControls } from './TouchControls';
 
 interface EmulatorPlayerProps {
   game: GameItem;
-  account: SaveAccount | null;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -119,7 +117,7 @@ const INITIAL_STATUS: AutonomousStatus = {
   keys: [],
 };
 
-export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPlayerProps) {
+export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const screenWrapRef = useRef<HTMLDivElement | null>(null);
   const aiPlayerRef = useRef<AutonomousGamePlayer | null>(null);
@@ -164,7 +162,7 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
     loadKnowledge,
     addKnowledge,
     clearKnowledge,
-  } = useSaveStates(makeSaveGameKey(game), account, onNotify, noteSaveLoaded);
+  } = useSaveStates(makeSaveGameKey(game), onNotify, noteSaveLoaded);
 
   useEffect(() => {
     let active = true;
@@ -788,16 +786,14 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-[#eef3fb]">
             <Save className="h-4 w-4 text-[#6ee7b7]" />
-            Save States na nuvem
+            Save States neste navegador
           </div>
           <p className="mt-0.5 text-xs text-[#94a3bf]">
             {slotsStatus === 'checking'
-              ? 'Verificando seus saves online…'
+              ? 'Verificando os saves locais…'
               : slotsStatus === 'error'
-                ? 'Não foi possível verificar os saves na nuvem.'
-                : slotsStatus === 'signed-out'
-                  ? 'Entre na sua conta para salvar e acessar seus jogos em outros dispositivos.'
-                  : `Pasta de ${account?.displayName} · Slot 1 ${slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 ${slots[1].savedAt ? 'salvo' : 'vazio'}`}
+                ? 'Não foi possível acessar os saves deste navegador.'
+                : `Salvos somente neste navegador · Slot 1 ${slots[0].savedAt ? 'salvo' : 'vazio'} · Slot 2 ${slots[1].savedAt ? 'salvo' : 'vazio'}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -805,7 +801,7 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
             <button
               key={`save-${slot}`}
               type="button"
-              disabled={!ready || !account}
+              disabled={!ready || slotsStatus !== 'ready'}
               onClick={() => void saveSlot(slot)}
               className="min-h-[40px] rounded-lg border border-[#24314a] bg-[#172033] px-3 text-xs font-semibold text-[#eef3fb] hover:border-[#3c5078] disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -816,14 +812,7 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
             <button
               key={`load-${slot}`}
               type="button"
-              disabled={
-                !ready ||
-                !account ||
-                (slotsStatus === 'ready' && !slots[slot - 1].savedAt) ||
-                slotsStatus === 'checking' ||
-                slotsStatus === 'signed-out' ||
-                slotsStatus === 'error'
-              }
+              disabled={!ready || slotsStatus !== 'ready' || !slots[slot - 1].savedAt}
               onClick={() => {
                 void loadSlot(slot);
               }}
@@ -877,7 +866,7 @@ export function EmulatorPlayer({ game, account, onClose, onNotify }: EmulatorPla
       {pendingOverwriteSlot !== null && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#24314a] bg-[#172033] px-4 py-3 text-xs sm:px-5">
           <span className="text-[#eef3fb]">
-            O Slot {pendingOverwriteSlot} já possui um save salvo. Deseja substituir?
+            O Slot {pendingOverwriteSlot} já possui um save neste navegador. Deseja substituí-lo?
           </span>
           <div className="flex gap-2">
             <button

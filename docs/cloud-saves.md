@@ -1,6 +1,8 @@
-# Saves na nuvem
+# Saves na nuvem (referência de integração)
 
-Os save states usam o Firebase Authentication e um bucket privado do Cloud Storage. A pessoa cria uma conta com nome de pasta, email e senha; a mesma conta pode ser usada em outros dispositivos. O nome identifica visualmente a pasta, enquanto o UID autenticado pelo Firebase isola os arquivos: nomes iguais não dão acesso aos saves de outra conta.
+> **Estado atual:** os slots de jogo são armazenados apenas no IndexedDB do navegador. A interface de login e sincronização pelo Firebase está desativada; não é preciso configurar Firebase para salvar localmente. Este guia documenta a integração antiga caso a sincronização na nuvem seja reativada.
+
+Os save states em uma integração Firebase usam o Firebase Authentication e um bucket privado do Cloud Storage. A pessoa cria uma conta com nome de pasta, email e senha; a mesma conta pode ser usada em outros dispositivos. O nome identifica visualmente a pasta, enquanto o UID autenticado pelo Firebase isola os arquivos: nomes iguais não dão acesso aos saves de outra conta.
 
 ## Configuração
 
