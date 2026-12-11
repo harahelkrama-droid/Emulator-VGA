@@ -671,6 +671,24 @@ section('E. Lava no chão: não andar para dentro, procurar a saída vertical');
   check('chegou ao tanque de energia da sala de cima', w.maxHealth === 299 || w.room(0x11).items.length === 0, `vida máx=${w.maxHealth} itens=${w.room(0x11).items.length}`);
 }
 
+/* ========================================= E2. HP crítico na borda do lago */
+section('E2. Com 1 HP, recuar para uma coluna segura em vez de ficar preso na lava');
+{
+  const w = new World();
+  const ledge = w.room(0x10);
+  ledge.floorY = 144;
+  ledge.lava = { topRow: 10, fromBx: 8 };
+  ledge.doors.push({ side: 'RIGHT', to: 0x11, color: 'PINK', closed: false });
+  w.room(0x11);
+  w.sx = 7 * 16 + 8;
+  w.health = 1;
+  const { actions } = run(w, 40);
+  const criticalEscape = actions.find((a) => (a.reason ?? '').includes('HP crítico'));
+  check('a regra crítica de fuga foi ativada junto à lava', criticalEscape !== undefined);
+  check('o primeiro movimento crítico recua da lava', Boolean(criticalEscape && ks(criticalEscape).includes('LEFT')), criticalEscape?.keys?.join('+'));
+  check('a fuga não consome o último HP', w.health === 1, `vida=${w.health}`);
+}
+
 /* =============================================== F. lava sem saída: não se matar */
 section('F. Lava cercada, sala sem saída vertical: parar em vez de morrer');
 {
@@ -1432,6 +1450,31 @@ section('U. Sala sem saída alcançável: varrer lateral, não atirar no ar nem 
   check('a busca em U também não atira sem inimigo/porta', usX === 0, `${usX} tiros X na busca em U`);
   check('não gira SELECT sem munição', selectTicks === 0, `${selectTicks} SELECT`);
   check('a varredura horizontal continua procurando a saída', horiz > 120, `${horiz} ticks com direção`);
+}
+
+/* ===== V. Causa da morte sobrevive à transição de sala após dano ===== */
+section('V. A morte conserva sala, posição e origem do dano após a transição');
+{
+  const w = new World();
+  w.cur = 36081;
+  const agent = new LocalVisionAgent();
+  (agent as unknown as { menuArmAfterTicks: number }).menuArmAfterTicks = 0;
+  agent.decide(w.frame(), 'action', 'Difícil', w.wram());
+
+  w.health = 80;
+  w.sx = 144;
+  w.sy = 120;
+  agent.decide(w.frame(), 'action', 'Difícil', w.wram());
+
+  w.cur = 36151;
+  w.health = 0;
+  const deathWram = w.wram();
+  deathWram.gameState = 6;
+  const deathAction = agent.decide(w.frame(), 'action', 'Difícil', deathWram);
+  const death = deathAction.snapshot?.deathState;
+  check('a morte aponta a sala onde o dano aconteceu', death?.roomId === 36081, `roomId=${death?.roomId}`);
+  check('a transição de morte registra a nova sala', death?.deathRoomId === 36151, `deathRoomId=${death?.deathRoomId}`);
+  check('a causa e as coordenadas do dano ficam persistidas', death?.cause === 'perigo ambiental' && death.damageX === 144 && death.damageY === 120, JSON.stringify(death));
 }
 
 console.log(

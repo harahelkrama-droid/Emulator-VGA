@@ -214,6 +214,8 @@ export interface BossStrategy {
 
 export interface BossObservation {
   hp: number;
+  /** Tiros consecutivos confirmados sem queda de HP do alvo. */
+  consecutiveNoDamageShots?: number;
   spanX: number;
   spanY: number;
   /** Deslocamento acumulado do chefe (0 ≈ enraizado). */
@@ -360,6 +362,11 @@ export interface BossDirective {
   hpPct: number;
   /** O plano do guia foi abandonado por não ferir. */
   probeMode: boolean;
+  /** Solicita selecionar mísseis após uma sequência de tiros sem efeito. */
+  forceMissile: boolean;
+  /** Sem munição eficaz (ou chefe roteirizado): parar de atirar e recuar. */
+  dryFireRetreat: boolean;
+  consecutiveNoDamageShots: number;
   damageDealt: number;
   hits: number;
   label: string;
@@ -1515,6 +1522,8 @@ const MISFIRE_TICKS = 240;
 const SWITCH_MARGIN = 16;
 /** Tentativas mínimas com uma munição antes de considerar que ela não fere. */
 const PROBE_WINDOW = 26;
+/** Tiros confirmados sem HP perdido antes de trocar munição ou recuar. */
+const DRY_FIRE_SHOTS = 4;
 
 export function createFightMemory(strategyId: string, obs: BossObservation): BossFightMemory {
   return {
@@ -1609,6 +1618,7 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   if (
     strategy.id !== 'gadora' &&
     strategy.id !== GENERIC_BOSS_STRATEGY_ID &&
+    !strategy.special?.doNotKill &&
     memory.ticksInFight > MISFIRE_TICKS &&
     memory.totalDamageDealt === 0 &&
     !memory.probeMode
@@ -1684,7 +1694,32 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   // Janela fechada + fase com lista de preparação → roda a ação de preparação.
   const setupMode = !canFireOnWindow && (phase.ammoWhileClosed?.length ?? 0) > 0;
   const queue = setupMode ? (phase.ammoWhileClosed as BossAmmo[]) : phase.ammo;
-  let ammo = decideAmmo(queue, phase, loadout, obs, memory);
+  const consecutiveNoDamageShots = obs.consecutiveNoDamageShots ?? 0;
+  const forceMissile =
+    consecutiveNoDamageShots === DRY_FIRE_SHOTS &&
+    phase.expectHpDamage !== false &&
+    !strategy.special?.doNotKill &&
+    !(
+      typeof strategy.special?.escapeTriggerSamusHp === 'number' &&
+      obs.samusHp > 0 &&
+      obs.samusHp <= strategy.special.escapeTriggerSamusHp
+    ) &&
+    ammoAvailable('MISSILE', loadout, phase) &&
+    !forbiddenNow(phase, obs).has('MISSILE');
+  const dryFireRetreat =
+    consecutiveNoDamageShots >= DRY_FIRE_SHOTS &&
+    !forceMissile &&
+    !strategy.special?.doNotKill &&
+    phase.expectHpDamage !== false;
+  let ammo = forceMissile
+    ? {
+        ammo: 'MISSILE' as const,
+        slot: 1 as const,
+        label: 'Mísseis · resposta a tiros sem dano',
+        rotated: true,
+        rotationNote: `${consecutiveNoDamageShots} tiros sem dano · selecionando mísseis`,
+      }
+    : decideAmmo(queue, phase, loadout, obs, memory);
 
   // Munição pesada reservada: enquanto a janela não abre, cutuca com o feixe básico
   // em vez de queimar míssil (Kraid nos olhos, esporos caindo, olho do Phantoon).
@@ -1773,6 +1808,8 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   const mayFire =
     role === 'HOLD'
       ? false
+      : dryFireRetreat
+        ? false
       : role === 'FINISHER' || role === 'SETUP' || canFireOnWindow;
 
   const finished = obs.hp <= 0 && memory.ticksInFight > 2;
@@ -1816,6 +1853,9 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
     weakPoint: phase.weakPoint,
     hpPct: Math.round(hpPct * 100) / 100,
     probeMode: memory.probeMode,
+    forceMissile,
+    dryFireRetreat,
+    consecutiveNoDamageShots,
     damageDealt: memory.totalDamageDealt,
     hits: memory.hitsLanded,
     label: `${strategy.name} · ${phase.label}`,

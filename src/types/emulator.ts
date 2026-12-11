@@ -131,6 +131,9 @@ export interface BossFightStatus {
   rotationNote: string | null;
   /** O plano do guia não estava ferindo e o agente caiu para sondagem de munição. */
   probeMode: boolean;
+  consecutiveNoDamageShots: number;
+  forceMissile: boolean;
+  dryFireRetreat: boolean;
   /** Poder do Core-X exposto: parar de atirar e ir coletar. */
   collectWhenExposed: boolean;
   /** Chefe é evento roteirizado: não deve ser morto (ex.: Ridley prólogo, Omega). */
@@ -149,7 +152,12 @@ export interface AIStatusSnapshot {
   /** Morte/game over/continue detectados na WRAM (não confundir com cutscene). */
   deathState?: {
     kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE';
+    /** Sala onde ocorreu o dano que levou à morte (ou fallback quando não foi observado). */
     roomId: number;
+    /** Sala real da transição de morte/game over. */
+    deathRoomId: number;
+    damageX: number | null;
+    damageY: number | null;
     cause: string;
     tick: number;
     deathsInRoom: number;

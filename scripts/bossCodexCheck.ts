@@ -296,6 +296,15 @@ console.log('\n\x1b[1m3. Proibições do guia (a parte que mais importa)\x1b[0m'
   const ridley = run(obs({ hp: 500, spanX: 24, spanY: 22, movedPx: 60, samusHp: 25, prologueState: true }), FULL_LOADOUT, 20, 'ridley-ceres');
   check('Ridley Ceres: sem Super Míssil', ridley.directive.ammo !== 'SUPER_MISSILE', ridley.directive.ammo);
   check('Ridley Ceres: doNotKill ativo', ridley.directive.doNotKill === true);
+  const ridleyDryFire = planBossFight({
+    roomId: 0x42,
+    observation: obs({ hp: 500, spanX: 24, spanY: 22, movedPx: 60, samusHp: 25, prologueState: true, consecutiveNoDamageShots: 4 }),
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'ridley-ceres',
+    memory: null,
+    targetX: 300, targetY: 120, samusX: 200, samusY: 120,
+  });
+  check('Protege doNotKill de troca de munição e recuo forçados', !ridleyDryFire.directive.forceMissile && !ridleyDryFire.directive.dryFireRetreat);
   check('Ridley Ceres: vida em 29 → não persegue', ridley.directive.movement === 'DO_NOT_CHASE', ridley.directive.movement);
 }
 
@@ -368,6 +377,25 @@ console.log('\n\x1b[1m5. Verificação empírica (rotação por dano real)\x1b[0
   check('Rotaciona para a munição que comprovadamente fere', rotated.directive.ammo === 'SUPER_MISSILE', rotated.directive.ammo);
   check('Explica a troca no rotationNote', typeof rotated.directive.rotationNote === 'string' && rotated.directive.rotationNote.includes('Mísseis'), String(rotated.directive.rotationNote));
   check('Marca rotated=true', rotated.directive.rotated === true);
+
+  const dryFire = planBossFight({
+    roomId: 0x42,
+    observation: obs({ hp: 900, consecutiveNoDamageShots: 4, entity: 'NONE' }),
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'generic-boss',
+    memory: null,
+    targetX: 300, targetY: 120, samusX: 200, samusY: 120,
+  });
+  check('Quatro tiros sem dano selecionam míssil', dryFire.directive.forceMissile && dryFire.directive.ammo === 'MISSILE');
+  const dryFireMiss = planBossFight({
+    roomId: 0x42,
+    observation: obs({ hp: 900, consecutiveNoDamageShots: 5, entity: 'NONE' }),
+    loadout: FULL_LOADOUT,
+    boundStrategyId: 'generic-boss',
+    memory: dryFire.memory,
+    targetX: 300, targetY: 120, samusX: 200, samusY: 120,
+  });
+  check('Míssil sem efeito ordena recuo e interrompe disparos', dryFireMiss.directive.dryFireRetreat && !dryFireMiss.directive.mayFire);
 
   // Crocomire: sem dano de HP nenhum, a estratégia NÃO deve ser considerada errada.
   const croc = run(
