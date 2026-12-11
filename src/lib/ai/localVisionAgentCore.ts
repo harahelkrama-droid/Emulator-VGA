@@ -724,6 +724,15 @@ export class LocalVisionAgent {
   /** Sala onde uma luta de chefe está em andamento (HP do chefe cai e o limiar fixo sumiria). */
   private bossEngagedRoomId = -1;
   private samusDamagedThisTick = false;
+  private combatTargetForAction: EnemyInfo | null = null;
+  private combatShotState: {
+    key: string;
+    hp: number;
+    pending: boolean;
+    tick: number;
+    noDamageShots: number;
+  } | null = null;
+  private consecutiveNoDamageShots = 0;
   /** Memória de bloqueio por item: alvo estático que não cai com o armamento atual. */
   private itemGateMemory = new Map<
     string,
@@ -733,10 +742,16 @@ export class LocalVisionAgent {
   private failureMemory = new Map<number, { deaths: number; causes: Map<string, number>; lastTick: number }>();
   private lastDamageCause = '';
   private lastDamageRoomId = -1;
+  private lastDamageTick = -1;
+  private lastDamageX = -1;
+  private lastDamageY = -1;
   private deathPending = false;
   private lastDeath: {
     kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE';
     roomId: number;
+    deathRoomId: number;
+    damageX: number | null;
+    damageY: number | null;
     cause: string;
     tick: number;
     deathsInRoom: number;
@@ -975,6 +990,9 @@ export class LocalVisionAgent {
     this.bossRoomBindings.clear();
     this.bossMemoryRoomId = -1;
     this.bossDirective = null;
+    this.combatTargetForAction = null;
+    this.combatShotState = null;
+    this.consecutiveNoDamageShots = 0;
     this.bossSelectTicks = 0;
     this.bossSlotGaveUp = false;
     this.bossChargeHold = 0;
@@ -985,6 +1003,9 @@ export class LocalVisionAgent {
     this.failureMemory.clear();
     this.lastDamageCause = '';
     this.lastDamageRoomId = -1;
+    this.lastDamageTick = -1;
+    this.lastDamageX = -1;
+    this.lastDamageY = -1;
     this.deathPending = false;
     this.lastDeath = null;
     this.deathEpisodeActive = false;
@@ -1724,7 +1745,15 @@ export class LocalVisionAgent {
     const { jump: jumpKey, run: dashKey } = wram.controls;
     const isGrounded = this.isSamusGrounded(wram);
     const safeColumn = (cx: number): boolean =>
-      cx >= 0 && cx < rw && dropInto(cx) < 0 && !lavaAt(cx, by) && this.resolveBlockType(wram, cx, by) !== 0x8;
+      cx >= 0 &&
+      cx < rw &&
+      dropInto(cx) < 0 &&
+      !lavaAt(cx, by) &&
+      !this.isHazardAt(wram, cx, by) &&
+      this.resolveBlockType(wram, cx, by) !== 0x8;
+    const criticalHp =
+      wram.health <= 1 ||
+      (wram.maxHealth > 0 && wram.health > 0 && wram.health <= wram.maxHealth * 0.05);
 
     // 1) saída vertical da sala: caminhe até ela pelo que estiver livre e suba.
     // Se a comporta do teto estiver FECHADA, a resposta é a do pedido do usuário: atirar
@@ -1765,9 +1794,24 @@ export class LocalVisionAgent {
     }
 
     // 2) sem porta para cima: procure a coluna segura mais próxima (inclusive voltando)
-    for (const dir of [intended === 'RIGHT' ? 'LEFT' : 'RIGHT', intended] as const) {
+    const directions = [intended === 'RIGHT' ? 'LEFT' : 'RIGHT', intended] as const;
+    const orderedDirections = criticalHp
+      ? [...directions].sort((a, b) => {
+          const nearest = (dir: 'LEFT' | 'RIGHT'): number => {
+            const step = dir === 'RIGHT' ? 1 : -1;
+            for (let d = 1; d < rw; d++) {
+              const cx = bx + step * d;
+              if (cx < 0 || cx >= rw) break;
+              if (safeColumn(cx)) return d;
+            }
+            return rw;
+          };
+          return nearest(a) - nearest(b);
+        })
+      : directions;
+    for (const dir of orderedDirections) {
       const step = dir === 'RIGHT' ? 1 : -1;
-      for (let d = 1; d <= 8; d++) {
+      for (let d = 1; d <= (criticalHp ? rw : 8); d++) {
         const cx = bx + step * d;
         if (cx < 0 || cx >= rw) break;
         if (dropInto(cx) >= 0) continue;
@@ -1777,10 +1821,29 @@ export class LocalVisionAgent {
         );
         if (safeColumn(cx) || ledgeUp) {
           const keys: AIKey[] = [dir, dashKey];
-          if (isGrounded && (this.stepIndex % 3 === 0 || !safeColumn(bx))) keys.push(jumpKey);
-          return { keys, reason: `lava à frente · voltando para a borda segura a ${dir === 'RIGHT' ? 'direita' : 'esquerda'}` };
+          if (isGrounded && (criticalHp || this.stepIndex % 3 === 0 || !safeColumn(bx))) keys.push(jumpKey);
+          return {
+            keys,
+            reason: `${criticalHp ? `HP crítico (${wram.health}) · ` : ''}lava à frente · voltando para a borda segura a ${dir === 'RIGHT' ? 'direita' : 'esquerda'}`,
+          };
         }
       }
+    }
+
+    if (criticalHp) {
+      const sideExit = wram.doors
+        .filter((door) => !door.blockedByWall && (door.side === 'LEFT' || door.side === 'RIGHT'))
+        .sort((a, b) => Math.abs(a.x - wram.samusX) - Math.abs(b.x - wram.samusX))[0];
+      if (sideExit) {
+        const keys: AIKey[] = [sideExit.side, dashKey];
+        if (isGrounded) keys.push(jumpKey);
+        return { keys, reason: `HP crítico (${wram.health}) · sem coluna segura · fugindo pela saída ${sideExit.side}` };
+      }
+      const safeDir: 'LEFT' | 'RIGHT' =
+        aheadLavaRow >= 0 ? (intended === 'RIGHT' ? 'LEFT' : 'RIGHT') : intended;
+      const keys: AIKey[] = [safeDir, dashKey];
+      if (isGrounded) keys.push(jumpKey);
+      return { keys, reason: `HP crítico (${wram.health}) · sem coluna segura · saltando para sair da área de lava` };
     }
 
     // 3) cercada: não anda para dentro de jeito nenhum. Segura o lugar (e o plano decide se
@@ -3687,6 +3750,9 @@ export class LocalVisionAgent {
               rotated: this.bossDirective.rotated,
               rotationNote: this.bossDirective.rotationNote,
               probeMode: this.bossDirective.probeMode,
+              consecutiveNoDamageShots: this.bossDirective.consecutiveNoDamageShots,
+              forceMissile: this.bossDirective.forceMissile,
+              dryFireRetreat: this.bossDirective.dryFireRetreat,
               collectWhenExposed: this.bossDirective.collectWhenExposed,
               doNotKill: this.bossDirective.doNotKill,
               letDrain: this.bossDirective.letDrain,
@@ -3845,6 +3911,19 @@ export class LocalVisionAgent {
     uSearchPhase: USearchPhase = 'NONE',
   ): AIAction {
     this.currentMode = mode;
+    if (
+      mode === 'COMBAT' &&
+      this.combatTargetForAction &&
+      keys.includes(wram.controls.shoot)
+    ) {
+      this.combatShotState = {
+        key: `${wram.roomId}:${this.combatTargetForAction.slot}:${this.combatTargetForAction.id}`,
+        hp: this.combatTargetForAction.hp,
+        pending: true,
+        tick: this.stepIndex,
+        noDamageShots: this.consecutiveNoDamageShots,
+      };
+    }
     // O sentinela precisa saber o que estava sendo segurado (para inverter o EMPURRÃO, não a
     // preferência de rota) e o `time` vira a cadência efetiva do laço no player.
     this.lastActionKeys = keys;
@@ -4117,8 +4196,23 @@ export class LocalVisionAgent {
     let samusDamagedThisTick = false;
     let samusBigHealThisTick = false;
     let damageDelta = 0;
-    if (!energyOrStateReset && this.prevHealth > 0 && wram.health > 0) {
+    if (!energyOrStateReset && this.prevHealth > 0 && wram.health >= 0) {
       const deltaHp = this.prevHealth - wram.health;
+      if (deltaHp > 0) {
+        this.lastDamageCause = this.bossEngagedThisTick
+          ? 'chefe/arena'
+          : this.activeSpecialEntity !== 'NONE'
+            ? this.activeSpecialEntity
+            : this.currentMode === 'COMBAT'
+              ? 'combate'
+              : wram.countdownActive
+                ? 'contador/explosão'
+                : 'perigo ambiental';
+        this.lastDamageRoomId = wram.roomId;
+        this.lastDamageTick = this.stepIndex;
+        this.lastDamageX = wram.samusX;
+        this.lastDamageY = wram.samusY;
+      }
       if (deltaHp >= 6) {
         samusDamagedThisTick = true;
         damageDelta = deltaHp;
@@ -4146,18 +4240,6 @@ export class LocalVisionAgent {
     this.prevHealth = wram.health;
     // Usado pelo codex para reconhecer "agarrada" (Draygon) e dano sofrido no tick.
     this.samusDamagedThisTick = samusDamagedThisTick;
-    if (samusDamagedThisTick) {
-      this.lastDamageCause = this.bossEngagedThisTick
-        ? 'chefe/arena'
-        : this.activeSpecialEntity !== 'NONE'
-          ? this.activeSpecialEntity
-          : this.currentMode === 'COMBAT'
-            ? 'combate'
-            : wram.countdownActive
-              ? 'contador/explosão'
-              : 'perigo ambiental';
-      this.lastDamageRoomId = wram.roomId;
-    }
     if (wram.health <= 0) this.deathPending = true;
     else if (wram.gameState === 8) this.deathPending = false;
     // autocorreção: o dano é o rótulo barato de "minha leitura do mundo estava errada"
@@ -6119,6 +6201,7 @@ export class LocalVisionAgent {
   ): AIAction {
     // A diretiva do codex só vale dentro do tick em que foi calculada.
     this.bossDirective = null;
+    this.combatTargetForAction = null;
 
     // Inicializa o sistema de missão (lazy, uma vez por sessão)
     if (!this.missionSystem) {
@@ -7159,9 +7242,18 @@ export class LocalVisionAgent {
   }
 
   private recordDeath(wram: MetroidWramSnapshot, kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE'): void {
-    const roomId = wram.roomId > 0 ? wram.roomId : this.lastDamageRoomId;
+    const deathRoomId = wram.roomId > 0 ? wram.roomId : -1;
+    const hasRecentDamage =
+      this.lastDamageRoomId > 0 &&
+      this.lastDamageTick >= 0 &&
+      this.stepIndex - this.lastDamageTick <= 180;
+    const roomId = hasRecentDamage
+      ? this.lastDamageRoomId
+      : deathRoomId > 0
+        ? deathRoomId
+        : this.lastDamageRoomId;
     const cause =
-      this.lastDamageRoomId === roomId && this.lastDamageCause
+      hasRecentDamage && this.lastDamageCause
         ? this.lastDamageCause
         : 'causa desconhecida';
     let deathsInRoom = 0;
@@ -7177,10 +7269,24 @@ export class LocalVisionAgent {
       this.failureMemory.set(roomId, rec);
       deathsInRoom = rec.deaths;
       // A sala que matou passa a ser menos atraente na navegação, mas não proibida.
-      const extra = this.navExtras.get(roomId);
-      if (extra) extra.danger = Math.min(4, extra.danger + 2);
+      const extra = this.navRoomExtra(roomId, wram.areaIndex);
+      extra.danger = Math.min(4, extra.danger + Math.min(4, rec.deaths + 1));
     }
-    this.lastDeath = { kind, roomId, cause, tick: this.stepIndex, deathsInRoom };
+    this.lastDeath = {
+      kind,
+      roomId,
+      deathRoomId,
+      damageX: hasRecentDamage && this.lastDamageX >= 0 ? this.lastDamageX : null,
+      damageY: hasRecentDamage && this.lastDamageY >= 0 ? this.lastDamageY : null,
+      cause,
+      tick: this.stepIndex,
+      deathsInRoom,
+    };
+    this.lastDamageCause = '';
+    this.lastDamageRoomId = -1;
+    this.lastDamageTick = -1;
+    this.lastDamageX = -1;
+    this.lastDamageY = -1;
     // Retry limpo: a luta anterior não deve ditar munição/fase no respawn.
     this.bossFightMemory.clear();
     this.bossDirective = null;
@@ -7235,6 +7341,30 @@ export class LocalVisionAgent {
         .map(([cause, count]) => ({ cause, count }))
         .sort((a, b) => b.count - a.count),
     };
+  }
+
+  private observeCombatShot(target: EnemyInfo | null, roomId: number): number {
+    if (!target || target.hp <= 0) {
+      this.combatShotState = null;
+      this.consecutiveNoDamageShots = 0;
+      return 0;
+    }
+
+    const key = `${roomId}:${target.slot}:${target.id}`;
+    const previous = this.combatShotState;
+    if (!previous || previous.key !== key || this.stepIndex - previous.tick > 4) {
+      this.combatShotState = { key, hp: target.hp, pending: false, tick: this.stepIndex, noDamageShots: 0 };
+      this.consecutiveNoDamageShots = 0;
+      return 0;
+    }
+
+    if (previous.pending) {
+      this.consecutiveNoDamageShots = target.hp < previous.hp ? 0 : previous.noDamageShots + 1;
+      previous.pending = false;
+      previous.hp = target.hp;
+      previous.noDamageShots = this.consecutiveNoDamageShots;
+    }
+    return this.consecutiveNoDamageShots;
   }
 
   /**
@@ -7413,6 +7543,7 @@ export class LocalVisionAgent {
       this.bigMetroidHealedTick > 0 && this.stepIndex - this.bigMetroidHealedTick < 320;
     const observation: BossObservation = {
       hp: target.hp,
+      consecutiveNoDamageShots: this.consecutiveNoDamageShots,
       spanX: target.xRadius * 2,
       spanY: target.yRadius * 2,
       movedPx: track?.totalMoved ?? 0,
@@ -7498,6 +7629,34 @@ export class LocalVisionAgent {
     const half = roomWidth / 2;
     const faceTo: 'LEFT' | 'RIGHT' = target.x >= wram.samusX ? 'RIGHT' : 'LEFT';
     const awayFrom: 'LEFT' | 'RIGHT' = faceTo === 'RIGHT' ? 'LEFT' : 'RIGHT';
+
+    if (d.dryFireRetreat) {
+      const openSideDoor = wram.doors
+        .filter((door) => !door.blockedByWall && (door.side === 'LEFT' || door.side === 'RIGHT'))
+        .sort((a, b) => Math.abs(a.x - wram.samusX) - Math.abs(b.x - wram.samusX))[0];
+      const retreatDir = openSideDoor?.side ?? awayFrom;
+      const keys: AIKey[] = [retreatDir, dashKey];
+      if (this.nextJump(true, 3)) keys.push(jumpKey);
+      return {
+        keys,
+        tempo: 125,
+        sceneLabel: `Combate · ${d.label} · Recuo`,
+        reason: `${d.consecutiveNoDamageShots} tiros sem efeito · sem munição eficaz · recuando para reposicionar`,
+      };
+    }
+
+    if (d.forceMissile) {
+      const slot = this.slotPlanFor(wram, 'MISSILES');
+      if (slot.tap || slot.restore) {
+        const select = slot.tap ? selectKey : cancelKey;
+        return {
+          keys: [select],
+          tempo: 110,
+          sceneLabel: `Combate · ${d.label} · Troca de munição`,
+          reason: `Tiros repetidos sem dano · ${slot.why}`,
+        };
+      }
+    }
 
     // Vida crítica: nenhum plano de chefe vale apanhar até a morte — recua e dispara para trás.
     const critical = wram.maxHealth > 0 && wram.health > 0 && wram.health < wram.maxHealth * 0.22;
@@ -7666,7 +7825,10 @@ export class LocalVisionAgent {
     } else {
       this.bossChargeHold = 0;
     }
-    if (wantShoot && this.nextShoot(true)) keys.push(shootKey);
+    if (wantShoot && this.nextShoot(true)) {
+      keys.push(shootKey);
+      if (d.forceMissile) this.registerMissileUse();
+    }
     if (this.nextJump(wantJump, jumpHold)) keys.push(jumpKey);
 
     const roleTag =
@@ -7725,6 +7887,8 @@ export class LocalVisionAgent {
     isMetroidLarva = false,
   ): AIAction {
     const { shoot: shootKey, jump: jumpKey, select: selectKey, cancel: cancelKey } = wram.controls;
+    this.combatTargetForAction = nearbyEnemy;
+    const noDamageShots = this.observeCombatShot(nearbyEnemy, wram.roomId);
 
     // Codex de Chefes: reconhece o alvo, aplica o plano do guia e guarda a diretiva do tick.
     const codexPlan = this.planBossFor(
@@ -7740,7 +7904,7 @@ export class LocalVisionAgent {
       const driven = this.applyBossDirective(wram, codexPlan, saxPursuer);
       if (driven) {
         return this.makeMetroidAction(
-          'COMBAT',
+          codexPlan.dryFireRetreat ? 'EXPLORE' : 'COMBAT',
           driven.keys,
           driven.tempo,
           'run',
@@ -7981,6 +8145,79 @@ export class LocalVisionAgent {
 
     const isBossEnemy = target.hp >= 450;
     const lowHealth = wram.maxHealth > 0 && wram.health < wram.maxHealth * 0.30;
+
+    if (!specialTarget && noDamageShots >= 4) {
+      const retreatDir: AIKey = faceDir === 'RIGHT' ? 'LEFT' : 'RIGHT';
+      const criticalHp = wram.maxHealth > 0 && wram.health > 0 && wram.health <= wram.maxHealth * 0.25;
+      if (criticalHp || noDamageShots > 4 || wram.missiles <= 0 || wram.maxMissiles <= 0) {
+        const keys: AIKey[] = [retreatDir, wram.controls.run];
+        if (this.nextJump(true, 3)) keys.push(jumpKey);
+        return this.makeMetroidAction(
+          'EXPLORE',
+          keys,
+          125,
+          'run',
+          motionPct,
+          'Exploração · Recuo de combate',
+          criticalHp
+            ? `HP crítico (${wram.health}/${wram.maxHealth}) · abandonando troca de dano e recuando`
+            : `${noDamageShots} tiros sem efeito · sem míssil eficaz disponível · mudando de posição`,
+          wram,
+        );
+      }
+
+      const slot = this.slotPlanFor(wram, 'MISSILES');
+      if (slot.gaveUp) {
+        const keys: AIKey[] = [retreatDir, wram.controls.run];
+        if (this.nextJump(true, 3)) keys.push(jumpKey);
+        return this.makeMetroidAction(
+          'EXPLORE',
+          keys,
+          125,
+          'run',
+          motionPct,
+          'Exploração · Recuo de combate',
+          `Slot de míssil não disponível · ${slot.why} · recuando`,
+          wram,
+        );
+      }
+      if (slot.tap || slot.restore) {
+        if (slot.tap) this.registerMissileUse();
+        return this.makeMetroidAction(
+          'COMBAT',
+          [slot.tap ? selectKey : cancelKey],
+          110,
+          'run',
+          motionPct,
+          'Combate · Troca de munição',
+          `Tiros sem dano · ${slot.why}`,
+          wram,
+        );
+      }
+      if (wram.selectedHudItem === slot.want && this.nextShoot(true)) {
+        this.registerMissileUse();
+        return this.makeMetroidAction(
+          'COMBAT',
+          [shootKey],
+          125,
+          'run',
+          motionPct,
+          'Combate · Testando míssil',
+          'Feixe sem efeito · testando míssil antes de abandonar o alvo',
+          wram,
+        );
+      }
+      return this.makeMetroidAction(
+        'COMBAT',
+        [],
+        100,
+        'run',
+        motionPct,
+        'Combate · Aguardando míssil',
+        `Aguardando seleção ou cadência do míssil · ${slot.why}`,
+        wram,
+      );
+    }
 
     // HP crítico (<25%) contra inimigo comum: não troca tiro, recua. Chefes e entidades
     // especiais seguem o roteiro do codex, que gerencia munição e janela de dano por conta.
