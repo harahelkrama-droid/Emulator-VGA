@@ -14,7 +14,6 @@
  *
  * Por isso a ordem é:
  *   1. os bundles de fato gerados pelo build (`standalone-export/`, `dist-standalone/`);
- *   2. o fallback versionado `public/standalone.html` — também é uma página autossuficiente,
  *      é justamente o que o `index.html` usa quando o módulo do app não monta.
  *
  * Validação: qualquer candidato com dependência local (`src/main.tsx`, `/@vite`,
@@ -29,7 +28,7 @@ export interface StandaloneHtmlSource {
   /** de onde o HTML veio, para a mensagem de sucesso/erro */
   origin: string;
   /**
-   * `true` quando veio da cópia leve (`public/standalone.html`) e não do bundle completo do
+   * `true` quando veio de uma página fallback e não do bundle completo do
    * `npm run build`. Serve para avisar o usuário em vez de entregar silenciosamente uma
    * versão com menos recursos no Pages.
    */
@@ -60,9 +59,7 @@ export async function loadStandaloneHtml(): Promise<StandaloneHtmlSource> {
   const candidates = [
     './standalone-export/index.html',
     './dist-standalone/index.html',
-    './standalone.html',
     // Deploy servido direto da raiz do repositório mantém o app na subpasta `public/`.
-    './public/standalone.html',
   ];
   const seenFingerprints = new Set<string>();
   for (const url of candidates) {
@@ -80,7 +77,7 @@ export async function loadStandaloneHtml(): Promise<StandaloneHtmlSource> {
     }
   }
   throw new Error(
-    'Bundle standalone indisponível. Rode `npm run build` e publique a pasta `standalone-export/` (ou mantenha `public/standalone.html` no ar) antes de exportar.',
+    'Bundle standalone indisponível. Rode `npm run build` e publique a pasta `standalone-export/` antes de exportar.',
   );
 }
 

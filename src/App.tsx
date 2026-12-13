@@ -574,7 +574,7 @@ export default function App() {
             usuários e para robôs de categorização de filtros web. */}
         <footer className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[#24314a] pt-6 text-xs text-[#94a3bf]">
           <p>
-            © {new Date().getFullYear()} RetroPlay — Emulador com IA local. Projeto de código aberto.
+            © {new Date().getFullYear()} RetroPlay — Emulador retrô no navegador. Projeto de código aberto.
           </p>
           <nav className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <a href="./privacidade.html" className="transition-colors hover:text-[#6ee7b7]">
