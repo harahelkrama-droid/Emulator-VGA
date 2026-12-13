@@ -531,6 +531,12 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
     );
   }
 
+  const snap = action.snapshot;
+  const mode = snap?.mode ?? (phase === 'RUN' ? 'EXPLORE' : 'CUTSCENE');
+  const label = snap?.behaviorLabel ?? action.sceneLabel ?? (phase === 'MENU_AGENT' ? 'Menu' : 'Gameplay');
+  const scene = snap?.sceneLabel ?? action.sceneLabel ?? label;
+  const reason = snap?.reason ?? action.reason ?? 'Sem motivo reportado';
+
   if (wram && wram.valid) {
     if (lastHealth >= 0 && wram.health < lastHealth) {
       emitEvent({
@@ -542,8 +548,8 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
         area: wram.areaIndex,
         x: wram.samusX,
         y: wram.samusY,
-        mode: action.snapshot?.mode,
-        reason: action.reason,
+        mode,
+        reason,
       });
     }
     // Morte não é só health==0: o hack troca para gameState 6/7/0x1F/0x20 antes/depois
@@ -560,10 +566,11 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
         tick,
         room: wram.roomId,
         area: wram.areaIndex,
-        mode: action.snapshot?.mode,
+        mode,
         gameState: wram.gameState,
-        label: action.snapshot?.deathState?.kind ?? null,
-        cause: action.snapshot?.deathState?.cause ?? action.snapshot?.failureMemory?.causes?.[0]?.cause ?? null,
+        label: snap?.deathState?.kind ?? 'Morte sem classificação',
+        cause: snap?.deathState?.cause ?? snap?.failureMemory?.causes?.[0]?.cause ?? 'causa desconhecida',
+        reason,
       });
     }
     if (deathEpisode && wram.gameState === 8 && wram.health > 0) deathEpisode = false;
@@ -576,13 +583,15 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
           tick,
           room: wram.roomId,
           seconds: wram.countdownSeconds,
-          target: action.snapshot?.mapExploration?.target?.label ?? null,
-          scene: action.snapshot?.sceneLabel ?? null,
+          target: snap?.mapExploration?.target?.label ?? 'Fuga do contador',
+          scene,
+          mode,
+          reason,
         });
       }
     }
     if (wram.roomId !== lastRoom) {
-      emitEvent({ kind: 'ROOM', tick, from: lastRoom, to: wram.roomId, area: wram.areaIndex, mode: action.snapshot?.mode });
+      emitEvent({ kind: 'ROOM', tick, from: lastRoom, to: wram.roomId, area: wram.areaIndex, mode, reason });
       lastRoom = wram.roomId;
     }
   }
@@ -610,7 +619,6 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
     }
   }
 
-  const snap = action.snapshot;
   const mapx = snap?.mapExploration;
   const boss = snap?.bossFight;
   const rec = {
@@ -620,10 +628,10 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
     phase,
     fresh: frameFresh,
     dms: decisionMs,
-    mode: snap?.mode,
-    label: snap?.behaviorLabel,
-    scene: snap?.sceneLabel,
-    reason: snap?.reason,
+    mode,
+    label,
+    scene,
+    reason,
     keys: keys.join('+'),
     holdFrames,
     hp: wram?.valid ? wram.health : null,
@@ -668,6 +676,14 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
     stuck: snap?.interaction?.stuckInRoomTicks ?? 0,
     rooms: mapx?.roomsExplored ?? 0,
     boss: boss ? `${boss.bossName}/${boss.role}/${boss.ammoLabel}${boss.windowOpen ? '/WIN' : ''}/dmg${boss.damageDealt}` : null,
+    bossName: boss?.bossName ?? null,
+    bossRole: boss?.role ?? null,
+    bossMayFire: boss?.mayFire ?? false,
+    bossNoDamageShots: boss?.consecutiveNoDamageShots ?? 0,
+    bossForceMissile: boss?.forceMissile ?? false,
+    bossDryFireRetreat: boss?.dryFireRetreat ?? false,
+    bossDamageDealt: boss?.damageDealt ?? 0,
+    bossShot: Boolean(wram?.valid && keys.includes(wram.controls.shoot)),
     bossHpTotal: boss && wram?.valid ? wram.enemies.reduce((sum, enemy) => sum + enemy.hp, 0) : null,
     cd: wram?.valid && wram.countdownActive ? wram.countdownSeconds : null,
   };

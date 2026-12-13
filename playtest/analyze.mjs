@@ -16,6 +16,8 @@ const events = fs.existsSync(path.join(dir, 'events.jsonl'))
       .filter(Boolean)
       .map((l) => JSON.parse(l))
   : [];
+const summaryPath = path.join(dir, 'summary.json');
+const summary = fs.existsSync(summaryPath) ? JSON.parse(fs.readFileSync(summaryPath, 'utf8')) : null;
 
 const pct = (n, d) => (d ? `${((100 * n) / d).toFixed(1)}%` : '—');
 const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
@@ -260,6 +262,7 @@ console.log(lines.join('\n'));
   // playtest/aiPlaytest.ts` injeta $7E:0943/$0947/$0946, as mesmas células que readMetroidWram lê.
   // Sem isso o portão é cego exatamente ao cenário do print do usuário.
   const cdRows = rows.filter((r) => r.phase === 'RUN' && (r.cd ?? 0) > 0);
+  const forcedCountdownRequested = (summary?.forcedCountdown?.afterTick ?? 0) > 0;
   let cdWorstFrozen = 0;
   let cdFrozenAt = null;
   {
@@ -289,14 +292,41 @@ console.log(lines.join('\n'));
   const cdHold = cdRows.filter((r) => !/LEFT|RIGHT|UP|DOWN/.test(r.keys || '')).length;
   const cdCoverPct = cdRows.length ? Math.round((1000 * cdFuga) / cdRows.length) / 10 : 0;
   const maxCdFrozen = 90;
-  const r3 = cdRows.length === 0 || cdWorstFrozen <= maxCdFrozen;
-  const r4 = cdStart === 0;
-  const r5 = cdRows.length === 0 || cdCoverPct >= 30;
+  const r3 = (!forcedCountdownRequested && cdRows.length === 0) || (cdRows.length > 0 && cdWorstFrozen <= maxCdFrozen);
+  const r4 = (!forcedCountdownRequested && cdRows.length === 0) || (cdRows.length > 0 && cdStart === 0);
+  const r5 = (!forcedCountdownRequested && cdRows.length === 0) || (cdRows.length > 0 && cdCoverPct >= 30);
+  let bossDryFireRun = 0;
+  let bossDryFireWorst = 0;
+  let bossDryFireAt = null;
+  for (const r of rows) {
+    const activeDryFire =
+      r.phase === 'RUN' &&
+      r.gs === 8 &&
+      r.mode === 'COMBAT' &&
+      r.boss != null &&
+      (r.bossNoDamageShots ?? 0) >= 4 &&
+      (r.bossMayFire === true || r.bossShot === true);
+    if (activeDryFire) {
+      bossDryFireRun++;
+      if (bossDryFireRun > bossDryFireWorst) {
+        bossDryFireWorst = bossDryFireRun;
+        bossDryFireAt = { tick: r.tick, room: r.room, boss: r.bossName };
+      }
+    } else {
+      bossDryFireRun = 0;
+    }
+  }
+  const maxBossDryFireTicks = 120;
+  const r6 = bossDryFireWorst <= maxBossDryFireTicks;
   say('');
   say('## Modo fuga sob contador (R3–R5)');
   say('');
   if (cdRows.length === 0) {
-    say('- n/d · nenhum tick de contador nesta sessão — rode com `FORCE_COUNTDOWN_AFTER` para cobrir');
+    say(
+      `${forcedCountdownRequested ? '- FAIL' : '- n/d'} · nenhum tick de contador nesta sessão${
+        forcedCountdownRequested ? ' — a injeção forçada foi solicitada, mas não chegou ao WRAM' : ' — rode com `FORCE_COUNTDOWN_AFTER` para cobrir'
+      }`,
+    );
   } else {
     say(
       `- ${r3 ? 'PASS' : 'FAIL'} · R3 maior trecho preso sob o contador: ${cdWorstFrozen} ticks · limite ${maxCdFrozen}${cdFrozenAt ? ` @tick ${cdFrozenAt.tick} sala ${cdFrozenAt.room} x=${cdFrozenAt.x}` : ''} (${cdRows.length} ticks de fuga)`,
@@ -309,7 +339,13 @@ console.log(lines.join('\n'));
     );
   }
   say('');
-  const gateOk = r1 && r2 && r3 && r4 && r5;
+  say('## Combate de chefe sem dano');
+  say('');
+  say(
+    `- ${r6 ? 'PASS' : 'FAIL'} · R6 maior sequência de combate ativo com ≥4 tiros sem dano: ${bossDryFireWorst} ticks · limite ${maxBossDryFireTicks}${bossDryFireAt ? ` @tick ${bossDryFireAt.tick} sala ${bossDryFireAt.room} chefe ${bossDryFireAt.boss}` : ''}`,
+  );
+  say('');
+  const gateOk = r1 && r2 && r3 && r4 && r5 && r6;
   say(gateOk ? '**GATE: PASS**' : '**GATE: FAIL**');
   fs.writeFileSync(path.join(dir, 'gate.md'), g.join('\n') + '\n');
   console.log('\n' + g.join('\n'));
