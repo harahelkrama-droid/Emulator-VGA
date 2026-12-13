@@ -4,5 +4,17 @@
     "file": "games/Super Metroid.sfc",
     "cover": "assets/Super Metroid.png",
     "description": "ROM hack de Super Metroid criado por fãs — não é a ROM comercial original. Incluído na biblioteca como demonstração do emulador e da IA local."
+  },
+  {
+    "title": "Metroid - Zero Mission",
+    "file": "games/Metroid - Zero Mission.gba",
+    "cover": "assets/Metroid - Zero Mission.png",
+    "description": "Remake do Metroid original para Game Boy Advance. Acompanhe Samus Aran em sua primeira missão na Zebes."
+  },
+  {
+    "title": "Light Platinum (BR)",
+    "file": "games/Light Platinum (BR).gba",
+    "cover": "assets/Light Platinum (BR).png",
+    "description": "ROM hack de Pokémon traduzido para português brasileiro, para Game Boy Advance."
   }
 ]

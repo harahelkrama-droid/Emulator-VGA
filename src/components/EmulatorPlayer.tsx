@@ -79,9 +79,10 @@ const VISIBLE_AI_ACTIVITY_ENTRIES = 80;
 type PlayerInputMode = 'keyboard' | 'gamepad';
 
 function readGamepadInputs(gamepad: Gamepad): AIKey[] {
-  if (gamepad.mapping !== 'standard') return [];
-
   const keys = new Set<AIKey>();
+  // Layout padrão de botões (Gamepad API "standard"): vale mesmo quando o navegador
+  // reporta `mapping` vazio — a maioria dos controles Bluetooth genéricos segue essa
+  // ordem (0-3 botões de ação, 4-5 ombros, 8-9 select/start, 12-15 direcional).
   const buttonMap: Array<[number, AIKey]> = [
     [0, 'B'],
     [1, 'A'],
@@ -454,24 +455,42 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
     if (inputMode !== 'gamepad' || !ready || aiActive) return;
 
     let frameId = 0;
+    let lastStatus = '';
+    const updateStatus = (status: string) => {
+      // Evita re-render a cada frame: só atualiza quando o texto muda.
+      if (status !== lastStatus) {
+        lastStatus = status;
+        setGamepadStatus(status);
+      }
+    };
     const pollGamepad = () => {
       const connected = Array.from(navigator.getGamepads()).find((gamepad) => gamepad?.connected);
       if (!connected) {
         setHeldGameInputs([]);
-        setGamepadStatus('Nenhum controle detectado. Conecte-o e pressione qualquer botão.');
-      } else if (connected.mapping !== 'standard') {
-        setHeldGameInputs([]);
-        setGamepadStatus('Este controle não oferece mapeamento padrão compatível.');
+        updateStatus('Nenhum controle detectado. Conecte-o e pressione qualquer botão.');
       } else {
         setHeldGameInputs(readGamepadInputs(connected));
-        setGamepadStatus(`Controle conectado: ${connected.id}`);
+        updateStatus(`Controle conectado: ${connected.id}`);
       }
       frameId = window.requestAnimationFrame(pollGamepad);
     };
 
+    // Feedback imediato ao conectar/desconectar (o polling cobre o resto).
+    const onConnected = (event: GamepadEvent) => {
+      updateStatus(`Controle conectado: ${event.gamepad.id}`);
+    };
+    const onDisconnected = () => {
+      setHeldGameInputs([]);
+      updateStatus('Controle desconectado. Reconecte-o e pressione qualquer botão.');
+    };
+    window.addEventListener('gamepadconnected', onConnected);
+    window.addEventListener('gamepaddisconnected', onDisconnected);
+
     frameId = window.requestAnimationFrame(pollGamepad);
     return () => {
       window.cancelAnimationFrame(frameId);
+      window.removeEventListener('gamepadconnected', onConnected);
+      window.removeEventListener('gamepaddisconnected', onDisconnected);
       setHeldGameInputs([]);
     };
   }, [aiActive, inputMode, ready]);
