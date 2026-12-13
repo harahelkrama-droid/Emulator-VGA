@@ -2,7 +2,7 @@
   "id": "./",
   "name": "RetroPlay — Biblioteca Retrô",
   "short_name": "RetroPlay",
-  "description": "Sua biblioteca de jogos retrô GBA e SNES com IA local sem API, disponível offline após a primeira preparação.",
+  "description": "Sua biblioteca de jogos retrô GBA e SNES com controles manuais e gamepad Bluetooth, disponível offline após a primeira preparação.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

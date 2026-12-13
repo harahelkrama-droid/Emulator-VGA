@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getEmulatorGameManager, isEmulatorReady, primeRamCacheAfterStateChange } from '../lib/emulatorBridge';
-import { clearAIKnowledge, readAIKnowledge, upsertAIKnowledge } from '../lib/saveDb';
+import { getEmulatorGameManager, isEmulatorReady } from '../lib/emulatorBridge';
 import { getSaveSummary, readSaveSlot, writeSaveSlot } from '../lib/saveDb';
-import type { EncounterKnowledgeRecord, SaveSlotSummary } from '../types/emulator';
+import type { SaveSlotSummary } from '../types/emulator';
 
 const EMPTY_SLOTS: [SaveSlotSummary, SaveSlotSummary] = [
   { slot: 1, savedAt: null, byteLength: 0 },
@@ -17,8 +16,6 @@ export function useSaveStates(
   const [slots, setSlots] = useState<[SaveSlotSummary, SaveSlotSummary]>(EMPTY_SLOTS);
   const [slotsStatus, setSlotsStatus] = useState<'checking' | 'ready' | 'error'>('checking');
   const [pendingOverwriteSlot, setPendingOverwriteSlot] = useState<1 | 2 | null>(null);
-  const [knowledgeLog, setKnowledgeLog] = useState<EncounterKnowledgeRecord[]>([]);
-  const knowledgeGameKey = `anonymous::${gameKey}`;
   const currentGameKey = useRef(gameKey);
   const requestId = useRef(0);
   currentGameKey.current = gameKey;
@@ -47,8 +44,6 @@ export function useSaveStates(
       return false;
     }
   }, [gameKey, onNotify]);
-
-  const loadKnowledge = useCallback(async () => readAIKnowledge(knowledgeGameKey), [knowledgeGameKey]);
 
   const saveSlot = useCallback(async (slot: 1 | 2, force = false) => {
     if (!isEmulatorReady()) {
@@ -110,7 +105,6 @@ export function useSaveStates(
       }
       await gm.loadState(saved.state instanceof Uint8Array ? saved.state : new Uint8Array(saved.state));
       if (currentGameKey.current !== gameKey) return;
-      primeRamCacheAfterStateChange();
       noteSaveLoaded();
       onNotify(`Slot ${slot} carregado do navegador.`);
     } catch (error) {
@@ -120,29 +114,13 @@ export function useSaveStates(
     }
   }, [gameKey, noteSaveLoaded, onNotify]);
 
-  const addKnowledge = useCallback(
-    async (entry: Omit<EncounterKnowledgeRecord, 'id' | 'game' | 'defeatedCount' | 'observedAt'>) =>
-      setKnowledgeLog(await upsertAIKnowledge(knowledgeGameKey, entry)),
-    [knowledgeGameKey],
-  );
-
-  const clearKnowledge = useCallback(async () => {
-    await clearAIKnowledge(knowledgeGameKey);
-    setKnowledgeLog([]);
-  }, [knowledgeGameKey]);
-
   return {
     slots,
     slotsStatus,
     pendingOverwriteSlot,
     setPendingOverwriteSlot,
-    knowledgeLog,
-    setKnowledgeLog,
     refreshSlots,
-    loadKnowledge,
     saveSlot,
     loadSlot,
-    addKnowledge,
-    clearKnowledge,
   };
 }
