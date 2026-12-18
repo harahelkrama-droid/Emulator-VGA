@@ -89,7 +89,49 @@ app; a única diferença é que o input vai direto no RetroPad do core headless.
 - Alvo dominante: `FRONTIER` (salas novas) com mensagens "Entrando na próxima sala",
   "Contornando obstáculo com segurança" e inversões de empurrão em bloqueios.
 
-## 5. Limitações conhecidas
+## 5. Estado de confiabilidade (auditoria contra os relatórios antigos)
+
+A remoção anterior da IA teve base em erros reais abaixo. Os números seguintes vêm de
+`GAME_MINUTES=10 ... playtest/aiPlaytest.ts` no snes9x WASM headless, após a restauração
+dos módulos e dos dois ajustes desta branch.
+
+### O que já vem tratado no código atual
+
+| Relatório | Item | Estado |
+| --- | --- | --- |
+| E1 | Erro genérico no boot (WebGL/CDN) | Mitigado: mensagem específica para WebGL ausente e para falha nos espelhos CDN |
+| E3 | Espelhos de CDN mortos (404) | Corrigido: só 2 espelhos vivos; falha tenta o próximo antes do `failBoot` |
+| E8 | Service Worker cacheava ROMs grandes | Corrigido: extensões de ROM e respostas > 2,5 MB não entram no Cache Storage |
+| F1 | Bate-e-volta entre duas salas | `registerRoomBounce` + `applyBounceBan` remove o alvo do ciclo |
+| F2/F8 | Fuga sem saída clara / segurar input na fuga | `escapeFulfilled`, `escapeHoldTicks` e escada BFS de fuga presentes |
+| C3 | Atirar sem munição no chefe | `bossDirective.dryFireRetreat` bloqueia o tiro e troca o plano |
+| E2 | ZIP sem ROM gerava catálogo inválido | `check:export` verde (7 verificações) exige vazio sem ROM |
+
+### O que ainda está aberto (não tratado como resolvido)
+
+| Item | Sintoma medido no run de 10 min | Próximo gate mensurável |
+| --- | --- | --- |
+| E5/C1 — morte no chefe do prólogo | 3 mortes / 12 danos; dano repetido na mesma célula (x≈1557) | `deaths=0` na fase do prólogo; causa e célula gravadas no `deathState` |
+| E4 — feixe seco em hostis genéricos | ~13% dos ticks em "feixe no head · dano 0" | reduzir ticks sem dano em combate; recuar ou esquivar antes de 30 s |
+| E6 — mísseis nunca usados | SELECT 0,1%; 5 mísseis obtidos mas sem porta vermelha no prólogo | rodar com save state que chega a uma porta vermelha/Kraid e contar disparos |
+| E7 — modo fuga com contador | o harness nunca entrou em contador; gate não cobre | cenário headless que força `countdownActive` e exige `escapeFulfilled` |
+| I1–I10 — UX da IA no player | itens menores (atalho de velocidade, botão de reinício, rotulagem) | checklist de UI no `EmulatorPlayer` |
+
+Métricas do run de 10 min (referência para comparar ajustes): 5 235 decisões, 10 salas,
+gate R1/R2 PASS, custo médio 0,33 ms/decisão, backlog de portas 0, `lost=true` em 80
+ticks, modo EXPLORE 63,5% / COMBAT 29,8%.
+
+### Ajustes desta branch sobre os relatórios
+
+1. **Atribuição de morte (E5)**: a evidência do último dano (causa, sala, x/y) sobrevive
+   ao GAME OVER até o respawn com vida; antes uma janela de 180 ticks deixava a morte
+   como "causa desconhecida" sem coordenada.
+2. **Célula perigosa em estalos pequenos (E5)**: 3+ danos pequenos ou 8 HP somados na
+   mesma célula de 16 px viram `dangerCells`; os danos antigos vinham de pancadas de
+   1–8 HP repetidas no mesmo ponto, não de um golpe grande.
+3. **Service Worker (E8)**: ROMs e respostas grandes não são mais cacheados.
+
+## 6. Limitações conhecidas
 
 - **Metroid — Zero Mission (GBA)** não tem leitor estruturado de WRAM: `readMetroidWram`
   exige `EJS_core === 'snes'`. No GBA o player continua jogável manualmente (teclado,
