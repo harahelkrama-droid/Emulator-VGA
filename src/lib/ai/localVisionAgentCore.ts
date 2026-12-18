@@ -745,6 +745,16 @@ export class LocalVisionAgent {
   private lastDamageTick = -1;
   private lastDamageX = -1;
   private lastDamageY = -1;
+  /**
+   * Evidência do dano sobrevive ao game over até o respawn com vida: o GAME OVER neste
+   * hack troca de sala e o HP cai em vários estalos pequenos, então a janela de 180 ticks
+   * antigas deixava a morte sem causa e sem coordenada. Ainda guardamos os estalos por
+   * célula para marcar perigo quando o mesmo ponto repete dano pequeno (C5/E5).
+   */
+  private recentCellHits = new Map<
+    string,
+    { hits: number; delta: number; roomId: number; x: number; y: number; cause: string }
+  >();
   private deathPending = false;
   private lastDeath: {
     kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE';
@@ -1006,6 +1016,7 @@ export class LocalVisionAgent {
     this.lastDamageTick = -1;
     this.lastDamageX = -1;
     this.lastDamageY = -1;
+    this.recentCellHits.clear();
     this.deathPending = false;
     this.lastDeath = null;
     this.deathEpisodeActive = false;
@@ -1448,6 +1459,12 @@ export class LocalVisionAgent {
       this.unbreakableGates.clear();
       this.dangerCells.clear();
       this.doorCrossingPenalty.clear();
+      this.recentCellHits.clear();
+      this.lastDamageCause = '';
+      this.lastDamageRoomId = -1;
+      this.lastDamageTick = -1;
+      this.lastDamageX = -1;
+      this.lastDamageY = -1;
       this.omegaIntroSeenTicks = 0;
       this.omegaVanishedDuringTimer = false;
       this.bigMetroidDrainSeen = false;
@@ -4198,6 +4215,9 @@ export class LocalVisionAgent {
     let damageDelta = 0;
     if (!energyOrStateReset && this.prevHealth > 0 && wram.health >= 0) {
       const deltaHp = this.prevHealth - wram.health;
+      const bx = Math.floor(wram.samusX / 16);
+      const by = Math.floor(wram.samusY / 16);
+      const cellKey = `${wram.roomId}:${bx},${by}`;
       if (deltaHp > 0) {
         this.lastDamageCause = this.bossEngagedThisTick
           ? 'chefe/arena'
@@ -4212,6 +4232,25 @@ export class LocalVisionAgent {
         this.lastDamageTick = this.stepIndex;
         this.lastDamageX = wram.samusX;
         this.lastDamageY = wram.samusY;
+        // Estalos pequenos repetidos na mesma célula também viram perigo: a morte dos
+        // playtests vinha de 8→1 em pancadas de 1–8 HP no mesmo (x,y), não de um golpe só.
+        const hit = this.recentCellHits.get(cellKey) ?? {
+          hits: 0,
+          delta: 0,
+          roomId: wram.roomId,
+          x: wram.samusX,
+          y: wram.samusY,
+          cause: this.lastDamageCause,
+        };
+        hit.hits += 1;
+        hit.delta += deltaHp;
+        hit.x = wram.samusX;
+        hit.y = wram.samusY;
+        hit.cause = this.lastDamageCause;
+        this.recentCellHits.set(cellKey, hit);
+        if (hit.hits >= 3 || hit.delta >= 8) {
+          this.dangerCells.add(cellKey);
+        }
       }
       if (deltaHp >= 6) {
         samusDamagedThisTick = true;
@@ -4226,12 +4265,11 @@ export class LocalVisionAgent {
       if (deltaHp >= 25) {
         this.recentDamageSpikeTick = this.stepIndex;
         // Aprendizado de falhas: marca a célula atual como perigosa para evitar no futuro
-        const bx = Math.floor(wram.samusX / 16);
-        const by = Math.floor(wram.samusY / 16);
-        this.dangerCells.add(`${wram.roomId}:${bx},${by}`);
+        this.dangerCells.add(cellKey);
       } else if (wram.health > this.prevHealth + 15) {
         // Energia recarregada/resetada pelo Metroid Grande, estação ou tanque de reserva
         this.recentDamageSpikeTick = -100;
+        this.recentCellHits.clear();
         if (wram.health - this.prevHealth >= 45 && this.bigMetroidDrainSeen) {
           samusBigHealThisTick = true;
         }
@@ -6222,6 +6260,13 @@ export class LocalVisionAgent {
     }
     if (this.deathEpisodeActive && wram.gameState === 8 && wram.health > 0) {
       this.deathEpisodeActive = false;
+      // Respawn recuperado: a evidência do episódio anterior não deve vazar para a próxima vida.
+      this.lastDamageCause = '';
+      this.lastDamageRoomId = -1;
+      this.lastDamageTick = -1;
+      this.lastDamageX = -1;
+      this.lastDamageY = -1;
+      this.recentCellHits.clear();
     }
 
     // Navegação e mapa vêm antes do dispatch de gameState: com o mapa na tela o jogo pausa
@@ -7243,19 +7288,15 @@ export class LocalVisionAgent {
 
   private recordDeath(wram: MetroidWramSnapshot, kind: 'DEATH' | 'GAME_OVER' | 'CONTINUE'): void {
     const deathRoomId = wram.roomId > 0 ? wram.roomId : -1;
-    const hasRecentDamage =
-      this.lastDamageRoomId > 0 &&
-      this.lastDamageTick >= 0 &&
-      this.stepIndex - this.lastDamageTick <= 180;
-    const roomId = hasRecentDamage
+    // Sem teto de 180 ticks: o GAME OVER deste hack pode vir vários segundos depois do
+    // último estalo registrado (a sala muda para o respawn antes de zerar a energia).
+    const hasDamageEvidence = this.lastDamageRoomId > 0 && this.lastDamageCause !== '';
+    const roomId = hasDamageEvidence
       ? this.lastDamageRoomId
       : deathRoomId > 0
         ? deathRoomId
         : this.lastDamageRoomId;
-    const cause =
-      hasRecentDamage && this.lastDamageCause
-        ? this.lastDamageCause
-        : 'causa desconhecida';
+    const cause = hasDamageEvidence ? this.lastDamageCause : 'causa desconhecida';
     let deathsInRoom = 0;
     if (roomId > 0) {
       const rec = this.failureMemory.get(roomId) ?? {
@@ -7276,17 +7317,14 @@ export class LocalVisionAgent {
       kind,
       roomId,
       deathRoomId,
-      damageX: hasRecentDamage && this.lastDamageX >= 0 ? this.lastDamageX : null,
-      damageY: hasRecentDamage && this.lastDamageY >= 0 ? this.lastDamageY : null,
+      damageX: hasDamageEvidence && this.lastDamageX >= 0 ? this.lastDamageX : null,
+      damageY: hasDamageEvidence && this.lastDamageY >= 0 ? this.lastDamageY : null,
       cause,
       tick: this.stepIndex,
       deathsInRoom,
     };
-    this.lastDamageCause = '';
-    this.lastDamageRoomId = -1;
-    this.lastDamageTick = -1;
-    this.lastDamageX = -1;
-    this.lastDamageY = -1;
+    // A evidência NÃO é apagada aqui: ela é limpa só quando o respawn volta com vida
+    // (gameState 8, HP > 0) ou em reset(), para o próximo game over também citá-la.
     // Retry limpo: a luta anterior não deve ditar munição/fase no respawn.
     this.bossFightMemory.clear();
     this.bossDirective = null;
