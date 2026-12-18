@@ -1,9 +1,9 @@
 import { sendGameInput } from '../lib/emulatorBridge';
-import type { GameButton } from '../types/emulator';
+import type { AIKey } from '../types/emulator';
 
 interface TouchButtonProps {
   label: string;
-  controlKey: GameButton;
+  controlKey: Exclude<AIKey, 'NONE'>;
   className?: string;
 }
 
