@@ -824,6 +824,30 @@ export function planNextTarget(input: PlanInput): PlanResult {
   const backlog: NavBacklogEntry[] = [];
   if (!here) return { target: null, backlog, note: 'sala atual sem registro no grafo' };
 
+  // Portas fechadas da sala atual que exigem item/munição: entram no backlog mesmo
+  // quando a sala do outro lado ainda é desconhecida. Sem este registro a comporta
+  // vermelha/verde/amarela fica sem motivo visível e a IA insiste nela por milhares
+  // de ticks; com o item adquirido, `reopenBacklog()` reabre a entrada.
+  for (const d of here.doors) {
+    if (!d.blockedByWall) continue;
+    const chk = edgeOpenable(here, d, loadout);
+    if (chk.openableNow || !chk.reachableEventually) continue;
+    const gate = gateForDoor(d.color, true);
+    backlog.push({
+      roomId: here.id,
+      doorKey: d.key,
+      need: gate.need,
+      missing: chk.missing,
+      unlockBy:
+        gate.need === 'MISSILES' || gate.need === 'SUPERS' || gate.need === 'POWER_BOMBS'
+          ? 'AMMO'
+          : gate.need === 'BLOCKED'
+            ? 'BOMBS'
+            : 'MORPH_BALL',
+      note: `porta ${gate.label} · sala 0x${here.id.toString(16)}`,
+    });
+  }
+
   const scoreRoom = (room: NavRoom, route: string[], isCurrent = false): RoomScore | null => {
     const dist = route.length;
     let score = -dist * 3 - room.danger * 2;

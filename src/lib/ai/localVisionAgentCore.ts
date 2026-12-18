@@ -7661,25 +7661,73 @@ export class LocalVisionAgent {
     wram: MetroidWramSnapshot,
     d: BossDirective,
     target: EnemyInfo & { dist: number },
-  ): { keys: AIKey[]; tempo: number; sceneLabel: string; reason: string } | null {
+  ): { keys: AIKey[]; tempo: number; sceneLabel: string; reason: string; retreat?: boolean } | null {
     const { shoot: shootKey, jump: jumpKey, run: dashKey, cancel: cancelKey, select: selectKey } = wram.controls;
     const roomWidth = wram.roomWidthPx || 256;
     const half = roomWidth / 2;
     const faceTo: 'LEFT' | 'RIGHT' = target.x >= wram.samusX ? 'RIGHT' : 'LEFT';
     const awayFrom: 'LEFT' | 'RIGHT' = faceTo === 'RIGHT' ? 'LEFT' : 'RIGHT';
 
-    if (d.dryFireRetreat) {
-      const openSideDoor = wram.doors
+    const nearestOpenSideDoor = (): DoorInfo | undefined =>
+      wram.doors
         .filter((door) => !door.blockedByWall && (door.side === 'LEFT' || door.side === 'RIGHT'))
         .sort((a, b) => Math.abs(a.x - wram.samusX) - Math.abs(b.x - wram.samusX))[0];
+
+    const samusHpPct = wram.maxHealth > 0 ? wram.health / wram.maxHealth : 0;
+    // Chefe não-fatal com HP caindo: não espera o dry-fire contar nem o HP crítico (22%).
+    // A partir de 55% a prioridade é sobreviver à chuva de projéteis até a retirada.
+    const lowNonKill = d.doNotKill && samusHpPct > 0 && samusHpPct <= 0.55;
+    if (d.dryFireRetreat || d.nonKillDrift || lowNonKill) {
+      const dodge = planBossDodge({
+        doNotKill: d.doNotKill,
+        role: d.role,
+        movement: d.movement,
+        rangeState: d.rangeState,
+        hpPct: d.hpPct,
+        samusHpPct,
+        damagedThisTick: this.samusDamagedThisTick,
+        stepIndex: this.stepIndex,
+        targetX: target.x,
+        targetY: target.y,
+        samusX: wram.samusX,
+        samusY: wram.samusY,
+        roomWidthPx: wram.roomWidthPx,
+        doors: wram.doors,
+      });
+      const openSideDoor = nearestOpenSideDoor();
+      let retreatDir: AIKey = dodge.step ?? openSideDoor?.side ?? awayFrom;
+      const keys: AIKey[] = [retreatDir, dashKey];
+      if (dodge.jump || this.nextJump(this.samusDamagedThisTick, 3)) {
+        keys.push(jumpKey);
+      }
+      return {
+        keys,
+        tempo: 125,
+        retreat: true,
+        sceneLabel: `Combate · ${d.label} · Recuo`,
+        reason: lowNonKill
+          ? `HP ${wram.health}/${wram.maxHealth} caindo em chefe roteirizado · ${dodge.reason || 'correndo à porta aberta'} até a retirada`
+          : d.nonKillDrift
+            ? `${d.consecutiveNoDamageShots} tiros sem dano mensurável em chefe roteirizado · parando o fogo e recuando até a retirada`
+            : `${d.consecutiveNoDamageShots} tiros sem efeito · sem munição eficaz · recuando para reposicionar`,
+      };
+    }
+
+    // Vida crítica: não vale trocar dano parado. Recua para a porta aberta mais próxima
+    // e não empurra o gatilho neste retorno (o chamador baixa para EXPLORE).
+    const criticalNow =
+      wram.maxHealth > 0 && wram.health > 0 && wram.health < wram.maxHealth * 0.25;
+    if (criticalNow) {
+      const openSideDoor = nearestOpenSideDoor();
       const retreatDir = openSideDoor?.side ?? awayFrom;
       const keys: AIKey[] = [retreatDir, dashKey];
       if (this.nextJump(true, 3)) keys.push(jumpKey);
       return {
         keys,
         tempo: 125,
-        sceneLabel: `Combate · ${d.label} · Recuo`,
-        reason: `${d.consecutiveNoDamageShots} tiros sem efeito · sem munição eficaz · recuando para reposicionar`,
+        retreat: true,
+        sceneLabel: `Combate · ${d.label} · Recuo crítico`,
+        reason: `HP ${wram.health}/${wram.maxHealth} em zona crítica · abandonando a mira e correndo para a porta aberta`,
       };
     }
 
@@ -7941,8 +7989,9 @@ export class LocalVisionAgent {
       // O plano do codex para a SA-X já decide fugir × lutar, mirar e selecionar míssil.
       const driven = this.applyBossDirective(wram, codexPlan, saxPursuer);
       if (driven) {
+        const retreating = codexPlan.dryFireRetreat || codexPlan.nonKillDrift || Boolean(driven.retreat);
         return this.makeMetroidAction(
-          codexPlan.dryFireRetreat ? 'EXPLORE' : 'COMBAT',
+          retreating ? 'EXPLORE' : 'COMBAT',
           driven.keys,
           driven.tempo,
           'run',
@@ -7951,7 +8000,7 @@ export class LocalVisionAgent {
           driven.reason,
           wram,
           true,
-          codexPlan.role !== 'SETUP',
+          !retreating && codexPlan.role !== 'SETUP',
         );
       }
     }
@@ -8166,8 +8215,10 @@ export class LocalVisionAgent {
     if (codexPlan && coreXStage === null && !isMetroidLarva) {
       const driven = this.applyBossDirective(wram, codexPlan, target);
       if (driven) {
+        const retreating =
+          codexPlan.dryFireRetreat || codexPlan.nonKillDrift || Boolean(driven.retreat);
         return this.makeMetroidAction(
-          'COMBAT',
+          retreating ? 'EXPLORE' : 'COMBAT',
           driven.keys,
           driven.tempo,
           'run',
@@ -8176,7 +8227,7 @@ export class LocalVisionAgent {
           driven.reason,
           wram,
           saxPursuer !== null,
-          codexPlan.role === 'ATTACK' || codexPlan.role === 'FINISHER',
+          !retreating && (codexPlan.role === 'ATTACK' || codexPlan.role === 'FINISHER'),
         );
       }
     }
@@ -9468,6 +9519,32 @@ export class LocalVisionAgent {
       const shootAlignedDoor = Boolean(
         alignedSideDoor && targetDoor?.blockedByWall && targetDoorDistance <= 56,
       );
+      // Porta lateral fechada que pede munição pesada: primeiro gira o HUD com SELECT em
+      // vez de despejar feixe na comporta (relatório E6/I4: 5 mísseis coletados, 0 usados,
+      // slot travado no feixe). O SlotDriver desiste com mensagem se a casa não existir.
+      if (pathDoorOnThreshold && wram.selectedHudItem === 0 && targetDoor) {
+        const doorColor = this.navDoorColors.get(`${wram.roomId}:${targetDoor.key}`) ?? 'UNKNOWN';
+        const ammoGate = gateForDoor(doorColor, true);
+        if (ammoGate.needsAmmoNow) {
+          const ammoCheck = checkGate(ammoGate, this.navLoadoutView(wram));
+          if (!ammoCheck.openableNow && ammoCheck.reachableEventually) {
+            const slot = this.slotPlanFor(wram, ammoGate.need);
+            if (slot.tap) {
+              const selKey: AIKey = wram.controls.select;
+              return this.makeMetroidAction(
+                'EXPLORE',
+                [moveKey === 'NONE' ? this.moveDir : moveKey, selKey],
+                120,
+                'run',
+                motionPct,
+                'Exploração · Porta fechada · selecionar munição',
+                `Porta ${ammoGate.label} na soleira · ${slot.why}`,
+                wram,
+              );
+            }
+          }
+        }
+      }
       // ── RF06: tiro só com motivo ─────────────────────────────────────────────────────
       // Alvo de verdade (porta fechada na soleira, bloco destrutível, fuga) tem prioridade e
       // ignora o orçamento; a "sonda pontual" passa pelo orçamento para não virar metralhadora.

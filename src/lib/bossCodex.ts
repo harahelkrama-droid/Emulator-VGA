@@ -366,6 +366,9 @@ export interface BossDirective {
   forceMissile: boolean;
   /** Sem munição eficaz (ou chefe roteirizado): parar de atirar e recuar. */
   dryFireRetreat: boolean;
+  /** Chefe não-fatal (Ridley do prólogo) após tiros sem dano: parar de atirar e se
+   *  deslocar até a porta aberta para sobreviver à retirada scriptada. */
+  nonKillDrift: boolean;
   consecutiveNoDamageShots: number;
   damageDealt: number;
   hits: number;
@@ -1711,6 +1714,13 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
     !forceMissile &&
     !strategy.special?.doNotKill &&
     phase.expectHpDamage !== false;
+  // Chefe roteirizado que não se mata nesta luta (Ridley/Ceres): depois de alguns
+  // tiros sem dano visível, segurar o feixe não muda a fase — parar de atirar e
+  // caminhar para a porta aberta sobrevive até a retirada scriptada do evento.
+  const nonKillDrift =
+    Boolean(strategy.special?.doNotKill) &&
+    consecutiveNoDamageShots >= DRY_FIRE_SHOTS &&
+    !forceMissile;
   let ammo = forceMissile
     ? {
         ammo: 'MISSILE' as const,
@@ -1808,7 +1818,7 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
   const mayFire =
     role === 'HOLD'
       ? false
-      : dryFireRetreat
+      : dryFireRetreat || nonKillDrift
         ? false
       : role === 'FINISHER' || role === 'SETUP' || canFireOnWindow;
 
@@ -1855,6 +1865,7 @@ export function planBossFight(input: BossFightInput): BossPlanResult {
     probeMode: memory.probeMode,
     forceMissile,
     dryFireRetreat,
+    nonKillDrift,
     consecutiveNoDamageShots,
     damageDealt: memory.totalDamageDealt,
     hits: memory.hitsLanded,

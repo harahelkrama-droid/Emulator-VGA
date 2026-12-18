@@ -131,6 +131,26 @@ ticks, modo EXPLORE 63,5% / COMBAT 29,8%.
    1–8 HP repetidas no mesmo ponto, não de um golpe grande.
 3. **Service Worker (E8)**: ROMs e respostas grandes não são mais cacheados.
 
+### Ajustes P1 anti-travamento (medidos no harness headless de 5 min)
+
+| item | antes (código restaurado, `out5`) | depois (gate oficial, `out3`) |
+| --- | --- | --- |
+| R6 — sequência de tiros sem dano no chefe | **FAIL**, 437 ticks de fogo seco (Ridley prólogo) | **PASS**, 0 ticks |
+| R2 — maior trecho preso na mesma sala | 331 ticks de stall declarado; 660 ticks na mesma sala | **PASS**, stall declarado máx 90; trecho congelado 107 ticks (limite 120) |
+| R1 — salas visitadas em 5 min | abaixo da cobertura útil | 11 salas (mínimo 3) |
+| decisões / custo | — | 2 671 decisões, 8,93/s, 0,37 ms/decisão |
+
+Mudanças aplicadas:
+
+1. **`mapStrategy.ts` `planNextTarget`**: portas bloqueadas da sala atual que falham no `checkGate` mas são `reachableEventually` agora entram no backlog de navegação; antes o backlog só vinha de salas do grafo já conhecidas, e o agente repetia a porta sem saída.
+2. **`bossCodex.ts`**: novo campo `nonKillDrift` na diretiva; com `doNotKill`, `mayFire=false` depois de `DRY_FIRE_SHOTS` (4) tiros sem dano e sem míssil forçado, eliminando o fogo seco no Ridley do Ceres.
+3. **`localVisionAgentCore.ts` `applyBossDirective`**: rama de recuo antecipado em `nonKillDrift`/`lowNonKill`, usando `planBossDodge()` (passo/pulo/dash); ao recuar os dois pontos de chamada (SA-X e codex genérico) voltam ao modo `EXPLORE` e não marcam combate ativo.
+4. **Bloqueio de porta pesada (`pathStep`)**: quando a porta exige munição pesada e o HUD está no feixe, o agente chama `slotPlanFor()` e aperta SELECT antes de atirar.
+5. **Toque (E13)**: solta o botão em `onPointerLeave`/`onLostPointerCapture` e bloqueia o menu de contexto, evitando teclas presas em tela tátil.
+6. **Higiene**: removido `src/lib/externalAI.ts` (sem importadores); `romdev-core-host`/`romdev-platform-snes` viraram `devDependencies` e o CI canário usa só `npm ci`.
+
+Saldo restante (não bloqueia o gate): 2 mortes e 9 danos concentrados na fase do Ceres (sala de combate do Ridley `0x8CF1` e trecho de corte `0x8D37`), mísseis coletados ainda não disparados nesse prólogo curto e `abil=1` — a progressão de habilidades precisa de save state mais avançado ou partida longa para ser exercida.
+
 ## 6. Limitações conhecidas
 
 - **Metroid — Zero Mission (GBA)** não tem leitor estruturado de WRAM: `readMetroidWram`
