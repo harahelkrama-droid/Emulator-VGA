@@ -94,6 +94,7 @@ import {
 import { detectDangerColor } from '../visionDanger';
 import { planBossDodge, isAirborneThreat } from './combatTactics';
 import { getMissionSystem, type SectorId, type MissionSystem } from '../missionSystem';
+import { HazardMemory } from '../hazardMemory';
 
 function getMetroidMenuScreen(wram: MetroidWramSnapshot): number {
   return resolveMetroidMenuScreen(wram.gameState, wram.menuScreen, wram.menuSubscreen);
@@ -110,7 +111,7 @@ function getMetroidMenuScreen(wram: MetroidWramSnapshot): number {
  * `SPATIAL_REGION_COOLDOWN` é o tempo que a região que deu ciclo fica penalizada: ela não é
  * proibida para sempre (o mundo pode mudar), mas também não é retentada no próximo segundo.
  */
-const SPATIAL_RECOVERY_TICKS = 60;
+const SPATIAL_RECOVERY_TICKS = 40;
 const SPATIAL_REGION_COOLDOWN = 900;
 /**
  * Varredura de piso logo após entrar numa sala (RF03, "Regra de Entrada em Nova Sala").
@@ -583,6 +584,11 @@ export class LocalVisionAgent {
   private unbreakableGates = new Set<string>();
   // Células do mapa de blocos onde a IA morreu ou ficou presa (aprendizado de falhas)
   private dangerCells = new Set<string>();
+  // Zona de perigo por sala (E5/I3 do playtest): pancadas repetidas e mortes viram um
+  // envelope x/y. O pathfinding paga custo extra dentro da zona e a escolha de porta
+  // desempata para longe dela — a célula fina de 16 px mudava a cada pancada e o veto
+  // nunca segurava a repetição do ciclo dano→morte na mesma faixa.
+  private hazardMemory = new HazardMemory();
 
   // Sistema de exploração do mapa: rastreia salas visitadas e quando o mapa foi "ganho"
   private roomsExplored = new Set<number>();
@@ -829,6 +835,9 @@ export class LocalVisionAgent {
   /** sala em que a rota da beira de lava foi "commitada" (o guard não solta o comando) */
   private lavaEdgeCommitRoom = -1;
   private lavaTopRow = -1;
+  /** orçamento próprio da retirada crítica do EXPLORE: sem progresso ela não pode segurar o resto da decisão. */
+  private criticalRetreatTicks = 0;
+  private criticalRetreatRoom = -1;
   private lastNewRoomTick = 0;
   private lastNavProgressTick = 0;
   /**
@@ -955,6 +964,7 @@ export class LocalVisionAgent {
     this.itemChaseTicks = 0;
     this.unbreakableGates.clear();
     this.dangerCells.clear();
+    this.hazardMemory.clear();
     this.doorCrossingPenalty.clear();
     this.resetUSearch();
     this.visualUSearch = {
@@ -1036,6 +1046,8 @@ export class LocalVisionAgent {
     this.lavaCamX = -1;
     this.lavaCamY = -1;
     this.lavaTopRow = -1;
+    this.criticalRetreatTicks = 0;
+    this.criticalRetreatRoom = -1;
     this.lastNewRoomTick = 0;
     this.lastNavProgressTick = 0;
     this.navLost = { lost: false, cause: null, severity: 0, note: 'reset' };
@@ -1458,6 +1470,7 @@ export class LocalVisionAgent {
       this.recentBlockedSpots = [];
       this.unbreakableGates.clear();
       this.dangerCells.clear();
+      this.hazardMemory.clear();
       this.doorCrossingPenalty.clear();
       this.recentCellHits.clear();
       this.lastDamageCause = '';
@@ -2927,6 +2940,10 @@ export class LocalVisionAgent {
       .sort((a, b) => {
         const closedFirst = Number(a.blockedByWall) - Number(b.blockedByWall);
         if (closedFirst !== 0) return closedFirst;
+        // Porta perto da zona fatal/perigosa perde para a mais segura antes da distância.
+        const aHazard = this.hazardMemory.doorRepulse(wram.roomId, a.x, a.y);
+        const bHazard = this.hazardMemory.doorRepulse(wram.roomId, b.x, b.y);
+        if (aHazard !== bHazard) return aHazard - bHazard;
         const aDist = Math.hypot(a.x - wram.samusX, a.y - wram.samusY);
         const bDist = Math.hypot(b.x - wram.samusX, b.y - wram.samusY);
         return aDist - bDist;
@@ -4251,6 +4268,16 @@ export class LocalVisionAgent {
         if (hit.hits >= 3 || hit.delta >= 8) {
           this.dangerCells.add(cellKey);
         }
+        // Zona de perigo por sala: a pancada vira um envelope x/y que sobrevive ao
+        // movimento da Samus entre golpes (a célula fina de 16 px não segurava o veto).
+        this.hazardMemory.recordHit(
+          wram.roomId,
+          wram.samusX,
+          wram.samusY,
+          deltaHp,
+          this.lastDamageCause,
+          this.stepIndex,
+        );
       }
       if (deltaHp >= 6) {
         samusDamagedThisTick = true;
@@ -5007,6 +5034,10 @@ export class LocalVisionAgent {
       let nextCost = dist[fromIdx] + edgeCost;
       // Penaliza células próximas a inimigos ativos para evitar caminhar direto neles
       if (isNearEnemy(nx, ny)) nextCost += 40;
+      // Zona de perigo/fatal da mesma sala: pancadas e mortes repetidas viram custo extra
+      // no Dijkstra (E5/I3). É aplicado no relaxEdge único, então vale para caminhada,
+      // pulo, queda e arco de pulo sem pesar duas vezes.
+      nextCost += this.hazardMemory.repulseCost(wram.roomId, nx * 16 + 8, ny * 16 + 8);
       if (nextCost < dist[nIdx]) {
         dist[nIdx] = nextCost;
         parent[nIdx] = fromIdx;
@@ -7312,6 +7343,15 @@ export class LocalVisionAgent {
       // A sala que matou passa a ser menos atraente na navegação, mas não proibida.
       const extra = this.navRoomExtra(roomId, wram.areaIndex);
       extra.danger = Math.min(4, extra.danger + Math.min(4, rec.deaths + 1));
+      // Zona fatal: a morte e o ponto do último dano viram custo alto no Dijkstra e no
+      // desempate de porta; sem isso o respawn repetia a mesma faixa (I3/E5).
+      this.hazardMemory.recordDeath(
+        roomId,
+        hasDamageEvidence ? this.lastDamageX : -1,
+        hasDamageEvidence ? this.lastDamageY : -1,
+        cause,
+        this.stepIndex,
+      );
     }
     this.lastDeath = {
       kind,
@@ -8772,6 +8812,90 @@ export class LocalVisionAgent {
       );
     }
 
+    // ─── RETIRADA CRÍTICA (E5/I3): com HP ≤25% fora de chefe/contador, a exploração
+    // para de perseguir porta e foge para a porta aberta mais afastada da zona fatal.
+    // Antes o estado EXPLORE continuava andando na mesma faixa que causava os 5 game
+    // over seguidos; o combate já tinha recuo crítico, mas o explore não.
+    const criticalExploreHp =
+      wram.maxHealth > 0 && wram.health > 0 && wram.health <= wram.maxHealth * 0.25;
+    // Orçamento próprio da retirada: sem progresso, 40 ticks seguidos bastam; depois o fluxo
+    // normal (StuckSentinel / EscapeLadder) reassume, senão o ramo crítico travava a run em
+    // 128+ ticks sem que nenhum sentinela visse os ticks (retorno antecipado da decisão).
+    if (wram.roomId !== this.criticalRetreatRoom) {
+      this.criticalRetreatRoom = wram.roomId;
+      this.criticalRetreatTicks = 0;
+    }
+    if (!criticalExploreHp) this.criticalRetreatTicks = 0;
+    this.criticalRetreatTicks += criticalExploreHp ? 1 : 0;
+    const criticalBudgetOk = this.criticalRetreatTicks <= 40;
+    // Com lago de lava ativo, a regra crítica específica do lago (recuo à coluna segura)
+    // é a dona da decisão; esta retirada geral não a intercepta.
+    if (
+      criticalExploreHp &&
+      criticalBudgetOk &&
+      !this.bossEngagedThisTick &&
+      !wram.countdownActive &&
+      !this.lavaLake
+    ) {
+      const summary = this.hazardMemory.zoneSummary(wram.roomId);
+      const scored = wram.doors
+        .filter((d) => !d.blockedByWall && (d.side === 'LEFT' || d.side === 'RIGHT'))
+        .map((d) => {
+          const repulse = this.hazardMemory.doorRepulse(wram.roomId, d.x, d.y);
+          const zoneDist = summary
+            ? Math.hypot(d.x - summary.centerX, d.y - summary.centerY)
+            : Math.hypot(d.x - wram.samusX, d.y - wram.samusY);
+          return {
+            door: d,
+            repulse,
+            zoneDist,
+            dist: Math.hypot(d.x - wram.samusX, d.y - wram.samusY),
+          };
+        })
+        .sort((a, b) => a.repulse - b.repulse || b.zoneDist - a.zoneDist || a.dist - b.dist);
+      const safest = scored[0];
+      if (safest) {
+        this.moveDir = safest.door.side as 'LEFT' | 'RIGHT';
+        return this.makeMetroidAction(
+          'EXPLORE',
+          [this.moveDir, dashKey],
+          130,
+          'run',
+          motionPct,
+          'Exploração · Retirada crítica',
+          summary
+            ? `HP crítico ${wram.health}/${wram.maxHealth} ≤25% · zona ${summary.cause || ''} (${summary.hits} pancadas/${summary.deaths} mortes) · porta afastada (repulso ${safest.repulse}, dist-zona ${Math.round(safest.zoneDist)})`
+            : `HP crítico ${wram.health}/${wram.maxHealth} ≤25% · recuando à porta aberta mais próxima`,
+          wram,
+        );
+      }
+      // Sem porta lateral: andar para fora do centro da zona é melhor que ficar parado dentro
+      // da faixa de dano; só se segura quando não há zona conhecida (nada a evitar).
+      if (summary) {
+        const away: 'LEFT' | 'RIGHT' = wram.samusX <= summary.centerX ? 'RIGHT' : 'LEFT';
+        return this.makeMetroidAction(
+          'EXPLORE',
+          [away, dashKey],
+          120,
+          'run',
+          motionPct,
+          'Exploração · Recuo crítico fora da zona',
+          `HP crítico ${wram.health}/${wram.maxHealth} ≤25% · sem porta lateral · recuando para ${away} do centro da zona (${summary.hits} pancadas/${summary.deaths} mortes)`,
+          wram,
+        );
+      }
+      return this.makeMetroidAction(
+        'EXPLORE',
+        [],
+        120,
+        'run',
+        motionPct,
+        'Exploração · Aguardando fora da zona de dano',
+        `HP crítico ${wram.health}/${wram.maxHealth} ≤25% · sem porta nem zona conhecida · segurando em vez de avançar`,
+        wram,
+      );
+    }
+
     // Cancela arma secundária fora da janela de até 2 disparos de teste.
     // Durante uma luta de chefe a munição é do plano do codex: cancelar ali troca de arma
     // a cada tick e o agente nunca descarrega o Super Míssil na hora certa.
@@ -8862,6 +8986,17 @@ export class LocalVisionAgent {
     // rota vinda do grafo + da leitura do mapa: porta do plano tem prioridade máxima,
     // porta que não abre agora (cor/munição) sai do caminho
     this.applyNavBiasToDoorTargets(wram, doorTargets);
+
+    // E5: porta perto da zona fatal/perigosa (pancadas/mortes repetidas) perde para a
+    // mais segura antes da prioridade normal; sem zona, a ordem permanece a mesma.
+    if (doorTargets.length > 1) {
+      doorTargets.sort(
+        (a, b) =>
+          this.hazardMemory.doorRepulse(wram.roomId, a.bx * 16 + 8, a.by * 16 + 8) -
+            this.hazardMemory.doorRepulse(wram.roomId, b.bx * 16 + 8, b.by * 16 + 8) ||
+          a.priority - b.priority,
+      );
+    }
 
     // FUGA CUMPRIDA: a porta que leva de volta à sala que explodiu sai do caminho. E não bastava o
     // `break` no laço acima — o fallback de "nenhuma porta virou objetivo, então empurra todas"

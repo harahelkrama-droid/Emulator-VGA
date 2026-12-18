@@ -111,15 +111,16 @@ dos módulos e dos dois ajustes desta branch.
 
 | Item | Sintoma medido no run de 10 min | Próximo gate mensurável |
 | --- | --- | --- |
-| E5/C1 — morte no chefe do prólogo | 3 mortes / 12 danos; dano repetido na mesma célula (x≈1557) | `deaths=0` na fase do prólogo; causa e célula gravadas no `deathState` |
+| E5/C1 — morte no prólogo (Ridley/Ceres do hack) | ainda 5 mortes / 15–18 danos, todos na sala `0x8CF1` (e um em `0x8D37`); a memória de zona agora grava causa, célula e mortes por sala, e a retirada crítica foge da zona, mas os golpes do roteiro do prólogo continuam determinísticos | `deaths=0` no prólogo exige save state já pós-Ceres ou leitor do timer real do Ceres; com o ROM atual o gate de travamento passa, o de vidas não |
 | E4 — feixe seco em hostis genéricos | ~13% dos ticks em "feixe no head · dano 0" | reduzir ticks sem dano em combate; recuar ou esquivar antes de 30 s |
 | E6 — mísseis nunca usados | SELECT 0,1%; 5 mísseis obtidos mas sem porta vermelha no prólogo | rodar com save state que chega a uma porta vermelha/Kraid e contar disparos |
 | E7 — modo fuga com contador | o harness nunca entrou em contador; gate não cobre | cenário headless que força `countdownActive` e exige `escapeFulfilled` |
 | I1–I10 — UX da IA no player | itens menores (atalho de velocidade, botão de reinício, rotulagem) | checklist de UI no `EmulatorPlayer` |
 
-Métricas do run de 10 min (referência para comparar ajustes): 5 235 decisões, 10 salas,
-gate R1/R2 PASS, custo médio 0,33 ms/decisão, backlog de portas 0, `lost=true` em 80
-ticks, modo EXPLORE 63,5% / COMBAT 29,8%.
+Métricas do run de 10 min desta branch (`playtest/fixed-10e`, snes9x WASM headless):
+gate R1/R2/R6 **PASS**, 10–11 salas visitadas, maior trecho congelado 114–117 ticks
+(limite 120), backlog de portas trancadas 0, custo médio ~0,25 ms/decisão; o run com
+contador forçado (`fixed-cd4`) passa também R3–R5 (270 ticks de fuga com alvo em 100%).
 
 ### Ajustes desta branch sobre os relatórios
 
@@ -148,8 +149,13 @@ Mudanças aplicadas:
 4. **Bloqueio de porta pesada (`pathStep`)**: quando a porta exige munição pesada e o HUD está no feixe, o agente chama `slotPlanFor()` e aperta SELECT antes de atirar.
 5. **Toque (E13)**: solta o botão em `onPointerLeave`/`onLostPointerCapture` e bloqueia o menu de contexto, evitando teclas presas em tela tátil.
 6. **Higiene**: removido `src/lib/externalAI.ts` (sem importadores); `romdev-core-host`/`romdev-platform-snes` viraram `devDependencies` e o CI canário usa só `npm ci`.
+7. **Memória de zona perigosa (E5/I3)**: novo módulo puro `src/lib/hazardMemory.ts` — envelope x/y por sala com pancadas, HP perdido, mortes e causa; o Dijkstra paga custo extra dentro da zona e a escolha de porta desempata pelo afastamento. Coberto por `npm run check:hazard` (11 grupos de asserções) e enganchado no `check:all`.
+8. **Retirada crítica no EXPLORE**: com HP ≤25% (fora de chefe, contador e lago de lava), a exploração para de perseguir porta e foge para a porta lateral aberta mais afastada da zona; sem porta, anda para longe do centro da zona em vez de parar dentro do dano. Orçamento próprio de 40 ticks: depois o StuckSentinel/EscapeLadder reassumem, evitando travamento longo.
+9. **Observabilidade do dano**: os eventos `DAMAGE`/`DEATH` do harness carregam HP atual, HP máximo, célula 16×16 e coordenadas; `playtest/analyze.mjs` imprime a lista de mortes (causa, célula, `mortesNaSala`) e os maiores focos de dano.
+10. **Correções de estabilidade**: `makeSaveGameKey` codifica core (`snes`/`gba`), extensão e tamanho na chave do slot (E16); a bandeira de mount do player só é posta dentro do `requestAnimationFrame` (E11); `externalAI.ts` morto removido (E10).
+11. **Anti-travamento fino**: o orçamento da recuperação espacial caiu de 60 para 40 ticks; medido no run normal, o pior trecho congelado ficou em 114–117 ticks contra o limite 120 do gate R2.
 
-Saldo restante (não bloqueia o gate): 2 mortes e 9 danos concentrados na fase do Ceres (sala de combate do Ridley `0x8CF1` e trecho de corte `0x8D37`), mísseis coletados ainda não disparados nesse prólogo curto e `abil=1` — a progressão de habilidades precisa de save state mais avançado ou partida longa para ser exercida.
+Saldo restante (não bloqueia o gate): 5 mortes e 15–18 danos concentrados no prólogo Ceres/X-Fusion (salas `0x8CF1` e `0x8D37`), em golpes de roteiro determinísticos que a memória de zona agora registra e evita ao se recuperar, mas que um save state pós-Ceres ou suporte ao timer real do Ceres ainda precisaria eliminar por completo; mísseis coletados não são disparados nesse prólogo curto (não há porta vermelha/verde/amarela fechada antes de Zebes) e `abil=1` — a progressão de habilidades precisa de partida longa ou save state avançado para ser exercida.
 
 ## 6. Limitações conhecidas
 
@@ -160,5 +166,12 @@ Saldo restante (não bloqueia o gate): 2 mortes e 9 danos concentrados na fase d
   hack X-Fusion).
 - O núcleo do EmulatorJS exige **WebGL** (aceleração de hardware); navegadores headless
   sem GPU mostram a tela de erro própria do app e não boots o jogo.
-- OS arquivos de ROM em `public/games/` são apenas material local de teste; publique
+- Os arquivos de ROM em `public/games/` são apenas material local de teste; publique
   o site somente com ROMs autorizadas (ver README, seção de publicação no GitHub Pages).
+- **Prólogo Ceres do ROM testado (hack X-Fusion)**: os danos e game overs das salas
+  `0x8CF1`/`0x8D37` são scriptados e determinísticos (mesmos ticks em runs repetidas);
+  o leitor atual do contador real do Ceres (`$7E:0943–$7E:0947`) não dispara em
+  condições headless, e a fuga só é exercida com `FORCE_COUNTDOWN_AFTER`. Para validar
+  a IA de Zebes (portas de cor, mísseis, trajes, chefes), use um save state que comece
+  depois do Ceres; a navegação guiada pelo banco de salas/habilidades não cobre ainda a
+  fase de introdução automática.

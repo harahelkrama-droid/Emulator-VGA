@@ -33,13 +33,26 @@ function openSaveDB(): Promise<IDBDatabase> {
  * Chave estável do jogo nos saves.
  *
  * A chave era o `file` do `GameItem`. Para ROM local isso é uma URL de blob
- * (`blob:https://host/uuid`) que muda a cada carregamento — ou seja, o save do slot 1 sumia
- * quando o usuário reabria o mesmo arquivo. Nome + tamanho do arquivo é o que sobra de
- * estável para uma ROM aberta do aparelho.
+ * (`blob:https://host/uuid`) que muda a cada carregamento — ou seja, o save do slot 1
+ * sumia quando o usuário reabria o mesmo arquivo. Nome + extensão + tamanho do arquivo
+ * é o que sobra de estável para uma ROM aberta do aparelho.
+ *
+ * E16: o núcleo (snes/gba) e a extensão entram na chave para que duas ROMs diferentes
+ * (ou um SNES e um GBA de mesmo nome/tamanho) não dividam slots, e para que um estado
+ * salvo de outro núcleo nunca seja carregado por engano.
  */
-export function makeSaveGameKey(game: { title: string; file: string; sizeBytes?: number }): string {
-  if (game.sizeBytes) return `${game.title}::${game.sizeBytes}`;
-  return game.file;
+export function makeSaveGameKey(game: {
+  title: string;
+  file: string;
+  fileExt?: string;
+  sizeBytes?: number;
+}): string {
+  const ext = (game.fileExt || game.file.split('?')[0].split('.').pop() || '').toLowerCase();
+  const SNES_EXT = new Set(['sfc', 'smc', 'swc', 'fig', 'bs']);
+  const GBA_EXT = new Set(['gba', 'gbc', 'gb']);
+  const core = SNES_EXT.has(ext) ? 'snes' : GBA_EXT.has(ext) ? 'gba' : ext || 'blob';
+  if (game.sizeBytes) return `${core}::${game.title}::${ext || 'blob'}::${game.sizeBytes}`;
+  return `${core}::${game.file}`;
 }
 
 function makeSlotId(gameKey: string, slot: 1 | 2): string {

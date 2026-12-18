@@ -26,3 +26,7 @@ playtest/out*/
 playtest/scenarios/*.state
 playtest/scenario-results/
 playtest/*.log
+
+# Runs headles locais desta branch (evidência, não entram no git)
+playtest/base-10/
+playtest/fixed-*/

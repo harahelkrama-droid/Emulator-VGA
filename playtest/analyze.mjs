@@ -143,6 +143,29 @@ L('');
 const kinds = new Map();
 for (const e of events) kinds.set(e.kind, (kinds.get(e.kind) || 0) + 1);
 for (const [k, n] of [...kinds.entries()].sort((a, b) => b[1] - a[1])) L(`- ${k}: ${n}`);
+const deaths = events.filter((e) => e.kind === 'DEATH');
+if (deaths.length) {
+  L('');
+  L('### Mortes (causa e célula do último dano)');
+  L('');
+  for (const d of deaths) {
+    L(
+      `- t=${d.tick} sala 0x${(d.room ?? 0).toString(16).toUpperCase()} causa="${d.cause}" x=${d.x ?? '?'} y=${d.y ?? '?'} célula=(${d.cellBx ?? '?'},${d.cellBy ?? '?'}) mortesNaSala=${d.deathsInRoom ?? '?'} :: ${d.reason ?? ''}`,
+    );
+  }
+}
+const damageByCell = new Map();
+for (const e of events.filter((e) => e.kind === 'DAMAGE')) {
+  const k = `0x${(e.room ?? 0).toString(16).toUpperCase()}@(${e.cellBx ?? '?'},${e.cellBy ?? '?'})`;
+  damageByCell.set(k, (damageByCell.get(k) ?? 0) + 1);
+}
+const topDamageCells = [...damageByCell.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+if (topDamageCells.length) {
+  L('');
+  L('### Maiores focos de dano (célula 16px × nº de pancadas)');
+  L('');
+  for (const [cell, n] of topDamageCells) L(`- ${cell}: ${n} pancadas`);
+}
 const stuckVals = rows.map((r) => r.stuck || 0);
 L(`- contador de travamento da sala: máx ${Math.max(...stuckVals)} ticks; ≥100 em ${stuckVals.filter((s) => s >= 100).length} ticks (${pct(stuckVals.filter((s) => s >= 100).length, rows.length)})`);
 L('');
