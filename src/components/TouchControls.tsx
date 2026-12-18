@@ -1,9 +1,9 @@
 import { sendGameInput } from '../lib/emulatorBridge';
-import type { GameButton } from '../types/emulator';
+import type { AIKey } from '../types/emulator';
 
 interface TouchButtonProps {
   label: string;
-  controlKey: GameButton;
+  controlKey: Exclude<AIKey, 'NONE'>;
   className?: string;
 }
 
@@ -11,10 +11,16 @@ interface TouchControlsProps {
   overlay?: boolean;
 }
 
+function release(controlKey: Exclude<AIKey, 'NONE'>) {
+  sendGameInput(controlKey, false);
+}
+
 function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
   return (
     <button
       type="button"
+      aria-pressed={false}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -22,9 +28,11 @@ function TouchButton({ label, controlKey, className = '' }: TouchButtonProps) {
       }}
       onPointerUp={(e) => {
         e.preventDefault();
-        sendGameInput(controlKey, false);
+        release(controlKey);
       }}
-      onPointerCancel={() => sendGameInput(controlKey, false)}
+      onPointerCancel={() => release(controlKey)}
+      onPointerLeave={() => release(controlKey)}
+      onLostPointerCapture={() => release(controlKey)}
       className={`flex min-h-[46px] min-w-[46px] touch-none select-none items-center justify-center rounded-xl border border-[#2b3a57] bg-[#172033] text-xs font-bold text-[#eef3fb] transition-colors active:bg-[#6ee7b7] active:text-[#07151a] ${className}`}
     >
       {label}

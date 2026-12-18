@@ -54,6 +54,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+const ROM_EXTENSION = /\.(sfc|smc|swc|gba|gbc|bin|zip)$/i;
+
 async function saveResponse(cache, request, response) {
   if (
     response &&
@@ -61,6 +63,18 @@ async function saveResponse(cache, request, response) {
     request.method === 'GET' &&
     !request.headers.has('range')
   ) {
+    let url;
+    try {
+      url = new URL(request.url, self.location.origin);
+    } catch (_) {
+      return response;
+    }
+    // E8: ROMs e zips (16–1024 MB aqui) não entram no Cache Storage — antes o SW
+    // empilhava o bundle inteiro e estourava a cota, derrubando saves e ícones.
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (ROM_EXTENSION.test(url.pathname) || (contentLength > 2_500_000 && response.type !== 'opaque')) {
+      return response;
+    }
     try {
       await cache.put(request, response.clone());
     } catch (_) {
