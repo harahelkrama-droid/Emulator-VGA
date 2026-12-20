@@ -2860,7 +2860,16 @@ export class LocalVisionAgent {
       if (escapeHome && unexploredExit) {
         const homeDoor = wram.doors.find((d) => d.key === escapeHome.firstDoor);
         const frontierDoor = wram.doors.find((d) => d.key === unexploredExit.firstDoor);
-        homeBeatsFrontier = !(homeDoor && frontierDoor && homeDoor.y - frontierDoor.y > 24);
+        // Fuga no timer: porta alta (≥28 px acima da Samus) é a saída de subida e vence a
+        // porta de piso da "volta à casa"; antes a rota de mesmo nível prendia ela embaixo
+        // da comporta superior sem nunca tentar subir.
+        const highFrontierWins = Boolean(
+          wram.countdownActive && frontierDoor && frontierDoor.y < wram.samusY - 28,
+        );
+        homeBeatsFrontier = !(
+          highFrontierWins ||
+          (homeDoor && frontierDoor && homeDoor.y - frontierDoor.y > 24)
+        );
       }
       if (escapeHome && homeBeatsFrontier) {
         this.navTarget = escapeHome;
@@ -2944,6 +2953,9 @@ export class LocalVisionAgent {
         const aHazard = this.hazardMemory.doorRepulse(wram.roomId, a.x, a.y);
         const bHazard = this.hazardMemory.doorRepulse(wram.roomId, b.x, b.y);
         if (aHazard !== bHazard) return aHazard - bHazard;
+        // Fuga no timer: a porta ALTA (y menor) vence a distância curta no chão — ela é a
+        // saída de subida; escolher a porta de piso mantinha a agente andando embaixo dela.
+        if (wram.countdownActive && a.y !== b.y) return a.y - b.y;
         const aDist = Math.hypot(a.x - wram.samusX, a.y - wram.samusY);
         const bDist = Math.hypot(b.x - wram.samusX, b.y - wram.samusY);
         return aDist - bDist;
@@ -9600,7 +9612,17 @@ export class LocalVisionAgent {
       // Na zona de alinhamento da porta, o Space Jump repetido faz a Samus quicar para além da
       // transição. A subida continua disponível só enquanto ainda falta mais de uma faixa vertical.
       const continuousJump =
-        !doorApproachZone && !ceilingLow && !bombFloorUnderFoot && !pathStep.drop && this.floorSweepTicks <= 0;
+        !doorApproachZone &&
+        !ceilingLow &&
+        !bombFloorUnderFoot &&
+        !pathStep.drop &&
+        this.floorSweepTicks <= 0;
+      // Porta lateral (LEFT/RIGHT) acima da Samus: sem Hi Jump/Space Jump o pulo curto é a
+      // única forma de subir na soleira alta da fuga. Antes a zona de aproximação da porta
+      // segurava o pulo e ela ficava andando no chão debaixo da porta alta (print do usuário).
+      const highSideDoor = Boolean(
+        sideDoorDir && targetDoor && !targetDoor.blockedByWall && targetDoor.y < wram.samusY - 28,
+      );
       if (continuousJump && !pitBlocksJump) {
         if (hasSpaceJump) {
           const wantsJump = precisionSpaceJump
@@ -9638,9 +9660,27 @@ export class LocalVisionAgent {
             this.jumpHoldRemaining = 0;
             keys.push(jumpKey);
           }
-        } else if (this.throttledJump(needsAscend && !doorApproachZone && isGrounded, pathStep.jump ? 4 : 3)) {
+        } else if (
+          this.throttledJump(
+            needsAscend && (!doorApproachZone || stillNeedsDoorHeight) && isGrounded,
+            pathStep.jump ? 4 : 3,
+          )
+        ) {
           keys.push(jumpKey);
         }
+      }
+
+      // Porta lateral alta sem Space/Hi Jump: o pulo curto é a única forma de subir na
+      // soleira. Com Space Jump o próprio ramo de pulo contínuo é dono da subida (a simulação
+      // de fuga alta exige LEFT+X sem A alinhado), por isso este bloco só existe sem ele.
+      if (
+        !hasSpaceJump &&
+        highSideDoor &&
+        isGrounded &&
+        !keys.includes(jumpKey) &&
+        this.throttledJump(true, 3, true)
+      ) {
+        keys.push(jumpKey);
       }
 
       // Falha 2: a porta só "pede tiro" quando está FECHADA. Batente aberto é travessia, não
@@ -9683,7 +9723,12 @@ export class LocalVisionAgent {
       // ── RF06: tiro só com motivo ─────────────────────────────────────────────────────
       // Alvo de verdade (porta fechada na soleira, bloco destrutível, fuga) tem prioridade e
       // ignora o orçamento; a "sonda pontual" passa pelo orçamento para não virar metralhadora.
-      const wantShoot = Boolean(pathDoorOnThreshold || pathStep.shoot || pathStep.viaBreakable || isTimedEscape);
+      const wantShoot = Boolean(
+        pathDoorOnThreshold || pathStep.shoot || pathStep.viaBreakable || (isTimedEscape && Boolean(targetDoor)),
+      );
+      // No timer de fuga o tiro só vem de alvo real (porta atual da rota, porta na soleira
+      // ou bloco quebrável); longe de qualquer batente não há fogo cego contra a parede.
+      // Hostis próximos são tratados pelo modo COMBAT, não por esta sonda.
       // Sem "tiro de sonda" no escuro: antes, `stepIndex % 6` disparava contra a parede a cada
       // ~6 ticks mesmo sem alvo (o "atirando toda hora" que não abria porta nenhuma). Agora só
       // atira com motivo: porta na soleira, bloco quebrável na rota ou fuga.
@@ -9724,6 +9769,10 @@ export class LocalVisionAgent {
     const isVerticalShaft = wram.roomHeightPx > wram.roomWidthPx && wram.roomWidthPx <= 512;
     const hitSmallStep = isGrounded && Math.abs(this.samusVx) === 0 && (this.roomMovedOnce || this.roomTicks > 48) && !ceilingLow;
     const upDoorAvailable = wram.doors.some((d) => d.side === 'UP' && !d.blockedByWall);
+    const highSideFallback = wram.doors.some(
+      (d) =>
+        (d.side === 'LEFT' || d.side === 'RIGHT') && !d.blockedByWall && d.y < wram.samusY - 28,
+    );
     const hasCandidateDoor = wram.doors.some((d) => !d.blockedByWall);
     const shotTarget = this.hasFallbackShotTarget(wram);
 
@@ -9742,9 +9791,17 @@ export class LocalVisionAgent {
       if (isGrounded ? this.throttledJump(true, 3) : (this.stepIndex % 2 === 0 || this.samusVy >= 0)) {
         keys.push(jumpKey);
       }
-    } else if (upDoorAvailable && this.throttledJump(shouldJump && !pitBlocksJump, isVerticalShaft ? 4 : 3)) {
+    } else if (
+      !hasSpaceJump &&
+      (upDoorAvailable || highSideFallback) &&
+      this.throttledJump(
+        (shouldJump || highSideFallback) && !pitBlocksJump,
+        isVerticalShaft ? 4 : 3,
+        highSideFallback,
+      )
+    ) {
       // Sem porta superior, o pulo periódico só manda a IA bater no teto da rota errada;
-      // só escala quando há batente de cima ou degrau pequeno na frente.
+      // só escala quando há batente de cima, batente lateral alto ou degrau pequeno na frente.
       keys.push(jumpKey);
     } else if (hasCandidateDoor && hitSmallStep && this.throttledJump(true, 3, true)) {
       // sem nenhum batente, o pulo de degrau só desperdiça tempo no lugar; só há relevo
@@ -9752,7 +9809,7 @@ export class LocalVisionAgent {
       keys.push(jumpKey);
     }
     // RF06: tiro de sonda só com alvo de verdade e dentro do orçamento de frequência.
-    if (shotTarget && this.throttledShoot(isTimedEscape || this.stepIndex % 6 === 0, isTimedEscape)) {
+    if (shotTarget && this.throttledShoot(true, isTimedEscape)) {
       keys.push(shootKey);
     }
     const dirLabel = this.moveDir === 'RIGHT' ? 'direita' : 'esquerda';

@@ -582,6 +582,12 @@ while (phase === 'MENU_AGENT' || gameplayFrameIdx < TARGET_FRAMES) {
         label: snap?.deathState?.kind ?? 'Morte sem classificação',
         cause: snap?.deathState?.cause ?? snap?.failureMemory?.causes?.[0]?.cause ?? 'causa desconhecida',
         reason,
+        countdownActive: Boolean(wram.countdownActive),
+        countdownSeconds: wram.countdownActive ? wram.countdownSeconds : null,
+        keys,
+        samusX: wram.samusX,
+        samusY: wram.samusY,
+        pose: wram.pose,
       });
     }
     if (deathEpisode && wram.gameState === 8 && wram.health > 0) deathEpisode = false;
