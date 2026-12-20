@@ -30,3 +30,4 @@ playtest/*.log
 # Runs headles locais desta branch (evidência, não entram no git)
 playtest/base-10/
 playtest/fixed-*/
+playtest/cd5-*/
