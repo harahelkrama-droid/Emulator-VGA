@@ -5,14 +5,23 @@
 Os save states ficam armazenados localmente no IndexedDB do navegador, sem conta Firebase, cobrança ou sincronização automática. Eles ficam disponíveis no mesmo perfil e endereço do site; limpar os dados do navegador ou trocar de dispositivo pode removê-los.
 
 
-Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo**, com emulador no navegador, save states locais, controles de teclado, gamepad e toque, e um modo SKYDIVE que sorteia o próximo jogo.
+Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo**, com emulador no navegador, save states locais e controles de teclado, gamepad e toque.
+
+## Agente de IA que joga (`ai-agent/`)
+
+O agente lê a tela do emulador com um modelo multimodal e pressiona os botões sozinho. Roda no seu computador, com a chave da API no `.env` local, e não faz parte do site publicado. Escolhemos automação externa com Playwright porque a página é estática e qualquer chave no navegador fica exposta a scripts de terceiros. Detalhes, provedores, salvaguardas e limitações estão em [`ai-agent/README.md`](ai-agent/README.md).
+
+```bash
+cd ai-agent && npm install && npx playwright install chromium
+cp .env.example .env   # preencha a chave e o modelo
+npm start              # com o app rodando em outro terminal (npm run dev)
+```
 
 ## Estrutura do projeto
 
-- `index.html` / `src/` — aplicação React + Vite (biblioteca, player EmulatorJS, save states locais no IndexedDB, modo SKYDIVE e exportador de `index.html` único para GitHub Pages).
-- `src/lib/skydive.ts`, `src/components/SkydiveMode.tsx` — física e tela do modo SKYDIVE.
-- `scripts/sortearJogo.ts` — sorteio oficial (`npm run sortear`), que grava o último jogo em `memoria-do-projeto.json`.
-- `memoria-do-projeto.json` — memória persistente do projeto (jogos, último sorteio, regras do SKYDIVE, decisões).
+- `index.html` / `src/` — aplicação React + Vite (biblioteca, player EmulatorJS, save states locais no IndexedDB e exportador de `index.html` único para GitHub Pages).
+- `ai-agent/` — agente externo de IA que joga pelo navegador (ver seção abaixo).
+- `memoria-do-projeto.json` — memória persistente do projeto (jogos, arquivos importantes, modificações e decisões).
 - `public/atualizacoes.html` — notas de versão e roadmap.
 - `public/games.json` — catálogo lido pela biblioteca.
 - `public/games/` — ROMs autorizadas incluídas no repositório, quando permitido.
@@ -25,8 +34,7 @@ Biblioteca web responsiva para jogos de **Game Boy Advance** e **Super Nintendo*
 npm ci                     # lockfile oficial (bun.lock foi removido: dessincronizava versões)
 npm run dev                # http://localhost:3000
 npm run lint               # tsc --noEmit
-npm run check:all          # suítes puras (SKYDIVE, catálogo exportado, caminhos de save)
-npm run sortear            # sorteia 1 dos jogos (não repete o último) e grava na memória
+npm run check:all          # suítes puras (catálogo exportado, caminhos de save)
 npm run build              # app + standalone + cópia publicável + validação do bundle
 ```
 
