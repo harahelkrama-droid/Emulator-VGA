@@ -1,0 +1,17 @@
+{
+  "name": "retroplay-ai-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agente externo que lê a tela do RetroPlay com um modelo multimodal e envia os botões pelo teclado.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.9"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/agent.mjs",
+    "test": "node --test test/policy.test.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  }
+}
