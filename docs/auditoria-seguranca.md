@@ -46,8 +46,7 @@ font-src 'self' data: https://fonts.gstatic.com;
 img-src 'self' data: blob:; media-src 'self' data: blob:;
 connect-src 'self' data: blob: https://cdn.emulatorjs.org https://cdn.jsdelivr.net
   https://identitytoolkit.googleapis.com https://securetoken.googleapis.com
-  https://firebasestorage.googleapis.com https://*.firebasestorage.app
-  https://generativelanguage.googleapis.com http://127.0.0.1:11434;
+  https://firebasestorage.googleapis.com https://*.firebasestorage.app;
 worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; manifest-src 'self'
 ```
 
@@ -57,8 +56,6 @@ Justificativa das aberturas (todas necessárias ao funcionamento):
 - endpoints Identity Toolkit, Secure Token e Firebase Storage — login e sincronização de saves;
 - `fonts.googleapis.com` / `fonts.gstatic.com` — fontes do site;
 - `blob:`/`data:` — ROMs locais via `URL.createObjectURL`, capas e worklets do emulador;
-- `generativelanguage.googleapis.com` — IA externa opcional (chave do usuário);
-- `http://127.0.0.1:11434` — Ollama local opcional (loopback, nunca sai do aparelho);
 - `wasm-unsafe-eval` — instanciação WebAssembly dos núcleos; `unsafe-inline`/`unsafe-eval` —
   scripts inline de bootstrap/recovery do `index.html` e glue dos núcleos Emscripten
   (ver §2 para a recomendação de evolução).
@@ -80,8 +77,7 @@ Justificativa das aberturas (todas necessárias ao funcionamento):
 - Nenhum pacote abandonado/suspeito, nenhum `postinstall` de terceiros, nenhuma
   dependência de git/URL. CI usa `npm ci` (lockfile obrigatório).
 - **Nenhuma chave de API, token ou segredo no código** (varredura por `api_key`,
-  `AIza`, `Bearer`, `sk-` etc. — nenhum achado; a chave do Gemini é informada
-  pelo usuário em runtime).
+  `AIza`, `Bearer`, `sk-` etc. — nenhum achado).
 
 ### Scripts externos carregados no navegador
 
@@ -90,8 +86,6 @@ Justificativa das aberturas (todas necessárias ao funcionamento):
 | `fonts.googleapis.com` / `fonts.gstatic.com` | fontes | baixo (Google) | `preconnect` + CSP explícita |
 | `cdn.emulatorjs.org` | loader + núcleos EmulatorJS | **médio** (CDN de terceiro pouco conhecido — pode estar em listas de "download de executáveis") | fallback por `cdn.jsdelivr.net` (CDN de alta reputação), CSP restrita aos dois hosts, verificação de saúde em `scripts/checkMirrors.mjs` |
 | `cdn.jsdelivr.net` | espelho do loader | baixo | CSP explícita |
-| `generativelanguage.googleapis.com` | IA opcional | baixo (Google) | só com chave do usuário |
-| `127.0.0.1:11434` | Ollama local | nenhum (loopback) | CSP explícita |
 
 **Recomendação (não bloqueante):** num passo futuro, self-host do `loader.js` e dos
 núcleos em `public/` elimina o terceiro de menor reputação da cadeia de execução.
@@ -119,9 +113,9 @@ núcleos em `public/` elimina o terceiro de menor reputação da cadeia de execu
 |---|---|---|
 | `robots.txt` | ausente | criado (`public/robots.txt`) — libera tudo, bloqueia só binários (`/games/`, `/assets/`, `/standalone-export/`), declara o sitemap |
 | `sitemap.xml` | ausente | criado (`public/sitemap.xml`) com as 5 páginas públicas |
-| Meta description | só no `index.html` | adicionada em `atualizacoes.html`, `standalone.html` e nas 3 páginas novas |
+| Meta description | só no `index.html` | adicionada em `atualizacoes.html` e nas 3 páginas novas |
 | Open Graph | parcial | `og:url`, `og:site_name`, `og:locale` + canonical no `index.html` |
-| Política de Privacidade | **inexistente** | `public/privacidade.html` (LGPD, IA local, terceiros, service worker) |
+| Política de Privacidade | **inexistente** | `public/privacidade.html` (LGPD, terceiros, service worker) |
 | Termos de Uso | **inexistente** | `public/termos.html` (uso aceitável, ROMs, marcas, garantia) |
 | Contato | **inexistente** | `public/contato.html` (issues, security advisories, tempo de resposta) |
 | `SECURITY.md` | ausente | criado (política de divulgação responsável) |
@@ -141,10 +135,8 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 | URL | Onde | Tipo | Reputação |
 |---|---|---|---|
 | `https://fonts.googleapis.com`, `fonts.gstatic.com` | `index.html` | recurso estático | alta (Google) |
-| `https://cdn.emulatorjs.org/stable/data/...` | `emulatorBridge.ts`, `standalone.html` | script dinâmico | média (terceiro) |
+| `https://cdn.emulatorjs.org/stable/data/...` | `emulatorBridge.ts`, `standalone-export/` | script dinâmico | média (terceiro) |
 | `https://cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@...` | `emulatorBridge.ts` (espelho) | script dinâmico | alta (jsDelivr) |
-| `https://generativelanguage.googleapis.com/...` | `externalAI.ts` | API opcional | alta (Google) |
-| `http://127.0.0.1:11434/...` | `externalAI.ts` | loopback local | n/a |
 | `https://github.com/harahelkrama-droid/...` | páginas institucionais | link documental | alta (GitHub) |
 | `https://react.dev/errors/`, `get.webgl.org` | mensagens de erro/ajuda | link documental | alta |
 
@@ -153,7 +145,7 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 - **Nenhum encurtador de URL** (bit.ly, tinyurl etc.), **nenhum redirect automático
   para domínio externo**, **nenhum iframe de terceiros**, **nenhum popup/intersticial**.
 - Os únicos `location.replace()` do código são **fallbacks internos** documentados em
-  `index.html` (troca para `standalone.html` quando o bundle React não monta, e reload
+  `index.html` (troca para `standalone-export/index.html` quando o bundle React não monta, e reload
   de recuperação quando um service worker antigo serve HTML obsoleto). São same-origin,
   condicionais a falha e não configuram "redirecionamento duvidoso".
 - **Ponto de atenção:** o espelho `cdn.jsdelivr.net/gh/EmulatorJS/EmulatorJS@main`
@@ -187,7 +179,6 @@ As páginas novas usam o mesmo design visual de `atualizacoes.html` e estão no
 | `src/App.tsx` | rodapé com links institucionais; páginas novas no ZIP de exportação |
 | `public/service-worker.js` | cache v10 com as páginas institucionais |
 | `public/atualizacoes.html` | meta description/referrer/robots + links no rodapé |
-| `public/standalone.html` | meta description/referrer/robots |
 | `vite.config.standalone.ts` | strip do `<link rel="canonical">` no bundle standalone |
 | `.github/workflows/checks.yml` | `permissions: contents: read` |
 | `.github/workflows/pages.yml` | nota sobre limitação de headers do Pages |

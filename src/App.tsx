@@ -148,7 +148,7 @@ export default function App() {
 
   const handleDownloadGitHubHtml = async () => {
     try {
-      const { html, origin, light } = await loadStandaloneHtml();
+      const { html, origin } = await loadStandaloneHtml();
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -158,11 +158,7 @@ export default function App() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify(
-        light
-          ? `Gerado a partir da cópia leve (${origin}). Para o app completo, rode npm run build antes de exportar.`
-          : `index.html standalone gerado (${Math.round(html.length / 1024)} KB, base: ${origin}).`,
-      );
+      notify(`index.html standalone gerado (${Math.round(html.length / 1024)} KB, base: ${origin}).`);
     } catch (error) {
       notify((error as Error).message || 'Não foi possível gerar o HTML standalone.');
     }
@@ -183,7 +179,7 @@ export default function App() {
         'service-worker.js',
         'app-icon.svg',
       ];
-      const { html, origin, light } = await loadStandaloneHtml();
+      const { html, origin } = await loadStandaloneHtml();
       const entries: ZipFileEntry[] = [{ name: 'index.html', data: html }];
 
       const catalogResponse = await fetch('./games.json', { cache: 'no-store' });
@@ -251,9 +247,7 @@ export default function App() {
           ? ` ${external.length} jogo(s) ficaram de fora: o ZIP não embala ROM — publique os arquivos de games/ em separado ou use "Abrir ROM" no navegador.`
           : '';
       notify(
-        light
-          ? `${externalNotice}Pacote .zip com ${entries.length} arquivos, mas o index.html veio da cópia leve (${origin}). Rode npm run build para exportar o app completo.`
-          : `${externalNotice}Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}); games.json com ${gamesForZip.length} jogo(s).`,
+        `${externalNotice}Pacote .zip gerado com ${entries.length} arquivos (base: ${origin}); games.json com ${gamesForZip.length} jogo(s).`,
       );
     } catch (error) {
       notify((error as Error).message || 'Não foi possível gerar o pacote .zip.');
@@ -622,7 +616,7 @@ export default function App() {
             usuários e para robôs de categorização de filtros web. */}
         <footer className="mt-12 flex flex-wrap items-center justify-between gap-4 border-t border-[#24314a] pt-6 text-xs text-[#94a3bf]">
           <p>
-            © {new Date().getFullYear()} RetroPlay — Emulador com IA local. Projeto de código aberto.
+            © {new Date().getFullYear()} RetroPlay — Emulador GBA e SNES. Projeto de código aberto.
           </p>
           <nav className="flex flex-wrap items-center gap-x-5 gap-y-2">
             <a href="./privacidade.html" className="transition-colors hover:text-[#6ee7b7]">

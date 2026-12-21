@@ -2,13 +2,12 @@
 // Cache Storage. Se o script do SW fosse cacheado pela nossa própria fetch handler, o
 // update do navegador servia a versão velha para sempre e nenhum deploy novo chegava ao
 // aparelho (tela preta depois que os bundles com hash antigos saem do Pages).
-const CACHE_NAME = 'retroplay-offline-v10';
+const CACHE_NAME = 'retroplay-offline-v11';
 const APP_SHELL = [
   './',
   './index.html',
-  './standalone.html',
-  // em deploy sem build (Pages «deploy from branch») o arquivo mora em public/
-  './public/standalone.html',
+  // bundle standalone gerado pelo build; em deploy sem build (Pages «deploy from branch») mora em public/
+  './standalone-export/index.html',
   './atualizacoes.html',
   './privacidade.html',
   './termos.html',
@@ -143,7 +142,7 @@ self.addEventListener('fetch', (event) => {
         if (req.mode === 'navigate') {
           return (
             (await cache.match('./index.html')) ||
-            (await cache.match('./standalone.html')) ||
+            (await cache.match('./standalone-export/index.html')) ||
             (await cache.match('./')) ||
             Response.error()
           );

@@ -1,5 +1,5 @@
 {
-  "projeto": "RetroPlay (harahelkrama-droid/Emulator-VGA) - emulador web React + Vite para GBA e SNES, com IA local e modo SKYDIVE",
+  "projeto": "RetroPlay (harahelkrama-droid/Emulator-VGA) - emulador web React + Vite para GBA e SNES, com modo SKYDIVE que sorteia o jogo. A IA anterior foi removida (sessão 2).",
   "jogos": [
     "Super Metroid",
     "Metroid - Zero Mission",
@@ -12,14 +12,20 @@
     "public/games.json - catálogo de jogos lido pela biblioteca (fonte visual dos 3 jogos)",
     "public/games/ - ROMs (.gba / .sfc) dos 3 jogos",
     "public/assets/ - capas dos 3 jogos",
-    "src/App.tsx - componente principal: biblioteca, handleStartGame, handleStartSkydive (botão 'SKYDIVE: sortear jogo' no hero), overlay do SKYDIVE",
-    "src/components/EmulatorPlayer.tsx - player EmulatorJS que roda o jogo",
+    "src/App.tsx - componente principal: biblioteca, handleStartGame, handleStartSkydive (botão 'SKYDIVE: sortear jogo' no hero), overlay do SKYDIVE, rodapé 'Emulador GBA e SNES'",
+    "src/components/EmulatorPlayer.tsx - player EmulatorJS (teclado, gamepad, toque e save states)",
     "src/components/SkydiveMode.tsx - tela/canvas do SKYDIVE: cena, HUD (altitude, velocidade, deriva), controles de teclado e toque, tela de pouso",
     "src/lib/skydive.ts - lógica pura do SKYDIVE (stepSkydive, constantes) e escolher_jogo_aleatorio (nunca repete o último)",
-    "src/types/emulator.ts - tipo GameItem",
+    "src/lib/emulatorBridge.ts - ponte com o EmulatorJS (montar/destruir emulador, entrada, restart)",
+    "src/hooks/useSaveStates.ts - save states locais (sem conhecimento de IA)",
+    "src/lib/saveDb.ts - IndexedDB 'RetroPlaySaves' (store states; apaga a store legada ai_knowledge no upgrade)",
+    "src/lib/githubExport.ts - exportador do index.html standalone (candidatos standalone-export/)",
+    "src/types/emulator.ts - tipos GameItem, GameInputKey, SaveSlotSummary",
     "scripts/sortearJogo.ts - CLI (npm run sortear): sorteia 1 dos 'jogos' desta memória, grava ultimo_jogo_sorteado e imprime 'Jogo sorteado: NOME'",
     "scripts/skydiveCheck.ts - testes puros do SKYDIVE e do sorteio (npm run check:skydive; também em check:all)",
-    "package.json - scripts npm: dev, build, lint, sortear, check:skydive, check:all",
+    "scripts/exportCatalogCheck.ts e scripts/cloudSavePathCheck.ts - verificações do catálogo exportado e dos caminhos de save (em check:all); scripts/checkStandaloneBundle.mjs - valida o bundle (em build e check:standalone); scripts/checkMirrors.mjs - aviso não bloqueante dos espelhos do EmulatorJS (check:mirrors)",
+    "package.json - scripts npm: dev, build, preview, clean, lint, sortear, check:all, check:skydive, check:export, check:cloud-saves, check:mirrors, check:standalone",
+    "docs/auditoria-seguranca.md - auditoria de segurança/CSP (estado atual sem hosts de IA)",
     "public/standalone-export/index.html - bundle standalone regenerado pelo npm run build (não editar à mão)"
   ],
   "ultimas_modificacoes": [
@@ -30,18 +36,24 @@
     "2026-12-20: App.tsx: botão 'SKYDIVE: sortear jogo' no hero; sorteio no navegador com último jogo em localStorage; ao pousar, handleStartGame inicia o jogo sorteado.",
     "2026-12-20: criado scripts/sortearJogo.ts (npm run sortear) e scripts/skydiveCheck.ts (npm run check:skydive, incluído em check:all).",
     "2026-12-20: ajustados números do SKYDIVE para jogabilidade: início 2500 m, abertura automática 400 m, janela manual 1200-400 m, paraquedas 8 m/s (antes 4000 m / 700 m / 5 m/s, que deixava a descida longa demais).",
-    "2026-12-20: primeiro sorteio oficial via npm run sortear -> Super Metroid (ultimo_jogo_sorteado atualizado)."
+    "2026-12-20: primeiro sorteio oficial via npm run sortear -> Super Metroid (ultimo_jogo_sorteado atualizado).",
+    "2026-12-20 (sessão 2): removida TODA a IA anterior (escolha do usuário, escopo 'tudo_ia'): código (src/lib/ai, ai-player, snesWram, spatialGuard, visionDanger, bossCodex, mapStrategy, metroidEscort, selfCorrection, missionSystem, gadoraVision, localVisionAI, hazardMemory, actionGuardian, profiles), scripts de check da IA, pasta playtest/, docs/ia-autonoma-jogavel.md, public/standalone.html.",
+    "2026-12-20 (sessão 2): EmulatorPlayer.tsx, emulatorBridge.ts, useSaveStates.ts, saveDb.ts e types/emulator.ts sem painéis, ativação, registro ou conhecimento da IA; save states, teclado, gamepad e toque mantidos.",
+    "2026-12-20 (sessão 2): removidos hosts de IA das CSPs (index.html, netlify.toml, public/_headers, vercel.json) e das páginas públicas, README, SECURITY.md, docs/auditoria-seguranca.md, games.json e metadata/manifest.",
+    "2026-12-20 (sessão 2): package.json sem scripts de IA; removidas devDependencies romdev-core-host e romdev-platform-snes (package-lock.json só com remoções); job 'playtest' do checks.yml removido; .gitignore sem linhas do playtest.",
+    "2026-12-20 (sessão 2): service worker em retroplay-offline-v11 apontando para standalone-export/index.html."
   ],
   "decisoes": [
     "Os 3 jogos vêm de memoria-do-projeto.json (campo jogos); o catálogo visual continua em public/games.json. Não existe pasta /games na raiz.",
     "escolher_jogo_aleatorio nunca repete o último jogo sorteado quando há outras opções.",
     "O navegador não pode gravar arquivos do repositório: o sorteio no app usa localStorage para lembrar o último jogo; o sorteio oficial que atualiza memoria-do-projeto.json é feito pelo script sortearJogo.ts (npm run sortear).",
     "Não pedir ao usuário para colar código que já está no repositório: consultar esta memória ou o arquivo específico.",
-    "Os 3 jogos vêm de memoria-do-projeto.json (campo jogos); o catálogo visual continua em public/games.json. Não existe pasta /games na raiz.",
     "escolher_jogo_aleatorio nunca repete o último jogo sorteado quando há outras opções; com um único jogo, devolve ele mesmo.",
     "O navegador não grava arquivos do repositório: o sorteio no app usa localStorage (chave retroplay:skydive:ultimo-jogo-sorteado); o sorteio que atualiza memoria-do-projeto.json é o script sortearJogo.ts (npm run sortear).",
     "Paraquedas com 8 m/s e início a 2500 m (em vez de 5 m/s e 4000 m) para o modo caber em ~1m30 de jogo.",
-    "npm ci no sandbox exige --replace-registry-host=always porque o package-lock.json aponta para registry.npmmirror.com; o lockfile não foi alterado.",
-    "Não pedir ao usuário para colar código que já está no repositório: consultar esta memória ou o arquivo específico."
+    "npm ci no sandbox exige --replace-registry-host=always porque o package-lock.json aponta para registry.npmmirror.com. Não repetir a forma padrão.",
+    "Remoção total da IA anterior (escolha do usuário, escopo 'tudo_ia'): código, scripts, playtest, docs e trechos no player. Mantidos: teclado, gamepad, toque, save states e o SKYDIVE com sorteio. Interpretação (teclado/gamepad/toque ficam) ainda não confirmada pelo usuário.",
+    "O package-lock.json foi alterado somente para remover romdev-core-host e romdev-platform-snes (npm uninstall --package-lock-only).",
+    "Verificação: 'npm run lint' e demais checks só valem com EXIT=$? verificado sem pipe (um '| tail' mascarou falha antes)."
   ]
 }
