@@ -1,9 +1,9 @@
 import { sendGameInput } from '../lib/emulatorBridge';
-import type { AIKey } from '../types/emulator';
+import type { GameInputKey } from '../types/emulator';
 
 interface TouchButtonProps {
   label: string;
-  controlKey: Exclude<AIKey, 'NONE'>;
+  controlKey: GameInputKey;
   className?: string;
 }
 
@@ -11,7 +11,7 @@ interface TouchControlsProps {
   overlay?: boolean;
 }
 
-function release(controlKey: Exclude<AIKey, 'NONE'>) {
+function release(controlKey: GameInputKey) {
   sendGameInput(controlKey, false);
 }
 

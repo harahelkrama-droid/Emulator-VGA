@@ -7,10 +7,8 @@ usuário, sem servidor próprio, sem contas e sem coleta de dados pessoais. Os a
 deste projeto são:
 
 - o código-fonte do app (React + Vite + TypeScript) e o bundle standalone exportado;
-- os arquivos estáticos servidos via GitHub Pages (`index.html`, `standalone.html`,
-  páginas institucionais, service worker, manifesto PWA);
-- as integrações opcionais de IA (Ollama em `127.0.0.1` e Google Gemini com chave do
-  próprio usuário).
+- os arquivos estáticos servidos via GitHub Pages (`index.html`, `standalone-export/`,
+  páginas institucionais, service worker, manifesto PWA).
 
 Estão **fora de escopo**: vulnerabilidades em terceiros (EmulatorJS, jsDelivr,
 Google Fonts, GitHub Pages), engenharia social contra mantenedores e problemas que

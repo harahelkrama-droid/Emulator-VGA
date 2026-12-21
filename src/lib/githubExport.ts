@@ -13,9 +13,8 @@
  * dentro. O `.zip` era gerado com sucesso e entregava um index.html branco no Pages.
  *
  * Por isso a ordem é:
- *   1. os bundles de fato gerados pelo build (`standalone-export/`, `dist-standalone/`);
- *   2. o fallback versionado `public/standalone.html` — também é uma página autossuficiente,
- *      é justamente o que o `index.html` usa quando o módulo do app não monta.
+ *   1. os bundles de fato gerados pelo build (`standalone-export/`, `dist-standalone/`).
+ *      Não existe mais cópia "leve" escrita à mão: quem gera o HTML é o build.
  *
  * Validação: qualquer candidato com dependência local (`src/main.tsx`, `/@vite`,
  * `@react-refresh`) é recusado, não importa de onde veio.
@@ -28,12 +27,6 @@ export interface StandaloneHtmlSource {
   html: string;
   /** de onde o HTML veio, para a mensagem de sucesso/erro */
   origin: string;
-  /**
-   * `true` quando veio da cópia leve (`public/standalone.html`) e não do bundle completo do
-   * `npm run build`. Serve para avisar o usuário em vez de entregar silenciosamente uma
-   * versão com menos recursos no Pages.
-   */
-  light: boolean;
 }
 
 function looksStandalone(html: string): boolean {
@@ -60,9 +53,8 @@ export async function loadStandaloneHtml(): Promise<StandaloneHtmlSource> {
   const candidates = [
     './standalone-export/index.html',
     './dist-standalone/index.html',
-    './standalone.html',
-    // Deploy servido direto da raiz do repositório mantém o app na subpasta `public/`.
-    './public/standalone.html',
+    // Deploy servido direto da raiz do repositório mantém o bundle na subpasta `public/`.
+    './public/standalone-export/index.html',
   ];
   const seenFingerprints = new Set<string>();
   for (const url of candidates) {
@@ -74,13 +66,13 @@ export async function loadStandaloneHtml(): Promise<StandaloneHtmlSource> {
       if (seenFingerprints.has(fingerprint)) continue; // fallback do SPA devolvendo a mesma página
       seenFingerprints.add(fingerprint);
       if (!looksStandalone(html)) continue;
-      return { html, origin: url, light: url.endsWith('standalone.html') };
+      return { html, origin: url };
     } catch {
       // tenta o próximo candidato
     }
   }
   throw new Error(
-    'Bundle standalone indisponível. Rode `npm run build` e publique a pasta `standalone-export/` (ou mantenha `public/standalone.html` no ar) antes de exportar.',
+    'Bundle standalone indisponível. Rode `npm run build` e publique a pasta `standalone-export/` antes de exportar.',
   );
 }
 

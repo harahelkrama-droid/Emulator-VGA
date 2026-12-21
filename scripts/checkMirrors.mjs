@@ -1,5 +1,5 @@
 /**
- * Aviso NÃO bloqueante sobre os espelhos do loader do EmulatorJS (E3 do playtest).
+ * Aviso NÃO bloqueante sobre os espelhos do loader do EmulatorJS (E3 do checklist de publicação).
  * Os antigos cdnjs (emulatorjs/3.1.0) e jsDelivr npm (emulatorjs@4.2.3) respondiam 404;
  * este script lista os espelhos atuais e avisa se algum sair do ar, sem quebrar o CI.
  */

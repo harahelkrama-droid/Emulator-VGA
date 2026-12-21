@@ -1,5 +1,5 @@
 /**
- * Verificação pura do catálogo exportado (E2 do playtest de 10 min).
+ * Verificação pura do catálogo exportado (E2 do checklist de publicação).
  * O ZIP não embala ROM: mesmo que a ROM responda 200 no host atual, o games.json do
  * pacote deve sair vazio quando `romBundled` é falso, e os jogos devem ser relatados
  * como `external` para o aviso do toast.
