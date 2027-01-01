@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Gamepad2, Keyboard, LoaderCircle, Maximize2, Power, RotateCcw, Save, X } from 'lucide-react';
 import {
   mountEmulator,
@@ -20,6 +20,21 @@ interface EmulatorPlayerProps {
 }
 
 type PlayerInputMode = 'keyboard' | 'gamepad';
+
+interface ScreenWakeLockSentinel {
+  readonly released: boolean;
+  addEventListener(type: 'release', listener: () => void): void;
+  release(): Promise<void>;
+}
+
+interface ScreenWakeLockManager {
+  request(type: 'screen'): Promise<ScreenWakeLockSentinel>;
+}
+
+function getScreenWakeLockManager(): ScreenWakeLockManager | null {
+  if (typeof navigator === 'undefined') return null;
+  return (navigator as Navigator & { wakeLock?: ScreenWakeLockManager }).wakeLock ?? null;
+}
 
 function readGamepadInputs(gamepad: Gamepad): GameInputKey[] {
   const keys = new Set<GameInputKey>();
@@ -57,7 +72,11 @@ function readGamepadInputs(gamepad: Gamepad): GameInputKey[] {
 export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const screenWrapRef = useRef<HTMLDivElement | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLockSentinel | null>(null);
+  const wakeLockRequestInFlightRef = useRef(false);
+  const keepScreenOnRef = useRef(false);
   const [ready, setReady] = useState(false);
+  const [keepScreenOn, setKeepScreenOn] = useState(false);
   const [inputMode, setInputMode] = useState<PlayerInputMode | null>(null);
   const [gamepadStatus, setGamepadStatus] = useState('Conecte um controle Bluetooth e pressione qualquer botão.');
   const [bootError, setBootError] = useState<{ message: string; kind: BootErrorKind } | null>(null);
@@ -74,6 +93,7 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
   const isGba = rawExt === 'gba';
   const fileName = `${game.title}.${isGba ? 'gba' : rawExt === 'smc' || rawExt === 'fig' ? 'smc' : 'sfc'}`;
   const supportsGamepad = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
+  const supportsScreenWakeLock = getScreenWakeLockManager() !== null;
   const { slots, slotsStatus, pendingOverwriteSlot, setPendingOverwriteSlot, refreshSlots, saveSlot, loadSlot } =
     useSaveStates(makeSaveGameKey(game), onNotify);
 
@@ -97,6 +117,90 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
       window.removeEventListener('pagehide', release);
     };
   }, []);
+
+  const acquireScreenWakeLock = useCallback(async () => {
+    if (
+      !keepScreenOnRef.current ||
+      wakeLockRef.current ||
+      wakeLockRequestInFlightRef.current
+    ) {
+      return;
+    }
+
+    const manager = getScreenWakeLockManager();
+    if (!manager) {
+      keepScreenOnRef.current = false;
+      setKeepScreenOn(false);
+      onNotify('Este navegador não oferece suporte para manter a tela ativa.');
+      return;
+    }
+
+    wakeLockRequestInFlightRef.current = true;
+    try {
+      const sentinel = await manager.request('screen');
+      if (!keepScreenOnRef.current) {
+        await sentinel.release();
+        return;
+      }
+      wakeLockRef.current = sentinel;
+      setKeepScreenOn(true);
+      sentinel.addEventListener('release', () => {
+        if (wakeLockRef.current !== sentinel) return;
+        wakeLockRef.current = null;
+        if (keepScreenOnRef.current && document.visibilityState === 'visible') {
+          keepScreenOnRef.current = false;
+          setKeepScreenOn(false);
+          onNotify('O navegador liberou a tela ativa. Ative novamente se quiser continuar.');
+        }
+      });
+    } catch {
+      if (keepScreenOnRef.current) {
+        keepScreenOnRef.current = false;
+        setKeepScreenOn(false);
+        onNotify('Não foi possível manter a tela ativa neste dispositivo.');
+      }
+    } finally {
+      wakeLockRequestInFlightRef.current = false;
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void acquireScreenWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [acquireScreenWakeLock]);
+
+  useEffect(
+    () => () => {
+      keepScreenOnRef.current = false;
+      const sentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (sentinel && !sentinel.released) void sentinel.release().catch(() => {});
+    },
+    [],
+  );
+
+  const toggleKeepScreenOn = async () => {
+    if (keepScreenOnRef.current) {
+      keepScreenOnRef.current = false;
+      setKeepScreenOn(false);
+      const sentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (sentinel && !sentinel.released) {
+        try {
+          await sentinel.release();
+        } catch {
+          onNotify('Não foi possível liberar a trava de tela; ela será encerrada pelo navegador.');
+        }
+      }
+      return;
+    }
+
+    keepScreenOnRef.current = true;
+    await acquireScreenWakeLock();
+  };
 
   useEffect(() => {
     const syncLayout = () => {
@@ -347,6 +451,25 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={!ready || !supportsScreenWakeLock}
+            onClick={() => void toggleKeepScreenOn()}
+            aria-pressed={keepScreenOn}
+            title={
+              supportsScreenWakeLock
+                ? 'Evita o bloqueio automático enquanto o jogo estiver aberto'
+                : 'Este navegador não oferece suporte para manter a tela ativa'
+            }
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              keepScreenOn
+                ? 'border-[#8df3d0]/35 bg-[#8df3d0]/10 text-[#9af2d7]'
+                : 'border-white/10 bg-white/[0.035] text-[#c5cfdd] hover:border-white/20 hover:bg-white/[0.07]'
+            }`}
+          >
+            <Power className="h-4 w-4" />
+            {keepScreenOn ? 'Tela ativa' : 'Manter tela ativa'}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowTouchPad((visible) => !visible)}
             className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
               showTouchPad
@@ -375,6 +498,12 @@ export function EmulatorPlayer({ game, onClose, onNotify }: EmulatorPlayerProps)
           </button>
         </div>
       </div>
+
+      <p className="border-b border-white/[0.06] px-4 py-2.5 text-xs leading-relaxed text-[#91a0b6] sm:px-6">
+        Para jogar na TV, inicie <strong className="text-[#c5cfdd]">Espelhar tela</strong> nas configurações rápidas
+        do Android e deixe o navegador aberto. Um PWA não continua o jogo se você bloquear o celular manualmente.
+        {!supportsScreenWakeLock && ' Este navegador não suporta a opção de manter a tela ativa.'}
+      </p>
 
       <div className="flex justify-center bg-[radial-gradient(ellipse_at_50%_0%,rgba(49,90,103,.14),transparent_58%),#070b14] p-2 sm:p-6">
         <div
